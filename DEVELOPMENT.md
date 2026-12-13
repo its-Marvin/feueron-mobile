@@ -6,7 +6,7 @@
 python3 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
 .venv/bin/playwright install chromium
-cp .env.example .env   # edit FEUERON_ORGANISATION
+cp .env.example .env   # edit FEUERON_ORGANISATION (Docker: see docker/)
 set -a; . ./.env; set +a
 FM_COOKIE_SECURE=false .venv/bin/python -m feueron_mobile   # http://127.0.0.1:8000
 ```
@@ -54,8 +54,9 @@ The routes only talk to the `FeueronGateway`/`FeueronSession` protocols, so test
 - **XSS**: Jinja autoescaping. The CSP has no `unsafe-inline` or `unsafe-eval`. htmx is vendored with SRI and configured with `allowEval:false`, `allowScriptTags:false` and `selfRequestsOnly:true`.
 - **Headers**: CSP, `frame-ancestors 'none'`/XFO, nosniff, `Referrer-Policy: no-referrer`, COOP/CORP, HSTS when secure, and `Cache-Control: no-store` on all non-static responses (pages contain personal data).
 - **Brute force / DoS**: failed logins are throttled per IP, there's a cap on concurrent sessions, and input lengths are limited (username ≤ 35 like feueron, search query 2–60 chars, with control characters stripped).
-- **Misc**: OpenAPI and docs endpoints are disabled, the server header is suppressed, and the Docker container runs as non-root `pwuser`.
-- **OWASP Top 10 (2021) mapping**: A01 auth on every data route; A02 HTTPS-only cookies and HSTS; A03 autoescaping and no SQL; A04 rate limiting and session caps; A05 strict headers, no debug endpoints; A06 `pip-audit` in CI; A07 throttling, session rotation and timeouts; A08 SRI on vendored JS; A09 failed logins logged by IP, never with credentials; A10 the app only contacts the configured `FEUERON_BASE_URL`.
+- **Misc**: OpenAPI and docs endpoints are disabled and the server header is suppressed.
+- **Container**: runs as non-root `pwuser`; the compose file makes the filesystem read-only (except a `/tmp` tmpfs, which is also `HOME` for Chromium), drops all Linux capabilities and sets `no-new-privileges`. The base image is pinned by digest.
+- **OWASP Top 10 (2021) mapping**: A01 auth on every data route; A02 HTTPS-only cookies and HSTS; A03 autoescaping and no SQL; A04 rate limiting and session caps; A05 strict headers, no debug endpoints; A06 `pip-audit` in CI (weekly too), Dependabot, actions pinned to SHAs; A07 throttling, session rotation and timeouts; A08 SRI on vendored JS; A09 failed logins logged by IP, never with credentials; A10 the app only contacts the configured `FEUERON_BASE_URL`.
 
 ## Tests
 
@@ -68,7 +69,43 @@ The routes only talk to the `FeueronGateway`/`FeueronSession` protocols, so test
 - `tests/test_auth.py`, `test_persons.py`, `test_security.py` use the fake gateway.
 - `tests/test_playwright_client.py` drives real Chromium against a local imitation of feueron's login page (org selection, failure detection, the `Timeout` expiry page). It is skipped if Chromium is missing.
 
-CI (`.github/workflows/ci.yml`) runs the tests, bandit and pip-audit.
+## Docker
+
+Everything Docker-related is in the [`docker/`](docker/) folder:
+
+| File | Purpose |
+|---|---|
+| `docker-compose.yml` | Runs the app from `ghcr.io/its-marvin/feueron-mobile`, hardened (read-only, no capabilities, `init`, larger `/dev/shm` for Chromium) |
+| `docker-compose.build.yml` | Override that builds the image from the checkout instead of pulling it |
+| `.env.example` | Template for `.env` (organisation, version, port, proxy) |
+| `Dockerfile`, `Dockerfile.dockerignore` | The image, on top of Microsoft's Playwright Python image (Chromium included); built with the repository root as context |
+| `requirements-docker.txt` | `playwright` pinned to the base image's version; bump both together |
+
+```bash
+cd docker
+cp .env.example .env      # set FEUERON_ORGANISATION
+docker compose up -d                                                         # pulled image
+docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build   # or build locally
+```
+
+Without Compose: `docker build -f docker/Dockerfile .` from the repository root; run it with
+`--init --shm-size=512m`. The app must stay a single process (sessions and browser contexts live in
+memory), so don't scale it to several replicas without sticky sessions.
+
+## Continuous integration
+
+`.github/workflows/tests.yml` runs on every push to any branch, weekly, and before a release image
+is published: pytest on Python 3.12 and 3.13 (with Chromium for the Playwright tests), bandit, and
+`pip-audit` over what the image installs. Dependabot (`.github/dependabot.yml`) opens weekly update
+PRs for Python packages, the base image and the actions (pinned to commit SHAs). `playwright` is
+excluded: it has to move together with the base image tag.
+
+`.github/workflows/docker.yml` builds the image (amd64 and arm64) for pull requests without
+publishing it. An image is published only when a **GitHub release** is published, and only if its
+tag is a semantic version (`v1.2.3`) on a commit on `main`. The tests run first, then `:1.2.3` is
+pushed to GHCR. Afterwards, one run at a time, `.github/scripts/update-image-aliases.sh` points every
+`:X.Y` and `:X` at the newest stable release in its line, and `:latest` at the release GitHub marks
+as latest.
 
 ## Adding a feueron feature
 

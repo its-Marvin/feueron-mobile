@@ -34,6 +34,10 @@
 
 - [x] Fahrerlaubnisse (current licence classes, `hideOutdated=true` as feueron's UI requests them)
 
+### Docker / CI (done)
+- [x] Image on GHCR (amd64, arm64), published by GitHub releases; hardened compose file in `docker/`
+- [x] Tests on every push and weekly, Dependabot, actions pinned to SHAs
+
 ### Next
 - [ ] Verify how `/api/*` answers an expired session (assumed: 401 / redirect / HTML)
 - [ ] Decide on caching of search results per session (speed vs. freshness)

@@ -1,6 +1,0 @@
-.venv
-.git
-.discovery
-.env
-**/__pycache__
-.pytest_cache

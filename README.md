@@ -38,15 +38,23 @@ feueron hat keine öffentliche Schnittstelle. Die App steuert deshalb auf dem Se
 
 ### Mit Docker (empfohlen)
 
+Das Image wird von GitHub Actions gebaut und liegt unter `ghcr.io/its-marvin/feueron-mobile`
+(amd64 und arm64). Gebraucht werden nur die beiden Dateien aus [`docker/`](docker/):
+`docker-compose.yml` und `.env.example`.
+
 ```bash
-docker build -t feueron-mobile .
-docker run -d --name feueron-mobile -p 127.0.0.1:8000:8000 \
-  -e FEUERON_ORGANISATION="Musterstadt, FF" \
-  -e FM_TRUSTED_PROXIES="172.17.0.1" \
-  feueron-mobile
+cd docker
+cp .env.example .env      # FEUERON_ORGANISATION eintragen
+docker compose up -d
 ```
 
-Die App muss **hinter einem HTTPS-Reverse-Proxy** laufen (z. B. Caddy, nginx, Traefik). Cookies werden standardmäßig nur über HTTPS gesendet.
+Die App lauscht dann auf `127.0.0.1:8000` und muss **hinter einem HTTPS-Reverse-Proxy** laufen
+(z. B. Caddy, nginx, Traefik), denn Cookies werden nur über HTTPS gesendet. Aktualisieren:
+`docker compose pull && docker compose up -d`. Mit `FEUERON_MOBILE_VERSION` in `.env` lässt sich
+eine bestimmte Version festhalten. Es werden keine Daten gespeichert; ein Neustart meldet alle ab.
+
+Selbst bauen statt herunterladen:
+`docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build` (im Ordner `docker/`).
 
 ### Ohne Docker
 
@@ -72,7 +80,7 @@ FEUERON_ORGANISATION="Musterstadt, FF" .venv/bin/python -m feueron_mobile
 | `FM_LOGIN_MAX_ATTEMPTS` / `FM_LOGIN_WINDOW_SECONDS` | `5` / `900` | Fehlversuche pro IP und Zeitfenster |
 | `FM_BROWSER_TIMEOUT_MS` | `20000` | Zeitlimit für einzelne Aktionen in feueron |
 
-Eine Vorlage liegt in [.env.example](.env.example).
+Vorlagen: [docker/.env.example](docker/.env.example) für Docker, [.env.example](.env.example) ohne Docker.
 
 ## Entwicklung
 
