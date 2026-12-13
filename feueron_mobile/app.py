@@ -51,7 +51,8 @@ def clean_query(raw: str | None) -> str:
     if not raw:
         return ""
     text = unicodedata.normalize("NFC", raw)
-    text = "".join(ch for ch in text if unicodedata.category(ch)[0] != "C")
+    # control characters go, but whitespace (tab, newline) stays so split() makes it a space
+    text = "".join(ch for ch in text if ch.isspace() or unicodedata.category(ch)[0] != "C")
     return " ".join(text.split())[:QUERY_MAX]
 
 
@@ -94,6 +95,11 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
             secure=settings.cookie_secure, samesite="strict",
         )
 
+    def delete_cookie(resp: Response, name: str) -> None:
+        # same attributes as when set: browsers ignore a non-Secure deletion of a __Host- cookie
+        resp.delete_cookie(name, path="/", httponly=True, secure=settings.cookie_secure,
+                           samesite="strict")
+
     def render(request: Request, name: str, status: int = 200, **ctx) -> HTMLResponse:
         return templates.TemplateResponse(request, name, ctx, status_code=status)
 
@@ -103,7 +109,7 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
             resp: Response = Response(status_code=401, headers={"HX-Redirect": url})
         else:
             resp = RedirectResponse(url, status_code=303)
-        resp.delete_cookie(session_cookie, path="/")
+        delete_cookie(resp, session_cookie)
         return resp
 
     async def current_session(request: Request) -> AppSession:
@@ -212,7 +218,7 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
 
         resp = RedirectResponse("/personen", status_code=303)
         set_cookie(resp, session_cookie, session.id)  # session cookie: no max_age
-        resp.delete_cookie(login_csrf_cookie, path="/")
+        delete_cookie(resp, login_csrf_cookie)
         return resp
 
     @app.post("/logout")
@@ -226,9 +232,11 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
 
     async def run_search(session: AppSession, q: str) -> dict:
         ctx: dict = {"q": q, "persons": [], "notice": None}
-        if len(q) < QUERY_MIN:
-            return ctx
         try:
+            if len(q) < QUERY_MIN:
+                # no search, but the page must still end with the feueron session
+                await session.feueron.check_alive()
+                return ctx
             ctx["persons"] = await session.feueron.search_persons(q)
         except FeatureNotReady:
             ctx["notice"] = "Die Personensuche ist noch nicht mit feueron verbunden."

@@ -173,7 +173,9 @@ class Entry:
     facts: tuple[tuple[str, str], ...] = ()
     active: bool = True
     sort_date: dt.date = dt.date.min
+    start: dt.date | None = None
     end: dt.date | None = None
+    upcoming: bool = False  # starts after today
 
 
 SOON_DAYS = 90
@@ -199,7 +201,11 @@ class Section:
 
     @property
     def past(self) -> tuple[Entry, ...]:
-        return tuple(e for e in self.entries if not e.active)
+        return tuple(e for e in self.entries if not e.active and not e.upcoming)
+
+    @property
+    def upcoming(self) -> tuple[Entry, ...]:
+        return tuple(e for e in self.entries if e.upcoming)
 
     @property
     def title(self) -> str:
@@ -241,7 +247,8 @@ def entry_from_json(item: dict, defn: SectionDef, today: dt.date) -> Entry | Non
         when = f"bis {de_date(end)}"
     else:
         when = de_date(single) if single else ""
-    active = end is None or end >= today
+    upcoming = start is not None and start > today
+    active = not upcoming and (end is None or end >= today)
 
     # nested objects whose fields are configured individually are not shown as a whole
     parents = {k.split(".")[0] for k in [*defn.labels, pre.rstrip(".")] if "." in k or k == pre.rstrip(".")}
@@ -263,7 +270,8 @@ def entry_from_json(item: dict, defn: SectionDef, today: dt.date) -> Entry | Non
             return None
         title = facts.pop(0)[1]
     return Entry(title=title, when=when, facts=tuple(facts), active=active,
-                 sort_date=start or single or end or dt.date.min, end=end)
+                 sort_date=start or single or end or dt.date.min, start=start, end=end,
+                 upcoming=upcoming)
 
 
 def years_before(d: dt.date, years: int) -> dt.date:
@@ -280,8 +288,9 @@ def summarize(entries: list[Entry], today: dt.date) -> tuple[Validity, ...]:
     Kinds that expired more than EXPIRED_VISIBLE_YEARS ago are left out (still in the history)."""
     latest: dict[str, dt.date] = {}
     for e in entries:
-        started = e.sort_date <= today  # sort_date is the start date when there is one
-        until = e.end if e.end else (dt.date.max if e.active and started else None)
+        if e.upcoming:  # not valid yet: must not hide an expired one of the same kind
+            continue
+        until = e.end if e.end else (dt.date.max if e.active else None)
         if until and (e.title not in latest or until > latest[e.title]):
             latest[e.title] = until
     cutoff = years_before(today, EXPIRED_VISIBLE_YEARS)
@@ -304,6 +313,6 @@ def section_from_json(defn: SectionDef, data: Any, today: dt.date | None = None)
     today = today or dt.date.today()
     items = data if isinstance(data, list) else []
     entries = [e for e in (entry_from_json(i, defn, today) for i in items) if e]
-    entries.sort(key=lambda e: (not e.active, -e.sort_date.toordinal()))
+    entries.sort(key=lambda e: (not e.active, -e.sort_date.toordinal()))  # current first
     summary = summarize(entries, today) if defn.summarize else ()
     return Section(defn, tuple(entries), summary)

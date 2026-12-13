@@ -94,9 +94,14 @@ def test_person_detail_page(client):
     history = t.split('id="dienstgrade"')[1].split("</section>")[0]
     assert history.index("<details") < history.index("01.03.2008 – 31.12.2014")
     assert "1 früheren Eintrag anzeigen" in history
+    # a rank that starts in the future is neither current nor history
+    assert "1 künftigen Eintrag anzeigen" in history
+    assert history.index("künftigen") < history.index("Hauptfeuerwehrmann")
+    assert history.split("<details")[0].count("Hauptfeuerwehrmann") == 0
     # validity summary flags expired qualifications
     taugl = t.split('id="tauglichkeiten"')[1].split("</section>")[0]
     assert "validity-expired" in taugl and "abgelaufen 30.06.2025" in taugl
+    assert "läuft bald ab: 01.02.2027" in taugl  # not only signalled by colour
     # expired more than two years ago: only in the collapsed history
     status = taugl.split("<details")[0]
     assert "G25" not in status and "G25" in taugl.split("<details")[1]
@@ -125,3 +130,10 @@ def test_person_detail_requires_login_and_handles_expiry(client, gateway):
     login(client)
     r = client.get("/personen/1")
     assert r.headers["location"] == "/login?grund=abgelaufen"
+
+
+def test_person_list_without_query_ends_with_feueron_session(client, gateway):
+    login(client)
+    gateway.sessions[-1].mode = "expired"
+    r = client.get("/personen")
+    assert r.status_code == 303 and r.headers["location"] == "/login?grund=abgelaufen"

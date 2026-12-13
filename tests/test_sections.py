@@ -162,3 +162,19 @@ def test_summary_includes_open_ended_qualifications():
         ("G26.3 - Atemschutz", dt.date(2028, 1, 1), "ok"),
         ("Atemschutz-Unterweisung", None, "ok"),
     ]
+
+
+def test_future_start_is_upcoming_not_current():
+    data = [
+        {"id": "1", "bezeichnung": "G26.3 - Atemschutz", "von": "2022-01-01", "bis": "2025-01-01"},
+        {"id": "2", "bezeichnung": "G26.3 - Atemschutz", "von": "2027-02-01", "bis": "2030-02-01"},
+        {"id": "3", "bezeichnung": "Nur Ende", "bis": "2027-12-31"},
+    ]
+    sec = section_from_json(TAUGLICHKEITEN, data, TODAY)
+    # the future one doesn't make an expired qualification look valid
+    assert [(v.title, v.state) for v in sec.summary] == [
+        ("G26.3 - Atemschutz", "expired"), ("Nur Ende", "ok")]
+    assert [e.title for e in sec.upcoming] == ["G26.3 - Atemschutz"]
+    assert len(sec.current) == 1 and len(sec.past) == 1  # end-only record counts as current
+    rank = section_from_json(DIENSTGRADE, [{"id": "1", "bezeichnung": "HFM", "von": "2027-03-01"}], TODAY)
+    assert rank.current == () and rank.past == () and len(rank.upcoming) == 1

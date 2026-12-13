@@ -77,7 +77,7 @@
     {% for v in sec.summary %}
     <li class="validity-{{ v.state }}">
       <span>{{ v.title }}</span>
-      <span class="when">{% if not v.until %}unbefristet{% elif v.state == "expired" %}abgelaufen {{ v.until|date_de }}{% else %}gültig bis {{ v.until|date_de }}{% endif %}</span>
+      <span class="when">{% if not v.until %}unbefristet{% elif v.state == "expired" %}abgelaufen {{ v.until|date_de }}{% elif v.state == "soon" %}läuft bald ab: {{ v.until|date_de }}{% else %}gültig bis {{ v.until|date_de }}{% endif %}</span>
     </li>
     {% endfor %}
   </ul>
@@ -85,6 +85,12 @@
   {{ entry_list(sec.current) }}
   {% else %}
   <p class="muted none">Aktuell keine Einträge.</p>
+  {% endif %}
+  {% if sec.upcoming and not sec.summary %}
+  <details class="history">
+    <summary>{{ sec.upcoming|length }} künftige{{ "n" if sec.upcoming|length == 1 }} Eintr{{ "ag" if sec.upcoming|length == 1 else "äge" }} anzeigen</summary>
+    {{ entry_list(sec.upcoming) }}
+  </details>
   {% endif %}
   {% set hidden = sec.entries if sec.summary else sec.past %}
   {% if hidden %}

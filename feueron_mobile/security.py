@@ -117,4 +117,5 @@ def new_token() -> str:
 
 
 def tokens_match(a: str | None, b: str | None) -> bool:
-    return bool(a) and bool(b) and hmac.compare_digest(a, b)
+    # compared as bytes: compare_digest raises TypeError for non-ASCII str
+    return bool(a) and bool(b) and hmac.compare_digest(a.encode(), b.encode())

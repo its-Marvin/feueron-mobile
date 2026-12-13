@@ -94,3 +94,10 @@ def test_personal_facts_and_last_changed():
     assert d.personal_facts == (("Geburtsort", "Musterstadt"), ("Geschlecht", "männlich"),
                                 ("Staatsangehörigkeit", "deutsch"), ("Spind-Nr.", "12"))
     assert d.last_changed == "24.11.2026 von Gerätewart"
+
+
+def test_search_terms_never_build_all_combinations():
+    import time
+    t = time.perf_counter()
+    terms = search_terms("ae" * 30)
+    assert len(terms) <= 4 and time.perf_counter() - t < 0.5

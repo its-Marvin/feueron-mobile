@@ -57,7 +57,9 @@ def search_terms(query: str) -> list[str]:
         if len(fragment) >= MIN_FRAGMENT:
             return [fragment]
     combos = []
-    for choice in itertools.product(*[(d, _DIGRAPHS[d]) for d in digraphs]):
+    # never build more than needed: 2^n combinations for a long query would block everyone
+    all_choices = itertools.product(*[(d, _DIGRAPHS[d]) for d in digraphs])
+    for choice in itertools.islice(all_choices, MAX_VARIANTS):
         combos.append(parts[0] + "".join(c + p for c, p in zip(choice, parts[1:])))
     return list(dict.fromkeys(c for c in [word, *combos] if len(c) >= 2))[:MAX_VARIANTS]
 

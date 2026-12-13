@@ -30,7 +30,7 @@ class AppSession:
     last_seen: float = field(default_factory=time.monotonic)
 
     def check_csrf(self, token: str | None) -> bool:
-        return bool(token) and hmac.compare_digest(self.csrf_token, token)
+        return bool(token) and hmac.compare_digest(self.csrf_token.encode(), token.encode())
 
 
 class SessionLimitReached(Exception):

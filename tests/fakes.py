@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import datetime as dt
 
 from feueron_mobile.feueron import (
     AccessDenied,
@@ -65,7 +66,8 @@ class FakeSession:
             raise AccessDenied()
         if person_id != "1":
             raise NotFound()
-        sections = tuple(section_from_json(d, SECTION_DATA.get(d.endpoint, [])) for d in SECTIONS)
+        sections = tuple(section_from_json(d, SECTION_DATA.get(d.endpoint, []), FIXTURE_TODAY)
+                         for d in SECTIONS)
         return dataclasses.replace(detail_from_json(STAMMDATEN),
                                    sections=tuple(x for x in sections if x.entries))
 
@@ -101,12 +103,17 @@ class FakeGateway:
         self.sessions.append(s)
         return s
 
+# the fixture dates below are fixed, so they are evaluated on a fixed day as well
+FIXTURE_TODAY = dt.date(2026, 12, 13)
+
 SECTION_DATA = {
     "dienstgrade": [{"id": "1", "bezeichnung": "Oberfeuerwehrmann", "von": "2015-01-01", "bis": None},
-                    {"id": "2", "bezeichnung": "Feuerwehrmann", "von": "2008-03-01", "bis": "2014-12-31"}],
+                    {"id": "2", "bezeichnung": "Feuerwehrmann", "von": "2008-03-01", "bis": "2014-12-31"},
+                    {"id": "7", "bezeichnung": "Hauptfeuerwehrmann", "von": "2027-03-01", "bis": None}],
     "fahrerlaubnisse": [{"id": "6", "bezeichnung": "CE", "von": "2012-04-02", "bis": None,
                          "fuehrerscheinnummer": "X12AB34CD56"}],
     "tauglichkeiten": [{"id": "4", "bezeichnung": "G26.3 - Atemschutz", "von": "2022-06-30", "bis": "2025-06-30"},
+                       {"id": "8", "bezeichnung": "Unterweisung", "von": "2026-02-01", "bis": "2027-02-01"},
                        {"id": "5", "bezeichnung": "G25 - Fahr-, Steuer- und Überwachungstätigkeiten",
                         "von": "2015-01-01", "bis": "2020-01-01"}],
     "abzeichen": [{"id": "3", "bezeichnung": "Leistungsabzeichen Stufe 2", "vergebenAm": "2019-06-15",

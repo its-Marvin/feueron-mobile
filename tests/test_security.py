@@ -5,6 +5,7 @@ from feueron_mobile.config import Settings
 from feueron_mobile.security import LoginThrottle
 from feueron_mobile.sessions import SessionStore
 
+from .conftest import csrf_from, login
 from .fakes import FakeSession
 
 
@@ -108,3 +109,23 @@ def test_throttle_reserve_and_release():
     assert t.reserve("ip")
     t.reset("ip")
     assert not t.blocked("ip")
+
+
+def test_clean_query_keeps_whitespace_between_words():
+    assert clean_query("Max\tMustermann\n") == "Max Mustermann"
+
+
+def test_non_ascii_csrf_tokens_are_rejected_not_crashing(client):
+    client.get("/login")  # sets the (ASCII) login CSRF cookie
+    r = client.post("/login", data={"username": "max", "password": "x", "csrf_token": "ä"})
+    assert r.status_code == 400
+    login(client)
+    assert client.post("/logout", data={"csrf_token": "ä"}).status_code == 400
+
+
+def test_logout_deletes_secure_session_cookie(client):
+    login(client)
+    page = client.get("/personen")
+    r = client.post("/logout", data={"csrf_token": csrf_from(page.text)})
+    deletion = [c for c in r.headers.get_list("set-cookie") if c.startswith("__Host-fm_session=")]
+    assert deletion and "Secure" in deletion[0] and "Max-Age=0" in deletion[0]
