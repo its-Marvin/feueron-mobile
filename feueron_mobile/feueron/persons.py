@@ -1,0 +1,257 @@
+"""Person data: search term handling and parsing of feueron's JSON.
+
+Pure functions only (no I/O), so this is tested without a browser.
+
+feueron's own search is a literal substring match: "Mueller" does not find
+"Müller". We improve on it by sending a few spelling variants of the most
+specific search word to feueron, then filtering the merged result locally so
+*every* word the user typed must match first name, last name or personnel
+number, in any order.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import re
+import unicodedata
+from dataclasses import dataclass, field
+from typing import Any
+
+from .sections import Section
+
+MAX_RESULTS = 50
+MAX_VARIANTS = 4
+
+_UMLAUT_FOLD = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss"})
+
+
+def fold(text: str) -> str:
+    """Comparison form: lower case, umlauts spelled out, other accents removed."""
+    text = unicodedata.normalize("NFC", text).casefold().translate(_UMLAUT_FOLD)
+    text = unicodedata.normalize("NFKD", text)
+    return "".join(ch for ch in text if not unicodedata.combining(ch))
+
+
+def _unfold(text: str) -> str:
+    return text.replace("ae", "ä").replace("oe", "ö").replace("ue", "ü")
+
+
+def search_terms(query: str) -> list[str]:
+    """Spelling variants of the longest word in ``query`` to send to feueron."""
+    words = query.split()
+    if not words:
+        return []
+    word = max(words, key=len).casefold()
+    folded = fold(word)
+    candidates = [word, folded, _unfold(folded)]
+    if "ss" in folded:
+        candidates.append(_unfold(folded).replace("ss", "ß"))
+    return list(dict.fromkeys(c for c in candidates if len(c) >= 2))[:MAX_VARIANTS]
+
+
+def _s(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _date(value: Any) -> dt.date | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return dt.date.fromisoformat(value[:10])
+    except ValueError:
+        return None
+
+
+@dataclass(frozen=True)
+class PersonSummary:
+    id: str
+    name: str
+    detail: str = ""  # second line in lists, e.g. the Ortsfeuerwehr
+    sort_key: str = ""
+    search_text: str = field(default="", repr=False)
+
+
+def summary_from_json(item: dict) -> PersonSummary | None:
+    pid = _s(str(item.get("id", "")))
+    if not pid.isdigit():
+        return None
+    vorname, nachname = _s(item.get("vorname")), _s(item.get("nachname"))
+    name = " ".join(p for p in (_s(item.get("titel")), vorname, nachname) if p)
+    org = item.get("organisation") or {}
+    return PersonSummary(
+        id=pid,
+        name=name or "(ohne Namen)",
+        detail=_s(org.get("name")),
+        sort_key=fold(f"{nachname} {vorname}"),
+        search_text=fold(f"{vorname} {nachname} {_s(item.get('personalnummer'))}"),
+    )
+
+
+def merge_and_filter(query: str, result_lists: list[list[dict]]) -> list[PersonSummary]:
+    words = [fold(w) for w in query.split()]
+    seen: dict[str, PersonSummary] = {}
+    for results in result_lists:
+        for item in results:
+            if not isinstance(item, dict):
+                continue
+            person = summary_from_json(item)
+            if person and person.id not in seen and all(w in person.search_text for w in words):
+                seen[person.id] = person
+    return sorted(seen.values(), key=lambda p: p.sort_key)[:MAX_RESULTS]
+
+
+# --- detail -------------------------------------------------------------------
+
+_CONTACTS = [  # (json key, label, kind)
+    ("mobilPrivat", "Mobil privat", "tel"),
+    ("mobilDienstlich", "Mobil dienstlich", "tel"),
+    ("telefonPrivat", "Telefon privat", "tel"),
+    ("telefonDienstlich", "Telefon dienstlich", "tel"),
+    ("emailPrivat", "E-Mail privat", "mail"),
+    ("emailDienstlich", "E-Mail dienstlich", "mail"),
+]
+
+_EMAIL_RE = re.compile(r"^[^@\s<>\"']+@[^@\s<>\"']+\.[^@\s<>\"']+$")
+
+
+@dataclass(frozen=True)
+class Contact:
+    label: str
+    kind: str  # "tel" | "mail"
+    value: str
+    href: str
+
+
+@dataclass(frozen=True)
+class Department:
+    name: str
+    since: dt.date | None
+
+
+@dataclass(frozen=True)
+class PersonDetail:
+    id: str
+    name: str
+    personalnummer: str = ""
+    organisation: str = ""
+    dienstgrad: str = ""
+    dienststellung: str = ""
+    einsatzfahrer: str = ""
+    departments: list[Department] = field(default_factory=list)
+    contacts: list[Contact] = field(default_factory=list)
+    address_lines: list[str] = field(default_factory=list)
+    geburtsdatum: dt.date | None = None
+    eintritt: dt.date | None = None
+    ausgetreten: dt.date | None = None
+    #: further personal master data as (label, value), only non-empty ones
+    personal_facts: tuple[tuple[str, str], ...] = ()
+    #: "24.11.2026 von <editor>" if feueron reports it
+    last_changed: str = ""
+    #: all list sections with at least one entry, in page order
+    sections: tuple[Section, ...] = ()
+    #: titles of sections that could not be loaded (feueron error)
+    failed_sections: tuple[str, ...] = ()
+
+    def age(self, today: dt.date | None = None) -> int | None:
+        if not self.geburtsdatum:
+            return None
+        today = today or dt.date.today()
+        b = self.geburtsdatum
+        return today.year - b.year - ((today.month, today.day) < (b.month, b.day))
+
+
+def _contact(label: str, kind: str, value: str) -> Contact | None:
+    if kind == "tel":
+        digits = re.sub(r"[^\d+]", "", value)
+        if len(re.sub(r"\D", "", digits)) < 3:
+            return None
+        digits = digits[0] + digits[1:].replace("+", "")  # "+" only at the start
+        return Contact(label, kind, value, f"tel:{digits}")
+    if _EMAIL_RE.match(value):
+        return Contact(label, kind, value, f"mailto:{value}")
+    return None
+
+
+def einsatzfahrer_label(code: str) -> str:
+    """UP_TO_3_5_TONS -> 'bis 3,5 t'; unknown codes are made readable."""
+    if not code:
+        return ""
+    m = re.fullmatch(r"UP_TO_(\d+)(?:_(\d+))?_TONS", code)
+    if m:
+        return f"bis {m.group(1)}{',' + m.group(2) if m.group(2) else ''} t"
+    m = re.fullmatch(r"(?:OVER|MORE_THAN|ABOVE)_(\d+)(?:_(\d+))?_TONS", code)
+    if m:
+        return f"über {m.group(1)}{',' + m.group(2) if m.group(2) else ''} t"
+    if code in {"NONE", "NO", "NEIN"}:
+        return "nein"
+    return code.replace("_", " ").capitalize()
+
+
+_GENDER = {"MALE": "männlich", "FEMALE": "weiblich", "DIVERSE": "divers"}
+
+#: (json key, label) of further master data shown under "Persönliches"
+_PERSONAL = [
+    ("geburtsname", "Geburtsname"), ("geburtsort", "Geburtsort"), ("geschlecht", "Geschlecht"),
+    ("staatsangehoerigkeit", "Staatsangehörigkeit"), ("familienstand", "Familienstand"),
+    ("anzahlKinder", "Kinder"), ("blutgruppe", "Blutgruppe"), ("spindNr", "Spind-Nr."),
+    ("anrede", "Anrede"), ("brieftitel", "Brieftitel"), ("austrittsgrund", "Austrittsgrund"),
+]
+
+
+def _personal_facts(data: dict) -> tuple[tuple[str, str], ...]:
+    from .sections import format_value  # local import: sections imports nothing from here
+
+    facts = []
+    for key, label in _PERSONAL:
+        raw = data.get(key)
+        text = _GENDER.get(raw, "") if key == "geschlecht" else format_value(raw)
+        if text:
+            facts.append((label, text))
+    reach = data.get("erreichbarkeiten") or {}
+    for key, label in (("telefaxPrivat", "Fax privat"), ("telefaxDienstlich", "Fax dienstlich")):
+        if _s(reach.get(key)):
+            facts.append((label, _s(reach.get(key))))
+    return tuple(facts)
+
+
+def _last_changed(data: dict) -> str:
+    info = data.get("lastChanged") or {}
+    when = _date(info.get("date"))
+    if not when:
+        return ""
+    who = _s(info.get("editorFullName"))
+    return when.strftime("%d.%m.%Y") + (f" von {who}" if who else "")
+
+
+def detail_from_json(data: dict) -> PersonDetail:
+    pid = _s(str(data.get("id", "")))
+    name = " ".join(p for p in (_s(data.get("titel")), _s(data.get("vorname")),
+                                _s(data.get("nachname"))) if p)
+    fw = data.get("feuerwehr") or {}
+    org = data.get("organisation") or {}
+    reach = data.get("erreichbarkeiten") or {}
+    contacts = [c for key, label, kind in _CONTACTS
+                if (v := _s(reach.get(key))) and (c := _contact(label, kind, v))]
+    adr = data.get("adresse") or {}
+    street = " ".join(p for p in (_s(adr.get("strasse")), _s(adr.get("hausnummer"))) if p)
+    town = " ".join(p for p in (_s(adr.get("plz")), _s(adr.get("ort"))) if p)
+    if _s(adr.get("ortsteil")):
+        town = f"{town} ({_s(adr.get('ortsteil'))})" if town else _s(adr.get("ortsteil"))
+    departments = [Department(_s(a.get("name")), _date(a.get("mitgliedSeit")))
+                   for a in org.get("abteilungen") or [] if isinstance(a, dict) and _s(a.get("name"))]
+    return PersonDetail(
+        id=pid,
+        name=name or "(ohne Namen)",
+        personalnummer=_s(data.get("personalnummer")),
+        organisation=_s(org.get("name")),
+        dienstgrad=_s(fw.get("dienstgrad")),
+        dienststellung=_s(fw.get("dienststellung")),
+        einsatzfahrer=einsatzfahrer_label(_s(fw.get("einsatzfahrer"))),
+        departments=departments,
+        contacts=contacts,
+        address_lines=[line for line in (street, town) if line],
+        geburtsdatum=_date(data.get("geburtsdatum")),
+        eintritt=_date(data.get("einstellungsDatum")),
+        ausgetreten=_date(data.get("ausgetretenAm")),
+        personal_facts=_personal_facts(data),
+        last_changed=_last_changed(data),
+    )

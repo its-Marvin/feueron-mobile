@@ -1,0 +1,105 @@
+"""Server-side session store.
+
+The browser only ever gets an opaque random id. Everything else (the feueron
+browser context, CSRF token, timestamps) stays in server memory, so a restart
+logs everybody out. That is intended: feueron sessions do not survive it either.
+"""
+from __future__ import annotations
+
+import asyncio
+import hmac
+import logging
+import secrets
+import time
+from dataclasses import dataclass, field
+from typing import Callable
+
+from .config import Settings
+from .feueron import FeueronSession
+
+log = logging.getLogger(__name__)
+
+
+@dataclass
+class AppSession:
+    id: str
+    username: str
+    feueron: FeueronSession
+    csrf_token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
+    created: float = field(default_factory=time.monotonic)
+    last_seen: float = field(default_factory=time.monotonic)
+
+    def check_csrf(self, token: str | None) -> bool:
+        return bool(token) and hmac.compare_digest(self.csrf_token, token)
+
+
+class SessionLimitReached(Exception):
+    pass
+
+
+class SessionStore:
+    def __init__(self, settings: Settings, clock: Callable[[], float] = time.monotonic):
+        self._settings = settings
+        self._clock = clock
+        self._sessions: dict[str, AppSession] = {}
+
+    def __len__(self) -> int:
+        return len(self._sessions)
+
+    def _expired(self, s: AppSession, now: float) -> bool:
+        idle = self._settings.session_idle_minutes * 60
+        max_age = self._settings.session_max_hours * 3600
+        return now - s.last_seen > idle or now - s.created > max_age
+
+    def has_capacity(self) -> bool:
+        return len(self._sessions) < self._settings.max_sessions
+
+    def create(self, username: str, feueron: FeueronSession) -> AppSession:
+        if not self.has_capacity():
+            raise SessionLimitReached()
+        now = self._clock()
+        sid = secrets.token_urlsafe(32)
+        session = AppSession(id=sid, username=username, feueron=feueron, created=now, last_seen=now)
+        self._sessions[sid] = session
+        return session
+
+    async def get(self, sid: str | None) -> AppSession | None:
+        """Return the live session for ``sid`` and mark it as used."""
+        if not sid:
+            return None
+        session = self._sessions.get(sid)
+        if session is None:
+            return None
+        now = self._clock()
+        if self._expired(session, now):
+            await self.destroy(sid)
+            return None
+        session.last_seen = now
+        return session
+
+    async def destroy(self, sid: str) -> None:
+        session = self._sessions.pop(sid, None)
+        if session is None:
+            return
+        try:
+            await session.feueron.close()
+        except Exception:  # noqa: BLE001 - closing must never break logout
+            log.exception("closing feueron session failed")
+
+    async def purge_expired(self) -> int:
+        now = self._clock()
+        stale = [sid for sid, s in self._sessions.items() if self._expired(s, now)]
+        for sid in stale:
+            await self.destroy(sid)
+        return len(stale)
+
+    async def close_all(self) -> None:
+        for sid in list(self._sessions):
+            await self.destroy(sid)
+
+    async def run_janitor(self, interval: float = 60.0) -> None:
+        while True:
+            await asyncio.sleep(interval)
+            removed = await self.purge_expired()
+            if removed:
+                log.info("purged %d expired sessions", removed)

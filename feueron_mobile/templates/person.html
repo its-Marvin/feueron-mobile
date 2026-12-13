@@ -1,0 +1,113 @@
+{% extends "base.html" %}
+{% block title %}{{ person.name if person else "Person" }} – feueron mobil{% endblock %}
+{% block content %}
+<a class="back" href="/personen{% if q %}?q={{ q|urlencode }}{% endif %}">‹ Zurück zur Suche</a>
+
+{% if notice %}
+<p class="alert alert-error" role="alert">{{ notice }}</p>
+{% else %}
+<header class="person-head">
+  <span class="avatar avatar-lg" aria-hidden="true">{{ person.name[:1] }}</span>
+  <div>
+    <h1>{{ person.name }}</h1>
+    <p class="muted">{{ person.dienstgrad or "Kein Dienstgrad" }}{% if person.organisation %} · {{ person.organisation }}{% endif %}</p>
+  </div>
+</header>
+{% if person.ausgetreten %}
+<p class="alert alert-error" role="status">Ausgetreten am {{ person.ausgetreten|date_de }}</p>
+{% endif %}
+
+<nav class="jump" aria-label="Abschnitte">
+  {% if person.contacts %}<a href="#kontakt">Kontakt</a>{% endif %}
+  <a href="#ueberblick">Überblick</a>
+  {% for sec in person.sections %}<a href="#{{ sec.anchor }}">{{ sec.title }}</a>{% endfor %}
+  <a href="#persoenlich">Persönliches</a>
+</nav>
+
+{% if person.contacts %}
+<section class="card section" id="kontakt">
+  <h2>Kontakt</h2>
+  <ul class="actions">
+    {% for c in person.contacts %}
+    <li><a class="action" href="{{ c.href }}">
+      <span class="action-icon" aria-hidden="true">{{ "✆" if c.kind == "tel" else "✉" }}</span>
+      <span class="list-text"><strong>{{ c.value }}</strong><small>{{ c.label }}</small></span>
+    </a></li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+<section class="card section" id="ueberblick">
+  <h2>Überblick</h2>
+  <dl class="facts">
+    {% if person.dienststellung %}<dt>Funktionen</dt><dd>{{ person.dienststellung }}</dd>{% endif %}
+    {% for d in person.departments %}
+    <dt>Abteilung</dt><dd>{{ d.name }}{% if d.since %} <span class="muted">seit {{ d.since|date_de }}</span>{% endif %}</dd>
+    {% endfor %}
+    {% if person.einsatzfahrer %}<dt>Einsatzfahrer</dt><dd>{{ person.einsatzfahrer }}</dd>{% endif %}
+    {% if person.eintritt %}<dt>Eintritt</dt><dd>{{ person.eintritt|date_de }}</dd>{% endif %}
+    {% if person.personalnummer %}<dt>Personalnummer</dt><dd>{{ person.personalnummer }}</dd>{% endif %}
+  </dl>
+</section>
+
+{% macro entry_list(entries) %}
+  <ul class="entries">
+    {% for e in entries %}
+    <li class="entry{% if not e.active %} entry-past{% endif %}">
+      <div class="entry-head">
+        <strong>{{ e.title }}</strong>
+        {% if e.when %}<span class="when">{{ e.when }}</span>{% endif %}
+      </div>
+      {% if e.facts %}
+      <dl class="facts facts-small">
+        {% for label, value in e.facts %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}
+      </dl>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+{% endmacro %}
+
+{% for sec in person.sections %}
+<section class="card section" id="{{ sec.anchor }}">
+  <h2>{{ sec.title }} <span class="count" title="aktuell">{{ sec.current|length }}</span></h2>
+  {% if sec.summary %}
+  <ul class="validity" aria-label="Aktueller Stand">
+    {% for v in sec.summary %}
+    <li class="validity-{{ v.state }}">
+      <span>{{ v.title }}</span>
+      <span class="when">{% if v.state == "expired" %}abgelaufen {% else %}gültig bis {% endif %}{{ v.until|date_de }}</span>
+    </li>
+    {% endfor %}
+  </ul>
+  {% elif sec.current %}
+  {{ entry_list(sec.current) }}
+  {% else %}
+  <p class="muted none">Aktuell keine Einträge.</p>
+  {% endif %}
+  {% set hidden = sec.entries if sec.summary else sec.past %}
+  {% if hidden %}
+  <details class="history">
+    <summary>{% if sec.summary %}Verlauf anzeigen ({{ hidden|length }}){% else %}{{ hidden|length }} frühere{{ "n" if hidden|length == 1 }} Eintr{{ "ag" if hidden|length == 1 else "äge" }} anzeigen{% endif %}</summary>
+    {{ entry_list(hidden) }}
+  </details>
+  {% endif %}
+</section>
+{% endfor %}
+
+{% if person.failed_sections %}
+<p class="alert" role="status">Nicht geladen (feueron antwortete nicht): {{ person.failed_sections|join(", ") }}</p>
+{% endif %}
+
+<section class="card section" id="persoenlich">
+  <h2>Persönliches</h2>
+  <dl class="facts">
+    {% if person.geburtsdatum %}<dt>Geburtsdatum</dt><dd>{{ person.geburtsdatum|date_de }} <span class="muted">({{ person.age(today) }} Jahre)</span></dd>{% endif %}
+    {% if person.address_lines %}<dt>Adresse</dt><dd>{% for line in person.address_lines %}{{ line }}{% if not loop.last %}<br>{% endif %}{% endfor %}</dd>{% endif %}
+    {% for label, value in person.personal_facts %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}
+  </dl>
+</section>
+{% if person.last_changed %}<p class="hint center">Zuletzt in feueron geändert: {{ person.last_changed }}</p>{% endif %}
+{% endif %}
+{% endblock %}

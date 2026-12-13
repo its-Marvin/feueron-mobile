@@ -1,0 +1,262 @@
+"""FastAPI application: routes, session handling and error mapping."""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import datetime as dt
+import logging
+import unicodedata
+from pathlib import Path
+
+from fastapi import FastAPI, Form, Request
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+
+from .config import Settings
+from .feueron import (
+    AccessDenied,
+    FeatureNotReady,
+    FeueronGateway,
+    FeueronUnavailable,
+    LoginFailed,
+    NotFound,
+    PlaywrightFeueronGateway,
+    SessionExpired,
+)
+from .security import (
+    LOGIN_CSRF_COOKIE,
+    LoginThrottle,
+    SecurityHeadersMiddleware,
+    new_token,
+    tokens_match,
+)
+from .sessions import AppSession, SessionLimitReached, SessionStore
+
+log = logging.getLogger(__name__)
+
+BASE_DIR = Path(__file__).parent
+USERNAME_MAX = 35  # feueron's own maxlength on the login field
+PASSWORD_MAX = 256
+QUERY_MIN, QUERY_MAX = 2, 60
+
+
+class NotAuthenticated(Exception):
+    pass
+
+
+def clean_query(raw: str | None) -> str:
+    """Normalise a search term; drop control characters, collapse whitespace."""
+    if not raw:
+        return ""
+    text = unicodedata.normalize("NFC", raw)
+    text = "".join(ch for ch in text if unicodedata.category(ch)[0] != "C")
+    return " ".join(text.split())[:QUERY_MAX]
+
+
+def create_app(settings: Settings | None = None, gateway: FeueronGateway | None = None) -> FastAPI:
+    settings = settings or Settings.from_env()
+    if not settings.feueron_organisation:
+        raise RuntimeError("FEUERON_ORGANISATION must be set")
+    gateway = gateway or PlaywrightFeueronGateway(settings)
+    store = SessionStore(settings)
+    throttle = LoginThrottle(settings.login_max_attempts, settings.login_window_seconds)
+
+    # "__Host-" prefix: browser enforces Secure, Path=/ and no Domain attribute.
+    prefix = "__Host-" if settings.cookie_secure else ""
+    session_cookie = f"{prefix}fm_session"
+    login_csrf_cookie = f"{prefix}{LOGIN_CSRF_COOKIE}"
+
+    @contextlib.asynccontextmanager
+    async def lifespan(app: FastAPI):
+        await gateway.start()
+        janitor = asyncio.create_task(store.run_janitor())
+        try:
+            yield
+        finally:
+            janitor.cancel()
+            await store.close_all()
+            await gateway.stop()
+
+    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(SecurityHeadersMiddleware, hsts=settings.cookie_secure)
+    app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
+    templates = Jinja2Templates(directory=BASE_DIR / "templates")
+    templates.env.filters["date_de"] = lambda d: d.strftime("%d.%m.%Y") if isinstance(d, dt.date) else ""
+    app.state.store = store
+    app.state.throttle = throttle
+
+    # --- helpers --------------------------------------------------------------
+    def set_cookie(resp: Response, name: str, value: str, max_age: int | None = None) -> None:
+        resp.set_cookie(
+            name, value, max_age=max_age, path="/", httponly=True,
+            secure=settings.cookie_secure, samesite="strict",
+        )
+
+    def render(request: Request, name: str, status: int = 200, **ctx) -> HTMLResponse:
+        return templates.TemplateResponse(request, name, ctx, status_code=status)
+
+    def to_login(request: Request, reason: str | None = None) -> Response:
+        url = "/login" + (f"?grund={reason}" if reason else "")
+        if request.headers.get("HX-Request"):
+            resp: Response = Response(status_code=401, headers={"HX-Redirect": url})
+        else:
+            resp = RedirectResponse(url, status_code=303)
+        resp.delete_cookie(session_cookie, path="/")
+        return resp
+
+    async def current_session(request: Request) -> AppSession:
+        session = await store.get(request.cookies.get(session_cookie))
+        if session is None:
+            raise NotAuthenticated()
+        return session
+
+    def client_key(request: Request) -> str:
+        return request.client.host if request.client else "unknown"
+
+    # --- error mapping -----------------------------------------------------------
+    @app.exception_handler(NotAuthenticated)
+    async def _not_auth(request: Request, exc: NotAuthenticated) -> Response:
+        return to_login(request)
+
+    @app.exception_handler(SessionExpired)
+    async def _expired(request: Request, exc: SessionExpired) -> Response:
+        # feueron session ended -> app session ends as well.
+        sid = request.cookies.get(session_cookie)
+        if sid:
+            await store.destroy(sid)
+        return to_login(request, "abgelaufen")
+
+    # --- routes -----------------------------------------------------------------
+    @app.get("/healthz", include_in_schema=False)
+    async def healthz() -> dict:
+        return {"status": "ok"}
+
+    @app.get("/manifest.webmanifest", include_in_schema=False)
+    async def manifest() -> FileResponse:
+        return FileResponse(BASE_DIR / "static" / "manifest.webmanifest",
+                            media_type="application/manifest+json")
+
+    @app.get("/")
+    async def index(request: Request) -> Response:
+        session = await store.get(request.cookies.get(session_cookie))
+        return RedirectResponse("/personen" if session else "/login", status_code=303)
+
+    def login_page(request: Request, error: str | None = None, status: int = 200,
+                   username: str = "") -> HTMLResponse:
+        token = new_token()
+        resp = render(
+            request, "login.html", status,
+            csrf_token=token, error=error, username=username,
+            reason=request.query_params.get("grund"),
+            organisation=settings.feueron_organisation,
+        )
+        set_cookie(resp, login_csrf_cookie, token, max_age=3600)
+        return resp
+
+    @app.get("/login")
+    async def login_form(request: Request) -> Response:
+        if await store.get(request.cookies.get(session_cookie)):
+            return RedirectResponse("/personen", status_code=303)
+        return login_page(request)
+
+    @app.post("/login")
+    async def login(
+        request: Request,
+        username: str = Form("", max_length=USERNAME_MAX * 4),
+        password: str = Form("", max_length=PASSWORD_MAX * 4),
+        csrf_token: str = Form(""),
+    ) -> Response:
+        if not tokens_match(csrf_token, request.cookies.get(login_csrf_cookie)):
+            return login_page(request, "Sitzung abgelaufen, bitte erneut versuchen.", 400)
+        key = client_key(request)
+        username = username.strip()
+        if throttle.blocked(key):
+            return login_page(request, "Zu viele Fehlversuche. Bitte später erneut versuchen.",
+                              429, username)
+        if not username or not password or len(username) > USERNAME_MAX \
+                or len(password) > PASSWORD_MAX:
+            return login_page(request, "Bitte Benutzername und Passwort eingeben.", 400, username)
+        if not store.has_capacity():
+            await store.purge_expired()
+            if not store.has_capacity():
+                return login_page(request, "Zurzeit sind zu viele Nutzer angemeldet.", 503, username)
+
+        try:
+            feueron = await gateway.login(username, password)
+        except LoginFailed:
+            throttle.fail(key)
+            log.info("login failed from %s", key)
+            return login_page(request, "Anmeldung bei feueron fehlgeschlagen. "
+                                       "Benutzername oder Passwort prüfen.", 401, username)
+        except FeueronUnavailable:
+            log.exception("feueron unavailable during login")
+            return login_page(request, "feueron ist gerade nicht erreichbar.", 502, username)
+
+        throttle.reset(key)
+        try:
+            session = store.create(username, feueron)
+        except SessionLimitReached:
+            await feueron.close()
+            return login_page(request, "Zurzeit sind zu viele Nutzer angemeldet.", 503, username)
+
+        resp = RedirectResponse("/personen", status_code=303)
+        set_cookie(resp, session_cookie, session.id)  # session cookie: no max_age
+        resp.delete_cookie(login_csrf_cookie, path="/")
+        return resp
+
+    @app.post("/logout")
+    async def logout(request: Request, csrf_token: str = Form("")) -> Response:
+        session = await store.get(request.cookies.get(session_cookie))
+        if session is not None:
+            if not session.check_csrf(csrf_token):
+                return Response("Ungültige Anfrage", status_code=400)
+            await store.destroy(session.id)
+        return to_login(request, "abgemeldet")
+
+    async def run_search(session: AppSession, q: str) -> dict:
+        ctx: dict = {"q": q, "persons": [], "notice": None}
+        if len(q) < QUERY_MIN:
+            return ctx
+        try:
+            ctx["persons"] = await session.feueron.search_persons(q)
+        except FeatureNotReady:
+            ctx["notice"] = "Die Personensuche ist noch nicht mit feueron verbunden."
+        except AccessDenied:
+            ctx["notice"] = "Du hast in feueron keine Berechtigung für die Personensuche."
+        except FeueronUnavailable:
+            ctx["notice"] = "feueron ist gerade nicht erreichbar."
+        return ctx
+
+    @app.get("/personen")
+    async def persons(request: Request, q: str | None = None) -> Response:
+        session = await current_session(request)
+        ctx = await run_search(session, clean_query(q))
+        return render(request, "persons.html", session=session, **ctx)
+
+    @app.get("/personen/suche")
+    async def persons_search(request: Request, q: str | None = None) -> Response:
+        session = await current_session(request)
+        ctx = await run_search(session, clean_query(q))
+        return render(request, "partials/person_results.html", session=session, **ctx)
+
+    @app.get("/personen/{person_id}")
+    async def person_detail(request: Request, person_id: str, q: str | None = None) -> Response:
+        session = await current_session(request)
+        ctx: dict = {"session": session, "q": clean_query(q), "person": None, "notice": None}
+        status = 200
+        if not person_id.isdigit() or len(person_id) > 12:
+            ctx["notice"], status = "Diese Person gibt es nicht.", 404
+        else:
+            try:
+                ctx["person"] = await session.feueron.get_person(person_id)
+            except NotFound:
+                ctx["notice"], status = "Diese Person gibt es nicht.", 404
+            except AccessDenied:
+                ctx["notice"], status = "Du darfst diese Person in feueron nicht sehen.", 403
+            except FeueronUnavailable:
+                ctx["notice"], status = "feueron ist gerade nicht erreichbar.", 502
+        ctx["today"] = dt.date.today()
+        return render(request, "person.html", status, **ctx)
+
+    return app

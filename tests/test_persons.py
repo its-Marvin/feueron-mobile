@@ -1,0 +1,127 @@
+from .conftest import SESSION_COOKIE, login
+
+
+def test_persons_requires_login(client):
+    r = client.get("/personen")
+    assert r.status_code == 303 and r.headers["location"] == "/login"
+
+
+def test_htmx_request_without_session_gets_hx_redirect(client):
+    r = client.get("/personen/suche?q=max", headers={"HX-Request": "true"})
+    assert r.status_code == 401 and r.headers["HX-Redirect"] == "/login"
+
+
+def test_search_full_page_and_partial(client):
+    login(client)
+    r = client.get("/personen", params={"q": "muster"})
+    assert "Max Mustermann" in r.text and "Erika Musterfrau" in r.text
+    p = client.get("/personen/suche", params={"q": "erika"})
+    assert "Erika Musterfrau" in p.text and "Max Mustermann" not in p.text
+    assert "<html" not in p.text  # partial only
+
+
+def test_short_query_does_not_hit_feueron(client, gateway):
+    login(client)
+    r = client.get("/personen/suche", params={"q": "m"})
+    assert "Mindestens 2 Zeichen" in r.text
+    assert gateway.sessions[0].queries == []
+
+
+def test_query_is_sanitised(client, gateway):
+    login(client)
+    client.get("/personen/suche", params={"q": "  Max\x00​   Muster " + "x" * 200})
+    q = gateway.sessions[0].queries[0]
+    assert "\x00" not in q and "​" not in q and len(q) <= 60
+    assert q.startswith("Max Muster")
+
+
+def test_results_are_html_escaped(client, gateway):
+    from feueron_mobile.feueron import PersonSummary
+    gateway.next_persons = [PersonSummary("1", "<script>alert(1)</script>", "<b>x</b>")]
+    login(client)
+    r = client.get("/personen/suche", params={"q": "script"})
+    assert "<script>alert(1)" not in r.text
+    assert "&lt;script&gt;" in r.text
+
+
+def test_feature_not_ready_is_shown_as_notice(client, gateway):
+    gateway.next_mode = "not_ready"
+    login(client)
+    r = client.get("/personen/suche", params={"q": "max"})
+    assert r.status_code == 200 and "noch nicht mit feueron verbunden" in r.text
+
+
+def test_expired_feueron_session_ends_app_session(client, gateway):
+    gateway.next_mode = "expired"
+    login(client)
+    r = client.get("/personen", params={"q": "max"})
+    assert r.status_code == 303 and r.headers["location"] == "/login?grund=abgelaufen"
+    assert gateway.sessions[0].closed
+    assert client.app.state.store.__len__() == 0
+
+
+def test_expired_session_with_htmx(client, gateway):
+    gateway.next_mode = "expired"
+    login(client)
+    r = client.get("/personen/suche", params={"q": "max"}, headers={"HX-Request": "true"})
+    assert r.status_code == 401 and r.headers["HX-Redirect"] == "/login?grund=abgelaufen"
+
+
+def test_forged_session_cookie_is_ignored(client):
+    client.cookies.set(SESSION_COOKIE, "forged")
+    assert client.get("/personen").status_code == 303
+
+
+def test_results_link_to_detail_and_keep_query(client):
+    login(client)
+    r = client.get("/personen/suche", params={"q": "max muster"})
+    assert 'href="/personen/1?q=max%20muster"' in r.text
+
+
+def test_person_detail_page(client):
+    login(client)
+    r = client.get("/personen/1", params={"q": "max"})
+    assert r.status_code == 200
+    t = r.text
+    assert "Max Mustermann" in t and "Oberfeuerwehrmann" in t and "Musterdorf" in t
+    assert 'href="tel:01711234567"' in t and 'href="mailto:max@example.org"' in t
+    assert "17.05.1990" in t and "bis 7,5 t" in t and "seit 01.03.2008" in t
+    assert 'href="/personen?q=max"' in t  # back link keeps the search
+    # comprehensive page: sections with entries + jump links, empty ones hidden
+    assert "Leistungsabzeichen Stufe 2" in t and 'href="#abzeichen"' in t
+    assert "Feuerwehrmann" in t and "01.03.2008 – 31.12.2014" in t
+    # inactive entries are collapsed by default
+    history = t.split('id="dienstgrade"')[1].split("</section>")[0]
+    assert history.index("<details") < history.index("01.03.2008 – 31.12.2014")
+    assert "1 früheren Eintrag anzeigen" in history
+    # validity summary flags expired qualifications
+    taugl = t.split('id="tauglichkeiten"')[1].split("</section>")[0]
+    assert "validity-expired" in taugl and "abgelaufen 30.06.2025" in taugl
+    # expired more than two years ago: only in the collapsed history
+    status = taugl.split("<details")[0]
+    assert "G25" not in status and "G25" in taugl.split("<details")[1]
+    assert 'href="#fahrerlaubnisse"' in t and "X12AB34CD56" in t and "seit 02.04.2012" in t
+    assert 'id="ehrungen"' not in t
+    assert "Spind-Nr." in t and "Zuletzt in feueron geändert: 24.11.2026" in t
+
+
+def test_person_detail_invalid_and_unknown_ids(client, gateway):
+    login(client)
+    assert client.get("/personen/abc").status_code == 404
+    assert client.get("/personen/12345678901234").status_code == 404
+    assert client.get("/personen/999").status_code == 404
+
+
+def test_person_detail_access_denied(client, gateway):
+    gateway.next_mode = "denied"
+    login(client)
+    r = client.get("/personen/1")
+    assert r.status_code == 403 and "nicht sehen" in r.text
+
+
+def test_person_detail_requires_login_and_handles_expiry(client, gateway):
+    assert client.get("/personen/1").status_code == 303
+    gateway.next_mode = "expired"
+    login(client)
+    r = client.get("/personen/1")
+    assert r.headers["location"] == "/login?grund=abgelaufen"

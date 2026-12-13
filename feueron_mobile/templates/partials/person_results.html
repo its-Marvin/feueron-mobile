@@ -1,0 +1,23 @@
+{% if notice %}
+<p class="alert" role="status">{{ notice }}</p>
+{% elif q|length < 2 %}
+<p class="muted center">Mindestens 2 Zeichen eingeben – Vor- und/oder Nachname, Umlaute egal.</p>
+{% elif not persons %}
+<p class="muted center">Keine Person zu „{{ q }}“ gefunden.</p>
+{% else %}
+<ul class="list">
+  {% for p in persons %}
+  <li>
+    <a class="list-item" href="/personen/{{ p.id }}?q={{ q|urlencode }}">
+      <span class="avatar" aria-hidden="true">{{ p.name[:1] }}</span>
+      <span class="list-text">
+        <strong>{{ p.name }}</strong>
+        {% if p.detail %}<small>{{ p.detail }}</small>{% endif %}
+      </span>
+      <span class="chevron" aria-hidden="true">›</span>
+    </a>
+  </li>
+  {% endfor %}
+</ul>
+{% if persons|length >= 50 %}<p class="muted center">Nur die ersten 50 Treffer – Suche genauer eingeben.</p>{% endif %}
+{% endif %}

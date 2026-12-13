@@ -1,0 +1,206 @@
+"""Drives the real Playwright gateway against a local imitation of feueron's login page.
+
+Skipped automatically when Chromium for Playwright is not installed.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from feueron_mobile.config import Settings
+from feueron_mobile.feueron import LoginFailed, PlaywrightFeueronGateway, SessionExpired
+from feueron_mobile.feueron.errors import FeueronUnavailable, NotFound
+
+from .fakes import STAMMDATEN
+
+ORGS = ["Achim, Stadt", "Musterstadt, FF", "Zeven, Stadt"]
+PEOPLE = [
+    {"id": "1", "vorname": "Max", "nachname": "Müller", "personalnummer": "1",
+     "organisation": {"id": "10", "name": "Musterdorf"}},
+    {"id": "2", "vorname": "Erika", "nachname": "Mueller", "personalnummer": "2",
+     "organisation": {"id": "10", "name": "Musterdorf"}},
+]
+
+LOGIN_HTML = """<!DOCTYPE html><html><body>
+<form name="loginForm" method="post" action="/feueron/login.do">
+  <div id="selectedOrganisationIndex"></div>
+  <select name="selectedOrganisationIndex" style="display:none">{options}</select>
+  <input type="text" name="zmsLoginName">
+  <input type="password" name="zmsLoginPassword">
+  <input type="submit" id="loginButton" value="Anmelden">
+  <div class="login-new-formerrors">{error}</div>
+</form></body></html>"""
+
+
+class FakeFeueron(BaseHTTPRequestHandler):
+    posts: list[dict] = []
+    api_calls: list[str] = []
+    logged_in = False
+
+    def log_message(self, *args):  # silence
+        pass
+
+    def _html(self, body: str, status: int = 200):
+        data = body.encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _login_page(self, error=""):
+        options = "".join(f'<option value="{i}">{o}</option>' for i, o in enumerate(ORGS))
+        self._html(LOGIN_HTML.format(options=options, error=error))
+
+    def _json(self, obj, status: int = 200):
+        data = json.dumps(obj).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _api(self, path: str, query: dict):
+        FakeFeueron.api_calls.append(self.path)
+        if not FakeFeueron.logged_in:
+            return self._json({"error": "unauthorized"}, 401)
+        if path == "/feueron/api/context-info":
+            return self._json({"userId": "1", "organisation": {"id": "10", "name": "Musterdorf"}})
+        if path == "/feueron/api/personen":
+            if query.get("organisationId") != "10":
+                return self._json([], 400)
+            term = query.get("search", "").lower()  # literal match, like feueron
+            return self._json([p for p in PEOPLE if term in
+                               f"{p['vorname']} {p['nachname']}".lower()])
+        if path == "/feueron/api/personen/1/stammdaten":
+            return self._json(STAMMDATEN)
+        if path == "/feueron/api/personen/1/abzeichen":
+            return self._json([{"id": "7", "bezeichnung": "Leistungsabzeichen", "vergebenAm": "2019-06-15"}])
+        if path == "/feueron/api/personen/1/ehrungen":
+            return self._json({}, 403)  # not permitted -> section silently omitted
+        if path == "/feueron/api/personen/1/ausweise":
+            return self._json({}, 500)  # feueron error -> listed as not loaded
+        if path.startswith("/feueron/api/personen/1/"):
+            return self._json([])
+        if path == "/feueron/api/personen/3/stammdaten":
+            return self._json({}, 403)
+        return self._json({}, 404)
+
+    def do_GET(self):
+        path, _, qs = self.path.partition("?")
+        if path.startswith("/feueron/api/"):
+            return self._api(path, dict(urllib.parse.parse_qsl(qs)))
+        if path == "/feueron/start.do":
+            if FakeFeueron.logged_in:
+                self._html("<html><head><title>FeuerON</title></head><body>Willkommen</body></html>")
+            else:  # like real feueron: HTTP 200 "Timeout" page, no redirect
+                self._html('<html><head><title>Timeout</title></head>'
+                           '<body><a href="/feueron/login.do">Login</a></body></html>')
+        elif path == "/feueron/logout.do":
+            FakeFeueron.logged_in = False
+            self._login_page()
+        else:
+            self._login_page()
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", 0))
+        form = dict(urllib.parse.parse_qsl(self.rfile.read(length).decode()))
+        FakeFeueron.posts.append(form)
+        if form.get("zmsLoginName") == "max" and form.get("zmsLoginPassword") == "geheim" \
+                and form.get("selectedOrganisationIndex") == "1":
+            FakeFeueron.logged_in = True
+            self.send_response(302)
+            self.send_header("Location", "/feueron/start.do")
+            self.end_headers()
+        else:
+            self._login_page("Benutzername oder Passwort falsch")
+
+
+@pytest.fixture(scope="module")
+def fake_server():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), FakeFeueron)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}/feueron"
+    server.shutdown()
+
+
+def _settings(base, org="Musterstadt, FF"):
+    return Settings(feueron_base_url=base, feueron_organisation=org, browser_timeout_ms=5000)
+
+
+async def _with_gateway(settings, fn):
+    gw = PlaywrightFeueronGateway(settings)
+    try:
+        await gw.start()
+    except Exception as exc:  # noqa: BLE001
+        pytest.skip(f"Playwright Chromium not available: {exc}")
+    try:
+        return await fn(gw)
+    finally:
+        await gw.stop()
+
+
+def test_login_selects_org_and_detects_success_and_expiry(fake_server):
+    FakeFeueron.posts.clear()
+
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        await session.check_alive()
+        assert FakeFeueron.posts[-1]["selectedOrganisationIndex"] == "1"
+        FakeFeueron.logged_in = False  # remote session ends
+        with pytest.raises(SessionExpired):
+            await session.check_alive()
+        await session.close()
+
+    asyncio.run(_with_gateway(_settings(fake_server), run))
+
+
+def test_search_and_detail_via_api(fake_server):
+    FakeFeueron.api_calls.clear()
+
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        # Umlaut variants find both spellings although the server matches literally.
+        found = await session.search_persons("mueller")
+        assert sorted(p.name for p in found) == ["Erika Mueller", "Max Müller"]
+        assert [p.name for p in await session.search_persons("max müller")] == ["Max Müller"]
+        person = await session.get_person("1")
+        assert person.name == "Max Mustermann"
+        assert [s.title for s in person.sections] == ["Abzeichen / Nachweise"]
+        assert person.sections[0].entries[0].when == "15.06.2019"
+        assert person.failed_sections == ("Ausweise",)
+        with pytest.raises(NotFound):
+            await session.get_person("../context-info")
+        with pytest.raises(NotFound):
+            await session.get_person("99")
+        from feueron_mobile.feueron import AccessDenied
+        with pytest.raises(AccessDenied):
+            await session.get_person("3")
+        FakeFeueron.logged_in = False  # remote session ends -> API answers 401
+        with pytest.raises(SessionExpired):
+            await session.search_persons("max")
+        await session.close()
+
+    asyncio.run(_with_gateway(_settings(fake_server), run))
+    assert not any(".." in c for c in FakeFeueron.api_calls)
+
+
+def test_login_failure_is_detected(fake_server):
+    async def run(gw):
+        with pytest.raises(LoginFailed):
+            await gw.login("max", "falsch")
+
+    asyncio.run(_with_gateway(_settings(fake_server), run))
+
+
+def test_unknown_organisation(fake_server):
+    async def run(gw):
+        with pytest.raises(FeueronUnavailable):
+            await gw.login("max", "geheim")
+
+    asyncio.run(_with_gateway(_settings(fake_server, org="Gibt es nicht"), run))

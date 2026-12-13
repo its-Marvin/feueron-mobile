@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Personen – feueron mobil{% endblock %}
+{% block content %}
+<h1 class="page-title">Personen</h1>
+<form method="get" action="/personen" class="search" role="search">
+  <input type="search" name="q" value="{{ q }}" placeholder="Name suchen…" aria-label="Name suchen"
+         minlength="2" maxlength="60" autocomplete="off" enterkeyhint="search"
+         hx-get="/personen/suche" hx-trigger="input changed delay:350ms, search"
+         hx-target="#results" hx-indicator="#results" hx-push-url="false">
+  <button type="submit" class="btn-primary">Suchen</button>
+</form>
+<div id="results" aria-live="polite">
+  {% include "partials/person_results.html" %}
+</div>
+{% endblock %}

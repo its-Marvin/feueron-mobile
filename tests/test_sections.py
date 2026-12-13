@@ -1,0 +1,150 @@
+import datetime as dt
+
+from feueron_mobile.feueron.sections import (
+    SECTIONS,
+    SectionDef,
+    format_value,
+    humanize_key,
+    section_from_json,
+)
+
+TODAY = dt.date(2026, 12, 13)
+DIENSTGRADE = next(s for s in SECTIONS if s.endpoint == "dienstgrade")
+EHRUNGEN = next(s for s in SECTIONS if s.endpoint == "ehrungen")
+
+
+def test_ranges_active_first_then_newest():
+    data = [
+        {"id": "1", "bezeichnung": "Feuerwehrmann", "von": "2008-03-01", "bis": "2012-01-31"},
+        {"id": "2", "bezeichnung": "Hauptfeuerwehrmann", "von": "2020-02-01", "bis": None,
+         "befoerderungsgrund1": "Lehrgang", "personDokumente": [{"x": 1}]},
+        {"id": "3", "bezeichnung": "Oberfeuerwehrmann", "von": "2012-02-01", "bis": "2020-01-31"},
+    ]
+    sec = section_from_json(DIENSTGRADE, data, TODAY)
+    assert [e.title for e in sec.entries] == ["Hauptfeuerwehrmann", "Oberfeuerwehrmann", "Feuerwehrmann"]
+    first = sec.entries[0]
+    assert first.active and first.when == "seit 01.02.2020"
+    assert first.facts == (("Beförderungsgrund", "Lehrgang"),)  # ids/docs hidden
+    assert not sec.entries[1].active and sec.entries[1].when == "01.02.2012 – 31.01.2020"
+
+
+def test_single_date_and_labels():
+    data = [{"id": "9", "bezeichnung": "Ehrennadel Silber", "verliehenAm": "2021-03-12",
+             "beantragtAm": "2020-11-01", "status": "VERLIEHEN", "ort": ""}]
+    e = section_from_json(EHRUNGEN, data, TODAY).entries[0]
+    assert e.title == "Ehrennadel Silber" and e.when == "12.03.2021"
+    assert ("Beantragt am", "01.11.2020") in e.facts and ("Status", "Verliehen") in e.facts
+
+
+def test_unknown_section_is_rendered_generically():
+    defn = SectionDef("tauglichkeiten", "Tauglichkeiten", "Einsatzdienst")
+    data = [{"id": "1", "art": "G26.3", "gueltigBis": "2027-05-01", "naechsteUntersuchung": "2027-04-01",
+             "arzt": {"id": "4", "name": "Dr. Muster"}, "eingeschraenkt": False, "bemerkungAtemschutz": "ok",
+             "untersuchungsart": "NACHUNTERSUCHUNG"}]
+    e = section_from_json(defn, data, TODAY).entries[0]
+    assert e.title == "G26.3" and e.when == "bis 01.05.2027" and e.active
+    facts = dict(e.facts)
+    assert facts["Naechste untersuchung"] == "01.04.2027"
+    assert facts["Arzt"] == "Dr. Muster"
+    assert facts["Untersuchungsart"] == "Nachuntersuchung"
+    assert "Eingeschraenkt" not in facts  # False booleans are not shown
+
+
+def test_empty_and_garbage_input():
+    assert section_from_json(DIENSTGRADE, None, TODAY).entries == ()
+    assert section_from_json(DIENSTGRADE, [None, "x", {"id": "1"}], TODAY).entries == ()
+
+
+def test_entry_without_title_uses_first_fact():
+    defn = SectionDef("x", "X", "Y")
+    e = section_from_json(defn, [{"kennung": "ABC-1", "nummer": 7}], TODAY).entries[0]
+    assert e.title == "ABC-1" and e.facts == (("Nummer", "7"),)
+
+
+def test_helpers():
+    assert humanize_key("verleiherGrund1") == "Verleiher grund 1"
+    assert humanize_key("organisation.name") == "Organisation"
+    assert format_value(True) == "Ja" and format_value(False) == ""
+    assert format_value("2025-02-07T10:11:12.000Z") == "07.02.2025"
+    assert format_value(["a", None, {"name": "b"}]) == "a, b"
+    assert format_value("THW") == "THW" and format_value("ATEMSCHUTZ") == "Atemschutz"
+
+
+def test_anchors_are_safe_and_unique():
+    anchors = [s.anchor for s in SECTIONS]
+    assert len(set(anchors)) == len(anchors)
+    assert all(a.replace("-", "").isalnum() for a in anchors)
+
+
+AUSBILDUNGEN = next(s for s in SECTIONS if s.endpoint == "ausbildungen")
+TAUGLICHKEITEN = next(s for s in SECTIONS if s.endpoint == "tauglichkeiten")
+
+
+def test_ausbildungen_nested_lehrgang():
+    data = [{"id": "1", "status": "BESTANDEN", "statusAusLehrgang": "Bestanden (Kreis)",
+             "anmeldedatum": "2019-01-10", "personDokumente": [{"id": "5"}],
+             "lehrgang": {"bezeichnung": "Truppführer", "bezeichnungKurz": "TF", "von": "2019-03-01",
+                          "bis": "2019-03-30", "dauerInMinuten": 2100, "lehrgangsort": "Kreisfeuerwehrzentrale",
+                          "veranstalter": None}}]
+    sec = section_from_json(AUSBILDUNGEN, data, TODAY)
+    e = sec.entries[0]
+    assert e.title == "Truppführer" and e.when == "01.03.2019 – 30.03.2019"
+    facts = dict(e.facts)
+    assert facts == {"Abkürzung": "TF", "Status": "Bestanden", "Ergebnis": "Bestanden (Kreis)",
+                     "Ort": "Kreisfeuerwehrzentrale", "Dauer": "35 h", "Angemeldet am": "10.01.2019"}
+    assert AUSBILDUNGEN.params == {"hideUnfinished": "true"}
+
+
+def test_tauglichkeiten_summary_and_noise_suppression():
+    data = [
+        {"id": "1", "bezeichnung": "G26.3 - Atemschutz", "von": "2023-05-01", "bis": "2026-05-01",
+         "voraussetzungenStatus": "ERFUELLT"},
+        {"id": "2", "bezeichnung": "G26.3 - Atemschutz", "von": "2020-05-01", "bis": "2023-05-01"},
+        {"id": "3", "bezeichnung": "Unterweisung Atemschutz", "von": "2026-01-10", "bis": "2027-01-10",
+         "taetigkeit": "Unterweisung Atemschutz", "dauerInMinuten": 90},
+        {"id": "4", "bezeichnung": "Belastungsübung", "von": "2025-12-01", "bis": "2027-12-01",
+         "voraussetzungenStatus": "NICHT_ERFUELLT"},
+    ]
+    sec = section_from_json(TAUGLICHKEITEN, data, TODAY)
+    assert [(v.title, v.state) for v in sec.summary] == [
+        ("G26.3 - Atemschutz", "expired"), ("Unterweisung Atemschutz", "soon"), ("Belastungsübung", "ok")]
+    unterweisung = next(e for e in sec.entries if e.title == "Unterweisung Atemschutz")
+    assert unterweisung.facts == (("Dauer", "1 h 30 min"),)  # Tätigkeit == title is dropped
+    g26 = next(e for e in sec.entries if e.title.startswith("G26") and e.active is False and e.end.year == 2026)
+    assert ("Voraussetzungen", "Erfuellt") not in g26.facts
+    bel = next(e for e in sec.entries if e.title == "Belastungsübung")
+    assert ("Voraussetzungen", "Nicht erfuellt") in bel.facts
+    assert len(sec.current) == 2 and len(sec.past) == 2
+
+
+def test_format_minutes():
+    from feueron_mobile.feueron.sections import format_minutes
+    assert format_minutes(45) == "45 min" and format_minutes(120) == "2 h"
+    assert format_minutes(0) == "" and format_minutes(None) == "" and format_minutes(True) == ""
+
+
+def test_summary_hides_validities_expired_over_two_years():
+    data = [
+        {"id": "1", "bezeichnung": "G26.3 - Atemschutz", "von": "2021-12-13", "bis": "2024-12-13"},
+        {"id": "2", "bezeichnung": "G25", "von": "2019-12-12", "bis": "2024-12-12"},
+    ]
+    sec = section_from_json(TAUGLICHKEITEN, data, TODAY)
+    assert [(v.title, v.state) for v in sec.summary] == [("G26.3 - Atemschutz", "expired")]
+    assert len(sec.entries) == 2  # history keeps everything
+
+
+def test_years_before_leap_day():
+    from feueron_mobile.feueron.sections import years_before
+    assert years_before(dt.date(2028, 2, 29), 2) == dt.date(2026, 2, 28)
+
+
+def test_fahrerlaubnisse():
+    defn = next(s for s in SECTIONS if s.endpoint == "fahrerlaubnisse")
+    assert defn.params == {"hideOutdated": "true"}
+    data = [{"id": "46174", "zweitOrganisation": None, "bezeichnung": "C", "von": "2010-09-11",
+             "bis": None, "ausstellungsbehoerde": "Landkreis Gifhorn", "info1": "", "info2": "",
+             "fuehrerscheinnummer": "B072RRE2I55", "personDokumente": []}]
+    sec = section_from_json(defn, data, TODAY)
+    e = sec.current[0]
+    assert e.title == "C" and e.when == "seit 11.09.2010"
+    assert e.facts == (("Ausstellungsbehörde", "Landkreis Gifhorn"), ("Führerscheinnummer", "B072RRE2I55"))
