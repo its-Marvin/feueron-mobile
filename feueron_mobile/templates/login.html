@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Anmelden – feueron mobil{% endblock %}
+{% block content %}
+<section class="card login">
+  <h1>Anmelden</h1>
+  <p class="muted">Mit deinen feueron-Zugangsdaten für <strong>{{ organisation }}</strong>.</p>
+
+  {% if error %}
+  <p class="alert alert-error" role="alert">{{ error }}</p>
+  {% elif reason == "abgelaufen" %}
+  <p class="alert" role="status">Deine feueron-Sitzung ist abgelaufen. Bitte erneut anmelden.</p>
+  {% elif reason == "abgemeldet" %}
+  <p class="alert" role="status">Du wurdest abgemeldet.</p>
+  {% endif %}
+
+  <form method="post" action="/login" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Benutzername
+      <input type="text" name="username" value="{{ username }}" maxlength="35" required
+             autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" autofocus>
+    </label>
+    <label>Passwort
+      <input type="password" name="password" maxlength="256" required autocomplete="current-password">
+    </label>
+    <button type="submit" class="btn-primary">Anmelden</button>
+  </form>
+  <p class="hint">Die Anmeldung wird direkt bei feueron geprüft. Zugangsdaten werden nicht gespeichert.</p>
+</section>
+{% endblock %}

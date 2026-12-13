@@ -1,0 +1,25 @@
+# Weekly update PRs for everything the app and its image are built from.
+# Merging one does not publish an image: that still only happens on a release.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directories: [/, /docker]
+    schedule:
+      interval: weekly
+    groups:
+      python:
+        patterns: ["*"]
+    ignore:
+      # pinned to the base image's version; update it together with the image tag
+      - dependency-name: playwright
+  - package-ecosystem: docker
+    directory: /docker
+    schedule:
+      interval: weekly
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

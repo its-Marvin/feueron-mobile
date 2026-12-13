@@ -1,0 +1,34 @@
+# Run the app, from this docker/ folder:
+#   cp .env.example .env      (set FEUERON_ORGANISATION)
+#   docker compose up -d
+# The image is built by GitHub Actions. To build it from this checkout instead:
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+# Nothing is stored: sessions live in memory and end with a restart.
+name: feueron-mobile
+
+services:
+  app:
+    image: ghcr.io/its-marvin/feueron-mobile:${FEUERON_MOBILE_VERSION:-latest}
+    restart: unless-stopped
+    environment:
+      FEUERON_ORGANISATION: ${FEUERON_ORGANISATION:?set FEUERON_ORGANISATION in .env}
+      FEUERON_BASE_URL: ${FEUERON_BASE_URL:-https://feueron.de/feueron}
+      FM_TRUSTED_PROXIES: ${FM_TRUSTED_PROXIES:-127.0.0.1}
+      FM_COOKIE_SECURE: ${FM_COOKIE_SECURE:-true}
+      FM_SESSION_IDLE_MINUTES: ${FM_SESSION_IDLE_MINUTES:-30}
+      FM_SESSION_MAX_HOURS: ${FM_SESSION_MAX_HOURS:-12}
+      FM_MAX_SESSIONS: ${FM_MAX_SESSIONS:-50}
+      FM_LOGIN_MAX_ATTEMPTS: ${FM_LOGIN_MAX_ATTEMPTS:-5}
+      FM_LOGIN_WINDOW_SECONDS: ${FM_LOGIN_WINDOW_SECONDS:-900}
+      FM_BROWSER_TIMEOUT_MS: ${FM_BROWSER_TIMEOUT_MS:-20000}
+    # reaps the Chromium child processes
+    init: true
+    # Chromium's shared memory; Docker's default of 64 MB is too small for several sessions
+    shm_size: 512m
+    # nothing in the container is writable except /tmp (HOME: Chromium profile and crash data)
+    read_only: true
+    tmpfs: ["/tmp:size=256m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-8000}:8000"
