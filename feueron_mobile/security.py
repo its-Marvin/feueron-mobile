@@ -86,6 +86,25 @@ class LoginThrottle:
     def fail(self, key: str) -> None:
         self._failures[key].append(self._clock())
 
+    def reserve(self, key: str) -> bool:
+        """Count an attempt *before* it is made; False when the key is blocked.
+
+        Without this, concurrent requests could all pass ``blocked()`` while their
+        logins are still running and guess more passwords than allowed. Call
+        ``reset()`` after a success and ``release()`` when the attempt didn't count."""
+        if self.blocked(key):
+            return False
+        self.fail(key)
+        return True
+
+    def release(self, key: str) -> None:
+        """Take back one reserved attempt (e.g. feueron was unreachable)."""
+        q = self._failures.get(key)
+        if q:
+            q.pop()
+            if not q:
+                del self._failures[key]
+
     def reset(self, key: str) -> None:
         self._failures.pop(key, None)
 

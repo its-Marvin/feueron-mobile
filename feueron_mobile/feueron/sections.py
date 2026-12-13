@@ -183,7 +183,7 @@ EXPIRED_VISIBLE_YEARS = 2  # expired validities stay in the summary this long, t
 @dataclass(frozen=True)
 class Validity:
     title: str
-    until: dt.date
+    until: dt.date | None  # None: no end date (unbefristet)
     state: str  # "ok" | "soon" | "expired"
 
 
@@ -276,11 +276,14 @@ def years_before(d: dt.date, years: int) -> dt.date:
 def summarize(entries: list[Entry], today: dt.date) -> tuple[Validity, ...]:
     """Latest validity per title; expired and soon-expiring first.
 
+    An active entry without an end date is valid indefinitely and wins over dated ones.
     Kinds that expired more than EXPIRED_VISIBLE_YEARS ago are left out (still in the history)."""
     latest: dict[str, dt.date] = {}
     for e in entries:
-        if e.end and (e.title not in latest or e.end > latest[e.title]):
-            latest[e.title] = e.end
+        started = e.sort_date <= today  # sort_date is the start date when there is one
+        until = e.end if e.end else (dt.date.max if e.active and started else None)
+        if until and (e.title not in latest or until > latest[e.title]):
+            latest[e.title] = until
     cutoff = years_before(today, EXPIRED_VISIBLE_YEARS)
     out = []
     for title, until in latest.items():
@@ -292,9 +295,9 @@ def summarize(entries: list[Entry], today: dt.date) -> tuple[Validity, ...]:
             state = "soon"
         else:
             state = "ok"
-        out.append(Validity(title, until, state))
+        out.append(Validity(title, None if until == dt.date.max else until, state))
     order = {"expired": 0, "soon": 1, "ok": 2}
-    return tuple(sorted(out, key=lambda v: (order[v.state], v.until)))
+    return tuple(sorted(out, key=lambda v: (order[v.state], v.until or dt.date.max, v.title)))
 
 
 def section_from_json(defn: SectionDef, data: Any, today: dt.date | None = None) -> Section:

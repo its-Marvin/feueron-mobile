@@ -4,13 +4,15 @@ Pure functions only (no I/O), so this is tested without a browser.
 
 feueron's own search is a literal substring match: "Mueller" does not find
 "Müller". We improve on it by sending a few spelling variants of the most
-specific search word to feueron, then filtering the merged result locally so
+specific search word to feueron (or a part of it that is spelled the same
+either way), then filtering the merged result locally so
 *every* word the user typed must match first name, last name or personnel
 number, in any order.
 """
 from __future__ import annotations
 
 import datetime as dt
+import itertools
 import re
 import unicodedata
 from dataclasses import dataclass, field
@@ -31,21 +33,33 @@ def fold(text: str) -> str:
     return "".join(ch for ch in text if not unicodedata.combining(ch))
 
 
-def _unfold(text: str) -> str:
-    return text.replace("ae", "ä").replace("oe", "ö").replace("ue", "ü")
+_DIGRAPHS = {"ae": "ä", "oe": "ö", "ue": "ü", "ss": "ß"}
+_AMBIGUOUS = re.compile("|".join(_DIGRAPHS))
+MIN_FRAGMENT = 3
 
 
 def search_terms(query: str) -> list[str]:
-    """Spelling variants of the longest word in ``query`` to send to feueron."""
+    """Spelling variants of the longest word in ``query`` to send to feueron.
+
+    Every combination of spelled-out and real umlauts when there are few
+    (``Mueller-Loewe`` → also ``Müller-Loewe``); with more, the longest part of
+    the word that is spelled the same either way (the local filter still checks
+    the whole query)."""
     words = query.split()
     if not words:
         return []
     word = max(words, key=len).casefold()
     folded = fold(word)
-    candidates = [word, folded, _unfold(folded)]
-    if "ss" in folded:
-        candidates.append(_unfold(folded).replace("ss", "ß"))
-    return list(dict.fromkeys(c for c in candidates if len(c) >= 2))[:MAX_VARIANTS]
+    parts = _AMBIGUOUS.split(folded)
+    digraphs = _AMBIGUOUS.findall(folded)
+    if len(digraphs) and 2 ** len(digraphs) > MAX_VARIANTS:
+        fragment = max(parts, key=len)
+        if len(fragment) >= MIN_FRAGMENT:
+            return [fragment]
+    combos = []
+    for choice in itertools.product(*[(d, _DIGRAPHS[d]) for d in digraphs]):
+        combos.append(parts[0] + "".join(c + p for c, p in zip(choice, parts[1:])))
+    return list(dict.fromkeys(c for c in [word, *combos] if len(c) >= 2))[:MAX_VARIANTS]
 
 
 def _s(value: Any) -> str:

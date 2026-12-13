@@ -77,7 +77,8 @@ class Recorder:
                 body = b""
             if body and len(body) <= MAX_BODY:
                 ext = "json" if "json" in ctype else "txt"
-                name = f"{self.count:04d}-{slug(req.url.split('?')[0].rsplit('/', 1)[-1])}.{ext}"
+                # entry["n"], not self.count: other responses may have counted meanwhile
+                name = f"{entry['n']:04d}-{slug(req.url.split('?')[0].rsplit('/', 1)[-1])}.{ext}"
                 (self.bodies / name).write_bytes(body)
                 entry["body_file"] = f"responses/{name}"
         self.write(entry)

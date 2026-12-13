@@ -3,6 +3,7 @@
   --red: #b71c1c;
   --red-strong: #8e1515;
   --accent-text: #b71c1c;
+  --warn-text: #a84300;  /* 6:1 on white (WCAG AA) */
   --bg: #f5f5f7;
   --surface: #ffffff;
   --text: #1c1c1e;
@@ -23,6 +24,7 @@
     --border: #34343a;
     --focus: #64b5f6;
     --accent-text: #ff8a80;
+    --warn-text: #ef6c00;
   }
 }
 
@@ -170,4 +172,4 @@ html { scroll-behavior: smooth; scroll-padding-top: calc(120px + env(safe-area-i
 .validity .validity-soon { border-left-color: #ef6c00; }
 .validity .validity-expired { border-left-color: var(--red); }
 .validity .validity-expired .when { color: var(--accent-text); font-weight: 600; }
-.validity .validity-soon .when { color: #ef6c00; font-weight: 600; }
+.validity .validity-soon .when { color: var(--warn-text); font-weight: 600; }

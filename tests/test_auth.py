@@ -1,3 +1,6 @@
+from feueron_mobile.config import Settings
+
+from .fakes import GOOD_PASS, GOOD_USER
 from .conftest import SESSION_COOKIE, csrf_from, login
 
 
@@ -97,3 +100,62 @@ def test_shutdown_closes_all_sessions(settings, gateway):
                     follow_redirects=False) as c:
         login(c)
     assert gateway.sessions[0].closed and gateway.stopped
+
+
+def _concurrent_logins(settings, gateway, password, n):
+    """n login POSTs at the same time, each held open by the gateway's delay."""
+    import asyncio
+
+    import httpx
+
+    from feueron_mobile.app import create_app
+
+    from .conftest import csrf_from
+
+    async def run():
+        app = create_app(settings, gateway)
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="https://testserver") as c:
+            page = await c.get("/login")
+            token, cookies = csrf_from(page.text), dict(page.cookies)
+
+        async def post():
+            # own client per request: answers must not change the others' cookies
+            async with httpx.AsyncClient(transport=transport, base_url="https://testserver",
+                                         cookies=cookies) as c:
+                return await c.post("/login", data={"username": GOOD_USER, "password": password,
+                                                    "csrf_token": token})
+        return await asyncio.gather(*[post() for _ in range(n)])
+    return asyncio.run(run())
+
+
+def test_concurrent_logins_respect_failure_limit(gateway):
+    settings = Settings(feueron_organisation="Musterstadt, FF", max_sessions=50)
+    gateway.delay = 0.05
+    rs = _concurrent_logins(settings, gateway, "falsch", 12)
+    assert gateway.login_calls == settings.login_max_attempts
+    assert sorted(r.status_code for r in rs).count(429) == 12 - settings.login_max_attempts
+
+
+def test_concurrent_logins_respect_session_limit(settings, gateway):
+    gateway.delay = 0.05
+    rs = _concurrent_logins(settings, gateway, GOOD_PASS, 5)
+    assert gateway.login_calls == settings.max_sessions == 3  # no browser context beyond the limit
+    assert [r.status_code for r in rs].count(503) == 2
+
+
+def test_unreachable_feueron_does_not_count_as_failure(client, settings, gateway):
+    gateway.unavailable = True
+    for _ in range(settings.login_max_attempts + 1):
+        assert login(client).status_code == 502
+    gateway.unavailable = False
+    assert login(client).status_code == 303
+
+
+def test_oversized_password_is_not_echoed(client, gateway):
+    secret = "Geheim" + "x" * 5000
+    page = client.get("/login")
+    r = client.post("/login", data={"username": GOOD_USER, "password": secret,
+                                    "csrf_token": csrf_from(page.text)})
+    assert r.status_code == 400 and "Geheim" not in r.text
+    assert gateway.login_calls == 0

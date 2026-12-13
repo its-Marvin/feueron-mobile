@@ -6,11 +6,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+from playwright.async_api import Error as PlaywrightError
 
 from feueron_mobile.config import Settings
 from feueron_mobile.feueron import LoginFailed, PlaywrightFeueronGateway, SessionExpired
@@ -137,8 +139,12 @@ async def _with_gateway(settings, fn):
     gw = PlaywrightFeueronGateway(settings)
     try:
         await gw.start()
-    except Exception as exc:  # noqa: BLE001
-        pytest.skip(f"Playwright Chromium not available: {exc}")
+    except PlaywrightError as exc:
+        # only a missing browser on a developer machine is a reason to skip; CI installs it
+        if "Executable doesn't exist" in str(exc) and not os.environ.get("CI"):
+            await gw.stop()
+            pytest.skip("Playwright Chromium not installed (playwright install chromium)")
+        raise
     try:
         return await fn(gw)
     finally:
@@ -204,3 +210,18 @@ def test_unknown_organisation(fake_server):
             await gw.login("max", "geheim")
 
     asyncio.run(_with_gateway(_settings(fake_server, org="Gibt es nicht"), run))
+
+
+def test_unreachable_feueron_is_unavailable_without_chained_details():
+    import socket
+    with socket.socket() as s:  # a port nobody listens on
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+
+    async def run(gw):
+        with pytest.raises(FeueronUnavailable) as info:
+            await gw.login("max", "geheim")
+        # nothing from Playwright (whose call logs can contain typed values) is attached
+        assert info.value.__cause__ is None and info.value.__suppress_context__
+
+    asyncio.run(_with_gateway(_settings(f"http://127.0.0.1:{port}/feueron"), run))

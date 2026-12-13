@@ -1,16 +1,18 @@
 """In-memory stand-ins for the feueron gateway."""
 from __future__ import annotations
 
+import asyncio
+import dataclasses
+
 from feueron_mobile.feueron import (
     AccessDenied,
     FeatureNotReady,
+    FeueronUnavailable,
     LoginFailed,
     NotFound,
     PersonSummary,
     SessionExpired,
 )
-import dataclasses
-
 from feueron_mobile.feueron.persons import detail_from_json
 from feueron_mobile.feueron.sections import SECTIONS, section_from_json
 
@@ -77,6 +79,9 @@ class FakeGateway:
         self.next_mode = "ok"
         self.next_persons = None
         self.started = self.stopped = False
+        self.login_calls = 0
+        self.delay = 0.0  # seconds a login takes, to test concurrent requests
+        self.unavailable = False
 
     async def start(self) -> None:
         self.started = True
@@ -85,6 +90,11 @@ class FakeGateway:
         self.stopped = True
 
     async def login(self, username: str, password: str) -> FakeSession:
+        self.login_calls += 1
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        if self.unavailable:
+            raise FeueronUnavailable("feueron could not be reached")
         if (username, password) != (GOOD_USER, GOOD_PASS):
             raise LoginFailed("Benutzername oder Passwort falsch")
         s = FakeSession(self.next_persons, self.next_mode)

@@ -9,6 +9,7 @@ import unicodedata
 from pathlib import Path
 
 from fastapi import FastAPI, Form, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -31,7 +32,7 @@ from .security import (
     new_token,
     tokens_match,
 )
-from .sessions import AppSession, SessionLimitReached, SessionStore
+from .sessions import AppSession, SessionStore
 
 log = logging.getLogger(__name__)
 
@@ -115,6 +116,11 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         return request.client.host if request.client else "unknown"
 
     # --- error mapping -----------------------------------------------------------
+    @app.exception_handler(RequestValidationError)
+    async def _invalid(request: Request, exc: RequestValidationError) -> Response:
+        # FastAPI's default answer echoes the rejected input, which may be a password.
+        return Response("Ungültige Anfrage", status_code=400, media_type="text/plain")
+
     @app.exception_handler(NotAuthenticated)
     async def _not_auth(request: Request, exc: NotAuthenticated) -> Response:
         return to_login(request)
@@ -171,34 +177,38 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
             return login_page(request, "Sitzung abgelaufen, bitte erneut versuchen.", 400)
         key = client_key(request)
         username = username.strip()
-        if throttle.blocked(key):
-            return login_page(request, "Zu viele Fehlversuche. Bitte später erneut versuchen.",
-                              429, username)
         if not username or not password or len(username) > USERNAME_MAX \
                 or len(password) > PASSWORD_MAX:
             return login_page(request, "Bitte Benutzername und Passwort eingeben.", 400, username)
-        if not store.has_capacity():
+        # Both checks reserve before the first await, so concurrent requests can't slip past them.
+        if not throttle.reserve(key):
+            return login_page(request, "Zu viele Fehlversuche. Bitte später erneut versuchen.",
+                              429, username)
+        if not store.reserve():
             await store.purge_expired()
-            if not store.has_capacity():
+            if not store.reserve():
+                throttle.release(key)
                 return login_page(request, "Zurzeit sind zu viele Nutzer angemeldet.", 503, username)
 
         try:
-            feueron = await gateway.login(username, password)
-        except LoginFailed:
-            throttle.fail(key)
-            log.info("login failed from %s", key)
-            return login_page(request, "Anmeldung bei feueron fehlgeschlagen. "
-                                       "Benutzername oder Passwort prüfen.", 401, username)
-        except FeueronUnavailable:
-            log.exception("feueron unavailable during login")
-            return login_page(request, "feueron ist gerade nicht erreichbar.", 502, username)
-
-        throttle.reset(key)
-        try:
-            session = store.create(username, feueron)
-        except SessionLimitReached:
-            await feueron.close()
-            return login_page(request, "Zurzeit sind zu viele Nutzer angemeldet.", 503, username)
+            try:
+                feueron = await gateway.login(username, password)
+            except LoginFailed:
+                log.info("login failed from %s", key)
+                return login_page(request, "Anmeldung bei feueron fehlgeschlagen. "
+                                           "Benutzername oder Passwort prüfen.", 401, username)
+            except FeueronUnavailable as exc:
+                throttle.release(key)
+                # no traceback: a chained Playwright error could contain form values
+                log.warning("feueron unavailable during login: %s", exc)
+                return login_page(request, "feueron ist gerade nicht erreichbar.", 502, username)
+            except BaseException:
+                throttle.release(key)
+                raise
+            throttle.reset(key)
+            session = store.create(username, feueron, reserved=True)
+        finally:
+            store.release()
 
         resp = RedirectResponse("/personen", status_code=303)
         set_cookie(resp, session_cookie, session.id)  # session cookie: no max_age

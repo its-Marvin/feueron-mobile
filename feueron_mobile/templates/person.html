@@ -77,7 +77,7 @@
     {% for v in sec.summary %}
     <li class="validity-{{ v.state }}">
       <span>{{ v.title }}</span>
-      <span class="when">{% if v.state == "expired" %}abgelaufen {% else %}gültig bis {% endif %}{{ v.until|date_de }}</span>
+      <span class="when">{% if not v.until %}unbefristet{% elif v.state == "expired" %}abgelaufen {{ v.until|date_de }}{% else %}gültig bis {{ v.until|date_de }}{% endif %}</span>
     </li>
     {% endfor %}
   </ul>

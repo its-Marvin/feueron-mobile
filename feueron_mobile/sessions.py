@@ -42,6 +42,7 @@ class SessionStore:
         self._settings = settings
         self._clock = clock
         self._sessions: dict[str, AppSession] = {}
+        self._pending = 0  # logins in progress that hold a slot
 
     def __len__(self) -> int:
         return len(self._sessions)
@@ -52,10 +53,21 @@ class SessionStore:
         return now - s.last_seen > idle or now - s.created > max_age
 
     def has_capacity(self) -> bool:
-        return len(self._sessions) < self._settings.max_sessions
+        return len(self._sessions) + self._pending < self._settings.max_sessions
 
-    def create(self, username: str, feueron: FeueronSession) -> AppSession:
+    def reserve(self) -> bool:
+        """Hold a slot for a login in progress (each one starts a browser context)."""
         if not self.has_capacity():
+            return False
+        self._pending += 1
+        return True
+
+    def release(self) -> None:
+        """Give back a reserved slot; call after ``create()`` or when the login failed."""
+        self._pending = max(0, self._pending - 1)
+
+    def create(self, username: str, feueron: FeueronSession, reserved: bool = False) -> AppSession:
+        if not reserved and not self.has_capacity():
             raise SessionLimitReached()
         now = self._clock()
         sid = secrets.token_urlsafe(32)

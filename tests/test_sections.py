@@ -148,3 +148,17 @@ def test_fahrerlaubnisse():
     e = sec.current[0]
     assert e.title == "C" and e.when == "seit 11.09.2010"
     assert e.facts == (("Ausstellungsbehörde", "Landkreis Gifhorn"), ("Führerscheinnummer", "B072RRE2I55"))
+
+
+def test_summary_includes_open_ended_qualifications():
+    data = [
+        {"id": "1", "bezeichnung": "Atemschutz-Unterweisung", "von": "2026-01-01", "bis": None},
+        {"id": "2", "bezeichnung": "Atemschutz-Unterweisung", "von": "2020-01-01", "bis": "2021-01-01"},
+        {"id": "3", "bezeichnung": "G26.3 - Atemschutz", "von": "2025-01-01", "bis": "2028-01-01"},
+        {"id": "4", "bezeichnung": "Künftig", "von": "2027-06-01", "bis": None},  # not started yet
+    ]
+    sec = section_from_json(TAUGLICHKEITEN, data, TODAY)
+    assert [(v.title, v.until, v.state) for v in sec.summary] == [
+        ("G26.3 - Atemschutz", dt.date(2028, 1, 1), "ok"),
+        ("Atemschutz-Unterweisung", None, "ok"),
+    ]

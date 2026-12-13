@@ -8,6 +8,7 @@ not kept anywhere.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import logging
 from typing import Any, Protocol
@@ -168,25 +169,30 @@ async def api_get(context: BrowserContext, settings: Settings, path: str,
             timeout=settings.browser_timeout_ms,
             headers={"Accept": "application/json", "X-Requested-With": "XMLHttpRequest"},
         )
-    except PlaywrightTimeout as exc:
-        raise FeueronUnavailable("feueron did not respond in time") from exc
-    except PlaywrightError as exc:
-        raise FeueronUnavailable(f"request failed: {exc.message}") from exc
-    if resp.status == 401 or 300 <= resp.status < 400:
-        raise SessionExpired()
-    if resp.status == 403:
-        raise AccessDenied()
-    if resp.status == 404:
-        raise NotFound()
-    if not resp.ok:
-        raise FeueronUnavailable(f"feueron answered {resp.status}")
-    if "json" not in resp.headers.get("content-type", ""):
-        # feueron's HTML "Timeout" page instead of data
-        raise SessionExpired()
+    except PlaywrightTimeout:
+        raise FeueronUnavailable("feueron did not respond in time") from None
+    except PlaywrightError:
+        raise FeueronUnavailable("request to feueron failed") from None
+    # Playwright keeps response bodies (personal data) until they are disposed.
     try:
-        return await resp.json()
-    except (ValueError, PlaywrightError) as exc:
-        raise FeueronUnavailable("invalid JSON from feueron") from exc
+        if resp.status == 401 or 300 <= resp.status < 400:
+            raise SessionExpired()
+        if resp.status == 403:
+            raise AccessDenied()
+        if resp.status == 404:
+            raise NotFound()
+        if not resp.ok:
+            raise FeueronUnavailable(f"feueron answered {resp.status}")
+        if "json" not in resp.headers.get("content-type", ""):
+            # feueron's HTML "Timeout" page instead of data
+            raise SessionExpired()
+        try:
+            return await resp.json()
+        except (ValueError, PlaywrightError):
+            raise FeueronUnavailable("invalid JSON from feueron") from None
+    finally:
+        with contextlib.suppress(PlaywrightError):
+            await resp.dispose()
 
 
 class PlaywrightFeueronGateway:
@@ -250,9 +256,14 @@ class PlaywrightFeueronGateway:
         except LoginFailed:
             await context.close()
             raise
-        except PlaywrightTimeout as exc:
+        except PlaywrightTimeout:
             await context.close()
-            raise FeueronUnavailable("feueron did not respond in time") from exc
+            # no exception chain: Playwright's call log of fill() contains the typed value
+            raise FeueronUnavailable("feueron did not respond in time") from None
+        except PlaywrightError:
+            # connection refused, DNS, TLS, ... (same reason for dropping the chain)
+            await context.close()
+            raise FeueronUnavailable("feueron could not be reached") from None
         except BaseException:
             await context.close()
             raise

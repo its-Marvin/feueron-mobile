@@ -98,3 +98,13 @@ def test_csrf_compare():
         assert s.check_csrf(s.csrf_token)
         assert not s.check_csrf("") and not s.check_csrf(None) and not s.check_csrf("x")
     asyncio.run(run())
+
+
+def test_throttle_reserve_and_release():
+    t = LoginThrottle(2, 60, Clock())
+    assert t.reserve("ip") and t.reserve("ip")
+    assert not t.reserve("ip")  # third attempt refused while the first two still run
+    t.release("ip")
+    assert t.reserve("ip")
+    t.reset("ip")
+    assert not t.blocked("ip")

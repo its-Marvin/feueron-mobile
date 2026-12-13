@@ -31,6 +31,14 @@ def test_search_terms_use_longest_word_with_umlaut_variants():
     assert all(len(search_terms(q)) <= 4 for q in ["Groeßmueller", "aeoeuess"])
 
 
+def test_search_terms_cover_mixed_spellings():
+    # every umlaut spelled independently: finds "Müller-Loewe" as well as "Mueller-Löwe"
+    assert set(search_terms("Mueller-Loewe")) == {
+        "mueller-loewe", "müller-loewe", "mueller-löwe", "müller-löwe"}
+    # too many combinations: one part of the word that is spelled the same either way
+    assert search_terms("Groeßmueller") == ["ller"]
+
+
 def test_merge_dedupes_filters_all_words_and_sorts():
     a = [p("1", "Max", "Müller"), p("2", "Erika", "Müller")]
     b = [p("1", "Max", "Müller"), p("3", "Anna", "Mueller-Schmidt")]
