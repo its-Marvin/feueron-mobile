@@ -100,8 +100,10 @@ is published: pytest on Python 3.12 and 3.13 (with Chromium for the Playwright t
 PRs for Python packages, the base image and the actions (pinned to commit SHAs). `playwright` is
 excluded: it has to move together with the base image tag.
 
-`.github/workflows/docker.yml` builds the image (amd64 and arm64) for pull requests without
-publishing it. An image is published only when a **GitHub release** is published, and only if its
+`.github/workflows/docker.yml` builds the image for pull requests without publishing it: amd64
+only and without the GitHub Actions cache, so the check stays quick (arm64 is emulated, and
+restoring the large Playwright base layers from the cache was slower than pulling them and timed
+out). Releases build amd64 and arm64 and cache only the layers built here (`mode=min`). An image is published only when a **GitHub release** is published, and only if its
 tag is a semantic version (`v1.2.3`) on a commit on `main`. The tests run first, then `:1.2.3` is
 pushed to GHCR. Afterwards, one run at a time, `.github/scripts/update-image-aliases.sh` points every
 `:X.Y` and `:X` at the newest stable release in its line, and `:latest` at the release GitHub marks
