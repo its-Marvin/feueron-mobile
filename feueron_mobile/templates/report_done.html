@@ -1,7 +1,11 @@
 {% extends "base.html" %}
 {% block title %}Dienstbericht – feueron mobil{% endblock %}
 {% block content %}
-{% if result is none %}
+{% if expired %}
+<h1 class="page-title">Sitzung abgelaufen</h1>
+<p class="alert alert-error" role="alert">Deine feueron-Sitzung ist abgelaufen, bevor der Bericht fertig
+  eingetragen war. Bitte in feueron nachsehen, ob er angelegt wurde, bevor du ihn noch einmal sendest.</p>
+{% elif result is none %}
 <h1 class="page-title">Bereits gesendet</h1>
 <p class="alert" role="status">Dieses Formular wurde schon abgeschickt. Damit der Bericht nicht doppelt
   in feueron steht, wurde es nicht noch einmal gesendet.</p>
@@ -15,6 +19,7 @@
     <dt>Abteilung</dt><dd>{{ draft.abteilung }}</dd>
     {% if draft.vehicles %}<dt>Fahrzeuge</dt><dd>{{ draft.vehicles|length }}</dd>{% endif %}
     <dt>Personen</dt><dd>{{ draft.persons|length }}</dd>
+    {% for m in draft.modules %}<dt>{% if draft.modules|length > 1 %}{{ loop.index }}. {% endif %}Modul</dt><dd>{{ m.label }} · {{ m.lerneinheit|capitalize }} · {{ m.beginn.strftime("%H:%M") }}–{{ m.ende.strftime("%H:%M") }}</dd>{% endfor %}
     {% for st in draft.staff %}<dt>{{ "Ausbilder" if st.role == "A" else "Betreuer" }}</dt><dd>{{ st.member.name }}{% if st.vorbereitung %} · Vor-/Nachbereitung {{ st.vorbereitung }}{% endif %}</dd>{% endfor %}
   </dl>
 </section>
@@ -26,8 +31,8 @@
 {% endif %}
 {% endif %}
 {% if session_ended %}
-<p class="alert" role="status">Deine feueron-Sitzung ist dabei abgelaufen. Bitte melde dich für den nächsten
-  Bericht neu an.</p>
+{% if not expired %}<p class="alert" role="status">Deine feueron-Sitzung ist dabei abgelaufen. Bitte melde dich für den nächsten
+  Bericht neu an.</p>{% endif %}
 <p class="stack"><a class="btn-primary btn-block btn-link" href="/login">Neu anmelden</a></p>
 {% else %}
 <p class="stack">

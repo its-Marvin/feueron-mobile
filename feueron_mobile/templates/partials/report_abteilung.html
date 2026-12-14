@@ -1,3 +1,4 @@
-{% from "macros/report.html" import topic_field, persons_section %}
+{% from "macros/report.html" import topic_field, persons_section, training_section %}
 {{ topic_field(topics, values, errors) }}
 {{ persons_section(members, abteilung, options, staff_group, extra_groups, roles, values, chosen, errors, oob=oob) }}
+{{ training_section(options, abteilung, values, errors, oob=oob) }}

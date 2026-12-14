@@ -50,6 +50,13 @@ ROLE_LABELS = {ROLE_PARTICIPANT: "Teilnehmer", ROLE_TRAINER: "Ausbilder", ROLE_C
 #: Art der Lerneinheit, as offered by feueron (used when the page has no select yet).
 DEFAULT_LERNEINHEITEN = (("THEORIE", "Theorie"), ("PRAXIS", "Praxis"), ("KATS", "KatS"))
 
+#: Abteilungen whose reports carry Ausbildungsmodule (matched like REPORT_ABTEILUNGEN).
+MODULE_ABTEILUNGEN = ("Einsatzabteilung",)
+#: One Ausbildungsmodul takes 45 to 60 minutes: a report may have one per full 45 minutes.
+MODULE_MINUTES = 45
+#: Rows the form offers at most, whatever the duration (a long day of training).
+MODULES_MAX = 8
+
 
 @dataclass(frozen=True)
 class Choice:
@@ -87,6 +94,36 @@ def is_youth(abteilung: str) -> bool:
 def staff_gruppe(abteilung: str) -> str:
     """The Zug/Gruppe of the Ausbilder/Betreuer of a youth Abteilung, "" for the others."""
     return next((g for prefix, g in STAFF_GRUPPEN.items() if abteilung.startswith(prefix)), "")
+
+
+def has_modules(abteilung: str) -> bool:
+    """Only reports of the Einsatzabteilung carry Ausbildungsmodule."""
+    return abteilung.startswith(MODULE_ABTEILUNGEN)
+
+
+def max_modules(beginn: dt.datetime, ende: dt.datetime) -> int:
+    """Modules a report of this duration may have: one per full 45 minutes, at least one."""
+    minutes = int((ende - beginn).total_seconds() // 60)
+    return min(MODULES_MAX, max(1, minutes // MODULE_MINUTES))
+
+
+def split_time(beginn: dt.datetime, ende: dt.datetime, n: int) -> list[tuple[dt.datetime, dt.datetime]]:
+    """The report's time divided into n equal, back-to-back slots (whole minutes)."""
+    minutes = int((ende - beginn).total_seconds() // 60)
+    bounds = [beginn + dt.timedelta(minutes=round(i * minutes / n)) for i in range(n)] + [ende]
+    return list(zip(bounds, bounds[1:]))
+
+
+def split_duration(hhmm: str, n: int) -> list[str]:
+    """A Vor-/Nachbereitungszeit ("hh:mm") divided over n entries; the parts add up to it.
+
+    Leftover minutes go to the first entries. A part of 0 minutes is "" (left empty)."""
+    if not hhmm or n < 1:
+        return [""] * max(n, 0)
+    h, m = hhmm.split(":")
+    total = int(h) * 60 + int(m)
+    parts = [total // n + (1 if i < total % n else 0) for i in range(n)]
+    return [f"{p // 60:02d}:{p % 60:02d}" if p else "" for p in parts]
 
 
 def roles_for(abteilung: str) -> tuple[Choice, ...]:
@@ -152,6 +189,16 @@ class Staff:
 
 
 @dataclass(frozen=True)
+class ModuleSlot:
+    """One Ausbildungsmodul of a report, with its share of the report's time."""
+    modul: str  # feueron's id of the Ausbildungsmodul
+    label: str
+    lerneinheit: str  # Art der Lerneinheit (THEORIE, PRAXIS, ...)
+    beginn: dt.datetime
+    ende: dt.datetime
+
+
+@dataclass(frozen=True)
 class VehicleUse:
     id: str
     label: str
@@ -172,8 +219,7 @@ class ReportDraft:
     ort: str = ""
     strasse: str = ""
     hausnr: str = ""
-    modul: str = ""
-    lerneinheit: str = ""
+    modules: tuple[ModuleSlot, ...] = ()
     vehicles: tuple[VehicleUse, ...] = ()
     persons: tuple[Member, ...] = ()
     staff: tuple[Staff, ...] = ()
@@ -183,8 +229,11 @@ class ReportDraft:
 
     @property
     def trainer(self) -> Member | None:
-        """The first Ausbilder: feueron's "Ausgebildet durch" of the Lerneinheit."""
+        """The first Ausbilder: "Ausgebildet durch" of the participants' Lerneinheiten."""
         return next((s.member for s in self.staff if s.role == ROLE_TRAINER), None)
+
+    def role_of(self, member_id: str) -> Staff | None:
+        return next((s for s in self.staff if s.member.id == member_id), None)
 
 
 @dataclass(frozen=True)
@@ -303,12 +352,30 @@ def validate_draft(
     if plz and not (plz.isdigit() and len(plz) <= PLZ_MAX):
         errors["plz"] = "Die PLZ besteht nur aus Ziffern."
 
-    modul = get("modul")
-    if modul and modul not in {c.value for c in options.module}:
-        errors["modul"] = "Ungültiges Ausbildungsmodul."
-    lerneinheit = get("lerneinheit") or (options.lerneinheiten[0].value if options.lerneinheiten else "")
-    if modul and lerneinheit not in {c.value for c in options.lerneinheiten}:
-        errors["lerneinheit"] = "Ungültige Art der Lerneinheit."
+    chosen_modules: list[tuple[str, str]] = []  # (modul, lerneinheit)
+    module_label = {c.value: c.label for c in options.module}
+    if has_modules(abteilung):  # the other Abteilungen have no modules: their fields are ignored
+        art_values = {c.value for c in options.lerneinheiten}
+        default_art = options.lerneinheiten[0].value if options.lerneinheiten else ""
+        for i in range(1, MODULES_MAX + 1):
+            modul = get(f"modul_{i}")
+            if not modul:
+                continue
+            if modul not in module_label:
+                errors[f"modul_{i}"] = "Ungültiges Ausbildungsmodul."
+                continue
+            if any(modul == m for m, _ in chosen_modules):
+                errors[f"modul_{i}"] = "Dieses Modul ist schon gewählt."
+                continue
+            lerneinheit = get(f"lerneinheit_{i}") or default_art
+            if lerneinheit not in art_values:
+                errors[f"lerneinheit_{i}"] = "Ungültige Art der Lerneinheit."
+                continue
+            chosen_modules.append((modul, lerneinheit))
+        if beginn and ende and len(chosen_modules) > (limit := max_modules(beginn, ende)):
+            errors["module"] = (f"Für diese Dauer {'ist' if limit == 1 else 'sind'} höchstens "
+                                f"{limit} {'Modul' if limit == 1 else 'Module'} möglich "
+                                f"(je mindestens {MODULE_MINUTES} Minuten).")
 
     vehicle_by_id = {c.value: c for c in options.vehicles}
     vehicles: list[VehicleUse] = []
@@ -360,7 +427,8 @@ def validate_draft(
         ort="" if has_place else clean_text(get("ort"), SHORT_MAX),
         strasse="" if has_place else clean_text(get("strasse"), SHORT_MAX),
         hausnr="" if has_place else clean_text(get("hausnr"), 10),
-        modul=modul, lerneinheit=lerneinheit if modul else "",
+        modules=tuple(ModuleSlot(m, module_label[m], le, start, end) for (m, le), (start, end)
+                      in zip(chosen_modules, split_time(beginn, ende, len(chosen_modules) or 1))),
         vehicles=tuple(vehicles), persons=tuple(persons), staff=tuple(staff),
         kurzbericht=clean_text(get("kurzbericht"), TEXT_MAX, multiline=True),
         vorkommnisse=clean_text(get("vorkommnisse"), TEXT_MAX, multiline=True),
@@ -532,6 +600,69 @@ def entry_ids_by_label(page_html: str) -> dict[str, list[str]]:
     return out
 
 
+@dataclass(frozen=True)
+class Entry:
+    """A person entry of a report, as listed in the grid of feueron's Personen page."""
+    id: str
+    label: str  # "Nachname, Vorname"
+    funktion: str = ""  # "Teilnehmer", "Ausbilder/Leiter", "Betreuer"
+    lerneinheiten: str = ""  # "<Modul>: <Art>", empty without a Lerneinheit
+    zeiten: str = ""  # "dd.mm.yyyy hh:mm - dd.mm.yyyy hh:mm", or "wie Bericht..."
+    vorbereitung: str = ""  # "hh:mm"
+
+
+def entries_from_grid(data: Any) -> tuple[list[Entry], int]:
+    """Entries of one page of the Personen grid and the grid's total number of rows."""
+    if not isinstance(data, dict) or not isinstance(data.get("rows"), list):
+        raise ValueError("unexpected grid data")
+    out = []
+    for row in data["rows"]:
+        if not isinstance(row, dict) or not str(row.get("id", "")).isdigit():
+            continue
+        out.append(Entry(
+            id=str(row["id"]), label=" ".join(str(row.get("person") or "").split()),
+            funktion=str(row.get("funktion") or ""),
+            lerneinheiten=" ".join(str(row.get("lerneinheiten") or "").split()),
+            zeiten=" ".join(str(row.get("zeiten") or "").split()),
+            vorbereitung=str(row.get("dauerVorNachbereitung") or "")))
+    total = data.get("totalrows")
+    return out, int(total) if str(total).isdigit() else len(out)
+
+
+def grid_times(beginn: dt.datetime, ende: dt.datetime) -> str:
+    """How the grid shows an entry's own times."""
+    return f"{de_date(beginn)} {de_time(beginn)} - {de_date(ende)} {de_time(ende)}"
+
+
+#: How the grid names the roles (feueron's Ausbildertätigkeit), "" = Teilnehmer.
+GRID_FUNKTION = {ROLE_PARTICIPANT: "Teilnehmer", ROLE_TRAINER: "Ausbilder", ROLE_CARER: "Betreuer"}
+
+
+def entry_is_done(entry: Entry, slot: ModuleSlot, role: str, vorbereitung: str = "") -> bool:
+    """True when feueron lists the entry with the module, its time slot, the role and
+    (when one is given) the Vor-/Nachbereitungszeit."""
+    return (entry.lerneinheiten.startswith(slot.label)
+            and entry.zeiten == grid_times(slot.beginn, slot.ende)
+            and entry.funktion.startswith(GRID_FUNKTION[role])
+            and (not vorbereitung or entry.vorbereitung == vorbereitung))
+
+
+def _page_text(page_html: str) -> str:
+    text = re.sub(r"<script\b.*?</script>|<style\b.*?</style>", " ", page_html, flags=re.S | re.I)
+    return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", text)).split())
+
+
+def shows_report(page_html: str, draft: "ReportDraft") -> bool:
+    """True when feueron's report page (read mode) shows this draft's times, Dienstart and Thema.
+
+    Used to find the report again after feueron crashed on the page that follows its save."""
+    text = "".join(_page_text(page_html).split())  # labels and values are separate cells
+    return all("".join(part.split()) in text for part in (
+        f"Beginn: {de_date(draft.beginn)} {de_time(draft.beginn)}",
+        f"Ende: {de_date(draft.ende)} {de_time(draft.ende)}",
+        f"Dienstart: {draft.topic.dienstart}", f"Thema: {draft.topic.thema}"))
+
+
 def report_number(page_html: str) -> str:
     """The report's number ("2026-41") from its edit inputs or, in read mode, from the page text."""
     form = parse_form(page_html)
@@ -539,7 +670,5 @@ def report_number(page_html: str) -> str:
     number = form.inputs_by_name.get("berichtnr", "").strip()
     if year.isdigit() and number.isdigit():
         return f"{year}-{number}"
-    text = re.sub(r"<script\b.*?</script>|<style\b.*?</style>", " ", page_html, flags=re.S | re.I)
-    text = html.unescape(re.sub(r"<[^>]+>", " ", text))
-    m = re.search(DBU_NR_TEXT, text)
+    m = re.search(DBU_NR_TEXT, _page_text(page_html))
     return f"{m.group(1)}-{m.group(2)}" if m else ""

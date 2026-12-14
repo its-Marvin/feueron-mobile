@@ -86,6 +86,28 @@ DBU_NR_TEXT = r"Berichtsnummer:\s*(\d{4})\s*-\s*(\d{1,7})\b"
 #: On the Personen page: one option per person entry of the report,
 #: value = entry id, text = "Nachname, Vorname".
 SEL_DBU_ENTRY_OPTIONS = "select[name='selectedAusbildungsleiterId'] option"
+#: The Personen page's grid: JSON {totalrows, rows: [{id, person ("Nachname, Vorname"),
+#: funktion, lerneinheiten ("<Modul>: <Art>"), zeiten ("dd.mm.yyyy hh:mm - dd.mm.yyyy hh:mm"
+#: or "wie Bericht..."), dauerVorNachbereitung}]} from DBU_MANNS with PICK_LIST_PARAMS
+#: (verified 2026-12-14). UNVERIFIED: paging with "pagenum" (all rows came at once).
+DBU_MANNS_LIST_PARAMS = PICK_LIST_PARAMS
+
+# One person entry, edited on the Personen page (verified 2026-12-14, attended):
+# GET DBU_MANNS?action=select&id=<entry> selects it, "change" opens it for editing.
+# feueron reloads the page on these changes: "zeitHerkunft" (frei = own times),
+# "ausbilderTaetigkeit" (A/B), "selectedPersonAusbildungsmodulId". "save" stores it.
+# Adding people ("search-selection") ignores the module and times sent along: the new
+# entries have no Lerneinheit and the report's times until they are edited.
+ENTRY_TIME_ORIGIN = "zeitHerkunft"
+ENTRY_TIME_OWN = "frei"
+ENTRY_FROM_DATE, ENTRY_FROM_TIME = "einsVDat.date", "einsVDat.time"
+ENTRY_TO_DATE, ENTRY_TO_TIME = "einsBDat.date", "einsBDat.time"
+ENTRY_MODULE = "selectedPersonAusbildungsmodulId"
+ENTRY_LERNEINHEIT = "selectedPersonLerneinheitArt"
+#: "Ausgebildet durch": another entry of the report (its entry id)
+ENTRY_TRAINER = "selectedPersonAusbildungsleiterId"
+ENTRY_ROLE = "ausbilderTaetigkeit"
+ENTRY_PREPARATION = "dauerVorNachbereitung"
 # UNVERIFIED: how feueron shows validation errors in the Dienstbuch forms. A
 # step that does not reach the expected page counts as failed; this text, if
 # present, is shown as the reason.

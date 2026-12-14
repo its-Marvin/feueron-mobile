@@ -48,7 +48,9 @@ class FakeSession:
         self.closed = False
         self.queries: list[str] = []
         self.reports: list = []  # drafts passed to create_report
-        self.report_outcome = "ok"  # ok | missing | not_saved | unavailable | ended
+        self.report_outcome = "ok"  # ok | missing | not_saved | unavailable | ended | expired | denied
+        self.report_delay = False  # True: create_report waits for report_release
+        self.report_release = asyncio.Event()
 
     async def check_alive(self) -> None:
         if self.mode == "expired":
@@ -88,8 +90,16 @@ class FakeSession:
     async def report_gruppe(self, gruppe: str):
         return REPORT_GRUPPEN.get(gruppe, ())
 
-    async def create_report(self, draft):
+    async def create_report(self, draft, progress=None):
         self.reports.append(draft)
+        if progress:
+            progress("Bericht wird angelegt", 0, 3)
+        if self.report_delay:  # lets tests see the progress page
+            await self.report_release.wait()
+        if self.report_outcome == "expired":
+            raise SessionExpired()
+        if self.report_outcome == "denied":
+            raise AccessDenied()
         if self.report_outcome == "not_saved":
             raise ReportNotSaved("Beginn fehlt")
         if self.report_outcome == "unavailable":

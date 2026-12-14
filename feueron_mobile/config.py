@@ -48,6 +48,10 @@ class Settings:
     login_max_attempts_per_user: int = 10
     login_window_seconds: int = 900
 
+    #: Development only: a folder for copies of feueron pages where a step went wrong.
+    #: The pages contain personal data: use a git-ignored folder (.discovery/) and delete it after.
+    debug_dir: str = ""
+
     @classmethod
     def from_env(cls) -> "Settings":
         return cls(
@@ -65,4 +69,5 @@ class Settings:
             login_max_attempts_per_user=_int("FM_LOGIN_MAX_ATTEMPTS_PER_USER",
                                              cls.login_max_attempts_per_user),
             login_window_seconds=_int("FM_LOGIN_WINDOW_SECONDS", cls.login_window_seconds),
+            debug_dir=os.environ.get("FM_DEBUG_DIR", "").strip(),
         )

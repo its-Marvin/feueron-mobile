@@ -12,7 +12,7 @@ import logging
 import secrets
 import time
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import Any, Callable
 
 from .config import Settings
 from .feueron import FeueronSession
@@ -21,6 +21,33 @@ from .security import username_key
 log = logging.getLogger(__name__)
 
 REPORT_TOKENS_KEPT = 5
+
+
+@dataclass
+class ReportJob:
+    """A report being entered into feueron in the background (it can take minutes).
+
+    The phone polls the progress page; the outcome stays here until the next report."""
+    draft: Any  # ReportDraft
+    form: dict  # what is needed to show the form again: values, chosen, abteilung, extra
+    text: str = "Bericht wird angelegt"
+    done: int = 0
+    total: int = 1
+    finished: bool = False
+    result: Any = None  # ReportResult
+    error: str = ""  # nothing (or unclear) was saved: the form comes back with this message
+    notice: str = ""  # not allowed: the form comes back with this notice
+    expired: bool = False  # feueron's session ended before the report was saved
+    task: asyncio.Task | None = field(default=None, repr=False)
+
+    def progress(self, text: str, done: int, total: int) -> None:
+        if text:
+            self.text = text
+        self.done, self.total = done, max(1, total)
+
+    @property
+    def percent(self) -> int:
+        return round(100 * self.done / self.total)
 
 
 @dataclass
@@ -35,6 +62,8 @@ class AppSession:
     #: one-time tokens of open Dienstbericht forms: a report is entered only once,
     #: even when the form is sent twice (double tap, reload, back button)
     report_tokens: list[str] = field(default_factory=list)
+    #: the report entered last (or being entered now) from this session
+    report_job: ReportJob | None = None
 
     def check_csrf(self, token: str | None) -> bool:
         return bool(token) and hmac.compare_digest(self.csrf_token.encode(), token.encode())

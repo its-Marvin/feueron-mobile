@@ -83,3 +83,47 @@
   {{ err(errors, "person") }}{{ err(errors, "ausbilder") }}
 </section>
 {% endmacro %}
+
+{# Ausbildungsmodule: only for the Einsatzabteilung. One per full MODULE_MINUTES of the
+   report; report.js shows the next row and keeps the count within the duration. #}
+{% macro training_section(options, abteilung, values, errors, oob=False) %}
+<div id="ausbildung" {% if oob %}hx-swap-oob="true"{% endif %}>
+{% if has_modules(abteilung) and options and options.module %}
+<section class="card section stack">
+  <h2>Ausbildung</h2>
+  <ol class="modules" id="module-liste" data-minutes="{{ MODULE_MINUTES }}">
+    {% for i in range(1, MODULES_MAX + 1) %}
+    {% set key = "modul_" ~ i %}
+    <li class="module stack" {% if i > 1 and not values.get(key) and not errors.get(key) %}hidden{% endif %}>
+      <label>{% if i > 1 %}{{ i }}. {% endif %}Ausbildungsmodul
+        <select name="{{ key }}">
+          <option value="">– keins –</option>
+          {% for m in options.module %}
+          <option value="{{ m.value }}" {% if values.get(key) == m.value %}selected{% endif %}>{{ m.label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      {{ err(errors, key) }}
+      <label>Art der Lerneinheit
+        <select name="lerneinheit_{{ i }}">
+          {% for l in options.lerneinheiten %}
+          <option value="{{ l.value }}" {% if values.get("lerneinheit_" ~ i) == l.value %}selected{% endif %}>{{ l.label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      {{ err(errors, "lerneinheit_" ~ i) }}
+    </li>
+    {% endfor %}
+  </ol>
+  {{ err(errors, "module") }}
+  <button type="button" class="btn-secondary" id="modul-dazu">+ Weiteres Modul</button>
+  <p class="hint" id="modul-grenze" aria-live="polite"></p>
+  <p class="hint" id="modul-hinweis">Ein Modul dauert 45–60 Minuten: je volle {{ MODULE_MINUTES }} Minuten Dienst
+    ist ein Modul möglich. Die Zeit wird gleichmäßig auf die Module aufgeteilt; jede Person wird
+    für jedes Modul mit ihrer Zeit eingetragen.</p>
+  <p class="hint">Die Ausbilder (unter Personen) bilden in allen Modulen aus; der erste wird als
+    „Ausgebildet durch“ eingetragen. Ihre Vor-/Nachbereitungszeit wird auf die Module verteilt.</p>
+</section>
+{% endif %}
+</div>
+{% endmacro %}

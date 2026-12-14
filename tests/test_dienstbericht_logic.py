@@ -7,16 +7,25 @@ import pytest
 from feueron_mobile.feueron.dienstbericht import (
     TEXT_MAX,
     Choice,
+    Entry,
+    ModuleSlot,
     Topic,
     clean_text,
+    entries_from_grid,
     entry_ids_by_label,
+    entry_is_done,
+    grid_times,
+    max_modules,
     members_from_json,
     options_from_new_form,
     parse_duration,
     places_from_json,
     report_number,
+    shows_report,
     roles_for,
     sorted_topics,
+    split_duration,
+    split_time,
     topics_from_menu,
     validate_draft,
     vehicles_from_json,
@@ -74,9 +83,9 @@ def test_dates_far_away_are_rejected():
 
 
 def test_only_offered_choices_are_accepted():
-    _, errors = _validate(art="Party", ort_id="1", modul="999", fahrzeug=["501", "../1"],
+    _, errors = _validate(art="Party", ort_id="1", modul_1="999", fahrzeug=["501", "../1"],
                           person=["11", "99"], rolle_11="X")
-    assert set(errors) == {"art", "ort_id", "modul", "fahrzeug", "person", "rolle_11"}
+    assert set(errors) == {"art", "ort_id", "modul_1", "fahrzeug", "person", "rolle_11"}
 
 
 def test_several_trainers_with_preparation_time():
@@ -160,11 +169,94 @@ def test_chosen_place_wins_over_typed_address():
 
 
 def test_training_fields():
-    draft, _ = _validate(modul="13", lerneinheit="PRAXIS")
-    assert (draft.modul, draft.lerneinheit) == ("13", "PRAXIS")
-    draft, _ = _validate(modul="", lerneinheit="PRAXIS")
-    assert (draft.modul, draft.lerneinheit) == ("", "")  # no module: no learning unit
-    assert "lerneinheit" in _validate(modul="13", lerneinheit="KAFFEE")[1]
+    draft, _ = _validate(modul_1="13", lerneinheit_1="PRAXIS")
+    (slot,) = draft.modules
+    assert (slot.modul, slot.label, slot.lerneinheit) == ("13", "MGA - 5.1 Erste Hilfe", "PRAXIS")
+    assert (slot.beginn, slot.ende) == (draft.beginn, draft.ende)  # one module: the whole time
+    draft, _ = _validate(modul_1="", lerneinheit_1="PRAXIS")
+    assert draft.modules == ()  # no module: no learning unit
+    assert "lerneinheit_1" in _validate(modul_1="13", lerneinheit_1="KAFFEE")[1]
+
+
+def test_several_modules_share_the_time():
+    draft, errors = _validate(beginn="19:00", ende="21:30", modul_1="1", lerneinheit_1="THEORIE",
+                              modul_3="13", lerneinheit_3="PRAXIS")  # gaps don't matter
+    assert errors == {}
+    assert [(m.modul, m.lerneinheit) for m in draft.modules] == [("1", "THEORIE"), ("13", "PRAXIS")]
+    assert draft.art == ""  # a module's Art der Lerneinheit is not the report's Art (crashed feueron live)
+    assert [(m.beginn.time(), m.ende.time()) for m in draft.modules] == [
+        (dt.time(19, 0), dt.time(20, 15)), (dt.time(20, 15), dt.time(21, 30))]
+
+
+def test_number_of_modules_follows_the_duration():
+    two = {"modul_1": "1", "modul_2": "13"}
+    assert "module" not in _validate(beginn="19:00", ende="20:30", **two)[1]  # 90 min: 2
+    _, errors = _validate(beginn="19:00", ende="20:29", **two)  # 89 min: only 1
+    assert errors["module"].startswith("Für diese Dauer ist höchstens 1 Modul möglich")
+    assert "module" not in _validate(beginn="19:00", ende="19:20", modul_1="1")[1]  # always 1
+
+
+def test_a_module_is_chosen_only_once():
+    _, errors = _validate(modul_1="13", modul_2="13")
+    assert errors == {"modul_2": "Dieses Modul ist schon gewählt."}
+
+
+def test_modules_only_for_the_einsatzabteilung():
+    draft, errors = _validate(abteilung="Jugendfeuerwehr", thema=REPORT_TOPICS["Jugendfeuerwehr"][0].key,
+                              person=["21"], rolle_21="A", modul_1="13", modul_2="999")
+    assert errors == {} and draft.modules == ()
+
+
+def test_max_modules():
+    start = dt.datetime(2026, 12, 14, 19, 0)
+    after = lambda minutes: start + dt.timedelta(minutes=minutes)  # noqa: E731
+    assert [max_modules(start, after(m)) for m in (20, 45, 89, 90, 120, 150, 180)] == [
+        1, 1, 1, 2, 2, 3, 4]
+    assert max_modules(start, after(24 * 60)) == 8  # MODULES_MAX
+
+
+def test_split_time_is_back_to_back_in_whole_minutes():
+    start = dt.datetime(2026, 12, 14, 23, 0)
+    slots = split_time(start, start + dt.timedelta(minutes=125), 3)
+    assert [(a.strftime("%H:%M"), b.strftime("%H:%M")) for a, b in slots] == [
+        ("23:00", "23:42"), ("23:42", "00:23"), ("00:23", "01:05")]
+    assert slots[-1][1].date() == dt.date(2026, 12, 15)  # after midnight
+
+
+@pytest.mark.parametrize("total,n,parts", [
+    ("01:00", 2, ["00:30", "00:30"]), ("00:45", 2, ["00:23", "00:22"]),
+    ("00:01", 3, ["00:01", "", ""]), ("", 3, ["", "", ""]), ("02:00", 1, ["02:00"])])
+def test_split_duration(total, n, parts):
+    assert split_duration(total, n) == parts
+
+
+GRID = {"totalrows": 2, "rows": [
+    {"person": "Mustermann, Max", "funktion": "Ausbilder/Leiter",
+     "lerneinheiten": "MGA - 5.1 Erste Hilfe: Praxis", "zeiten": "14.12.2026 19:00 - 14.12.2026 20:00",
+     "dauerVorNachbereitung": "00:30", "id": "1001"},
+    {"person": "Musterfrau, Erika", "funktion": "Teilnehmer", "zeiten": "wie Bericht...", "id": "1002"},
+    {"person": "kaputt", "id": "../x"}]}
+
+
+def test_entries_from_grid():
+    entries, total = entries_from_grid(GRID)
+    assert total == 2 and [e.id for e in entries] == ["1001", "1002"]
+    assert entries[1] == Entry("1002", "Musterfrau, Erika", "Teilnehmer", "", "wie Bericht...", "")
+    with pytest.raises(ValueError):
+        entries_from_grid({"rows": "nein"})
+
+
+def test_entry_is_done_checks_module_times_role_and_preparation():
+    start = dt.datetime(2026, 12, 14, 19, 0)
+    slot = ModuleSlot("13", "MGA - 5.1 Erste Hilfe", "PRAXIS", start, start + dt.timedelta(hours=1))
+    entry, other = entries_from_grid(GRID)[0]
+    assert grid_times(slot.beginn, slot.ende) == "14.12.2026 19:00 - 14.12.2026 20:00"
+    assert entry_is_done(entry, slot, "A", "00:30")
+    assert not entry_is_done(entry, slot, "A", "00:15")
+    assert not entry_is_done(entry, slot, "T")
+    assert not entry_is_done(other, slot, "T")  # no Lerneinheit, report's times
+    later = dataclasses.replace(slot, beginn=slot.ende, ende=slot.ende + dt.timedelta(hours=1))
+    assert not entry_is_done(entry, later, "A")
 
 
 def test_texts_are_cleaned_and_limited():
@@ -258,3 +350,17 @@ def test_leap_day_does_not_break_the_date_check():
     draft, errors = validate_draft(lambda n: get(n, ""), lambda n: [], REPORT_OPTIONS,
                                    REPORT_TOPICS[ABT], REPORT_MEMBERS[ABT], today=dt.date(2028, 2, 29))
     assert errors == {} and draft.beginn.date() == dt.date(2028, 2, 29)
+
+
+def test_report_page_is_recognised_by_its_first_page():
+    from feueron_mobile.feueron.dienstbericht import ReportDraft, Topic
+    draft = ReportDraft(abteilung="Einsatzabteilung FF", beginn=dt.datetime(2026, 12, 14, 19, 0),
+                        ende=dt.datetime(2026, 12, 14, 21, 0),
+                        topic=Topic("Dienstabend", "Modulare Grundlagenausbildung"))
+    page = ("<td>Beginn:</td><td>14.12.2026 19:00</td><td>Ende:</td><td>14.12.2026 21:00</td>"
+            "<td>Dauer:</td><td>02 Std.</td><td>Dienstart:</td><td>Dienstabend</td>"
+            "<td>Thema:</td><td>Modulare Grundlagenausbildung</td>")
+    assert shows_report(page, draft)
+    assert not shows_report(page.replace("21:00", "21:30"), draft)
+    assert not shows_report(page.replace("Dienstabend", "Übungsdienst"), draft)
+    assert not shows_report("<h2>Interner Fehler (Servlet/JSP)</h2>", draft)

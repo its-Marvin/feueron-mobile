@@ -58,6 +58,15 @@ Requirements from the owner: **no Java**, tests and README required. Security is
 - The Docker image installs only `docker/requirements-docker.txt` (pip-compile, hashes, generated
   in the base image) and runs the app from `/app`.
 
+## Decisions (2026-12-14, Ausbildungsmodule)
+
+- Ausbildungsmodule only for the Einsatzabteilung (`MODULE_ABTEILUNGEN`). One module per full 45 minutes of the
+  report, at least one (`max_modules`); the report's time is split evenly into back-to-back slots.
+- Modules are set per person entry, not on the first page (as the owner demonstrated): every ticked person
+  gets one entry per module with that module's times. Ausbilder are shared by all modules (their entries get
+  role A); Art der Lerneinheit is chosen per module; their Vor-/Nachbereitungszeit is split evenly.
+- Reports are entered as a background job with a progress page (one job per session).
+
 ## Rules that must not break
 
 - Never store, log or echo feueron credentials. Never commit `.discovery/` (personal data).
@@ -71,7 +80,8 @@ Requirements from the owner: **no Java**, tests and README required. Security is
 - After login the hidden page is parked on `about:blank`: feueron pages poll in the background and would
   otherwise keep the feueron session alive by themselves.
 - feueron's old form pages (Dienstbuch) are driven through `_submit()`: fill the page's own form and submit it,
-  so feueron's CSRF token and hidden fields go along. Pass values as `page.evaluate` arguments only. Check the
+  so feueron's CSRF token and hidden fields go along. Pass values as `page.evaluate` arguments only. A dropdown value feueron does not offer stops
+  the step before anything is sent (`strict`, default): such a value made feueron save and then crash. Check the
   landing page after every step; never report success for a step that did not reach its page.
 - Writing to feueron must not happen twice for one form: keep the one-time report token.
 - Every feature needs tests (fake gateway for routes; local fake server for Playwright logic).

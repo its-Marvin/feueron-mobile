@@ -1,5 +1,6 @@
 """Dienstbericht routes with the fake gateway."""
 import re
+import time
 
 from .conftest import csrf_from, login
 from .fakes import REPORT_TOPICS
@@ -14,6 +15,19 @@ def _form(client):
     return page, {"csrf_token": csrf_from(page.text), "report_token": token, "abteilung": ABT,
                   "datum": "2026-12-13", "beginn": "19:00", "ende": "21:00",
                   "thema": REPORT_TOPICS[ABT][1].key}
+
+
+def send(client, data):
+    """POST the form; a report then runs in the background: follow its progress page to the end."""
+    resp = client.post("/dienstbericht", data=data)
+    if resp.status_code != 303 or resp.headers["location"] != "/dienstbericht/fortschritt":
+        return resp
+    for _ in range(300):
+        page = client.get("/dienstbericht/fortschritt")
+        if "Bericht wird eingetragen" not in page.text:
+            return page
+        time.sleep(0.01)
+    raise AssertionError("the report did not finish")
 
 
 def test_report_pages_need_login(client):
@@ -65,9 +79,9 @@ def test_report_is_entered(client, gateway):
     _, data = _form(client)
     data.update({"fahrzeug": ["502"], "km_502": "7", "person": ["11", "12"],
                  "rolle_11": "A", "vn_11": "0:30", "rolle_12": "A", "vn_12": "",
-                 "modul": "13", "lerneinheit": "PRAXIS", "kurzbericht": "Knoten geübt",
+                 "modul_1": "13", "lerneinheit_1": "PRAXIS", "kurzbericht": "Knoten geübt",
                  "verfasser": "Max Mustermann"})
-    resp = client.post("/dienstbericht", data=data)
+    resp = send(client, data)
     assert resp.status_code == 200
     assert "Bericht <strong>2026-42</strong> steht jetzt in feueron" in resp.text
     draft = gateway.sessions[0].reports[0]
@@ -75,15 +89,16 @@ def test_report_is_entered(client, gateway):
     assert [p.id for p in draft.persons] == ["11", "12"]
     assert [(st.member.id, st.vorbereitung) for st in draft.staff] == [("11", "00:30"), ("12", "")]
     assert "Vor-/Nachbereitung 00:30" in resp.text
-    assert draft.vehicles[0].km == "7" and draft.modul == "13"
+    assert draft.vehicles[0].km == "7" and [m.modul for m in draft.modules] == ["13"]
+    assert "MGA - 5.1 Erste Hilfe · Praxis · 19:00–21:00" in resp.text
     assert draft.kurzbericht == "Knoten geübt"
 
 
 def test_form_is_only_entered_once(client, gateway):
     login(client)
     _, data = _form(client)
-    assert client.post("/dienstbericht", data=data).status_code == 200
-    again = client.post("/dienstbericht", data=data)
+    assert send(client, data).status_code == 200
+    again = send(client, data)
     assert again.status_code == 409 and "schon abgeschickt" in again.text
     assert len(gateway.sessions[0].reports) == 1
 
@@ -92,7 +107,7 @@ def test_invalid_input_keeps_the_form(client, gateway):
     login(client)
     _, data = _form(client)
     data.update({"thema": "Gibt||es nicht", "kurzbericht": "Mein Text", "person": ["12"]})
-    resp = client.post("/dienstbericht", data=data)
+    resp = send(client, data)
     assert resp.status_code == 422
     assert "Bitte Dienstart und Thema wählen." in resp.text
     assert "Mein Text" in resp.text
@@ -100,14 +115,14 @@ def test_invalid_input_keeps_the_form(client, gateway):
     assert gateway.sessions[0].reports == []
     # the same token is still usable after fixing the input
     data["thema"] = REPORT_TOPICS[ABT][0].key
-    assert client.post("/dienstbericht", data=data).status_code == 200
+    assert send(client, data).status_code == 200
 
 
 def test_missing_parts_are_listed(client, gateway):
     login(client)
     gateway.sessions[0].report_outcome = "missing"
     _, data = _form(client)
-    resp = client.post("/dienstbericht", data=data)
+    resp = send(client, data)
     assert resp.status_code == 200
     assert "Nicht alles konnte eingetragen werden" in resp.text
     assert "<li>Personen</li>" in resp.text and "<li>Abschluss</li>" in resp.text
@@ -118,7 +133,7 @@ def test_report_not_saved_shows_reason_and_keeps_input(client, gateway):
     gateway.sessions[0].report_outcome = "not_saved"
     _, data = _form(client)
     data["kurzbericht"] = "Mein Text"
-    resp = client.post("/dienstbericht", data=data)
+    resp = send(client, data)
     assert resp.status_code == 502
     assert "feueron hat den Bericht nicht gespeichert. feueron meldet: Beginn fehlt" in resp.text
     assert "Mein Text" in resp.text
@@ -128,7 +143,7 @@ def test_unclear_outcome_warns_before_sending_again(client, gateway):
     login(client)
     gateway.sessions[0].report_outcome = "unavailable"
     _, data = _form(client)
-    resp = client.post("/dienstbericht", data=data)
+    resp = send(client, data)
     assert resp.status_code == 502 and "bevor du ihn noch einmal sendest" in resp.text
 
 
@@ -136,7 +151,7 @@ def test_csrf_is_checked(client, gateway):
     login(client)
     _, data = _form(client)
     data["csrf_token"] = "falsch"
-    assert client.post("/dienstbericht", data=data).status_code == 400
+    assert send(client, data).status_code == 400
     assert gateway.sessions[0].reports == []
 
 
@@ -170,7 +185,7 @@ def test_people_of_another_abteilung(client, gateway):
     _, data = _form(client)
     data.update({"weitere_abteilung": "Musikzug", "person": ["31", "11"], "rolle_31": "A",
                  "vn_31": "1:00"})
-    resp = client.post("/dienstbericht", data=data)
+    resp = send(client, data)
     assert resp.status_code == 200
     draft = gateway.sessions[0].reports[0]
     assert [p.id for p in draft.persons] == ["31", "11"]
@@ -181,11 +196,11 @@ def test_people_of_another_abteilung_need_that_abteilung(client, gateway):
     login(client)
     _, data = _form(client)
     data.update({"person": ["31"]})  # Musikzug was not loaded
-    resp = client.post("/dienstbericht", data=data)
+    resp = send(client, data)
     assert resp.status_code == 422 and "Ungültige Person." in resp.text
     # after a failed check the loaded Abteilung and the choices stay on the form
     data.update({"weitere_abteilung": "Musikzug", "person": ["31"], "vn_31": "x", "rolle_31": "A"})
-    resp = client.post("/dienstbericht", data=data)
+    resp = send(client, data)
     assert resp.status_code == 422
     assert 'name="weitere_abteilung" value="Musikzug"' in resp.text
     assert re.search(r'value="31" checked', resp.text)
@@ -200,11 +215,11 @@ def test_youth_staff_group_can_be_ausbilder(client, gateway):
     assert "JFW und Betreuer/innen" not in client.get("/dienstbericht/neu").text  # not for the EA
     data.update({"abteilung": "Jugendfeuerwehr", "thema": REPORT_TOPICS["Jugendfeuerwehr"][0].key,
                  "person": ["21", "41"], "rolle_41": "B", "vn_41": "0:45"})
-    resp = client.post("/dienstbericht", data=data)
+    resp = send(client, data)
     assert resp.status_code == 422  # a Betreuer alone is not enough
     assert "mindestens ein Ausbilder" in resp.text
     data.update({"person": ["21", "41", "22"], "rolle_22": "A"})
-    resp = client.post("/dienstbericht", data=data)
+    resp = send(client, data)
     assert resp.status_code == 200
     draft = gateway.sessions[0].reports[0]
     assert [p.id for p in draft.persons] == ["21", "41", "22"]
@@ -226,7 +241,7 @@ def test_validation_error_keeps_the_form_token(client, gateway):
     login(client)
     _, data = _form(client)
     data["thema"] = "Gibt||es nicht"
-    resp = client.post("/dienstbericht", data=data)
+    resp = send(client, data)
     assert resp.status_code == 422
     assert f'name="report_token" value="{data["report_token"]}"' in resp.text
 
@@ -234,9 +249,9 @@ def test_validation_error_keeps_the_form_token(client, gateway):
 def test_used_token_is_rejected_before_validation(client, gateway):
     login(client)
     _, data = _form(client)
-    assert client.post("/dienstbericht", data=data).status_code == 200
+    assert send(client, data).status_code == 200
     data["thema"] = "Gibt||es nicht"  # an old form, sent again with other input
-    resp = client.post("/dienstbericht", data=data)
+    resp = send(client, data)
     assert resp.status_code == 409 and 'name="report_token"' not in resp.text
 
 
@@ -252,7 +267,102 @@ def test_session_end_while_entering_shows_number_and_logs_out(client, gateway):
     login(client)
     gateway.sessions[0].report_outcome = "ended"
     _, data = _form(client)
-    resp = client.post("/dienstbericht", data=data)
+    resp = send(client, data)
     assert resp.status_code == 200
     assert "2026-42" in resp.text and "neu an" in resp.text
     assert client.get("/dienstbericht/neu").headers["location"].startswith("/login")
+
+
+def test_module_rows_only_for_the_einsatzabteilung(client):
+    login(client)
+    page, _ = _form(client)
+    assert 'name="modul_1"' in page.text and 'id="modul-dazu"' in page.text
+    assert re.search(r'<li class="module stack"\s*hidden>\s*<label>2\. Ausbildungsmodul', page.text)
+    part = client.get("/dienstbericht/abteilung", params={"abteilung": "Jugendfeuerwehr"},
+                      headers={"HX-Request": "true"})
+    # the section is swapped out of band: empty for the Jugendfeuerwehr
+    assert '<div id="ausbildung" hx-swap-oob="true">' in part.text and "modul_1" not in part.text
+    part = client.get("/dienstbericht/abteilung", params={"abteilung": ABT},
+                      headers={"HX-Request": "true"})
+    assert '<div id="ausbildung" hx-swap-oob="true">' in part.text and "modul_1" in part.text
+
+
+def test_several_modules(client, gateway):
+    login(client)
+    _, data = _form(client)  # 19:00-21:00: two modules at most
+    data.update({"person": ["11", "12"], "rolle_11": "A", "vn_11": "1:00",
+                 "modul_1": "1", "lerneinheit_1": "THEORIE", "modul_2": "13",
+                 "lerneinheit_2": "PRAXIS", "modul_3": "999"})
+    resp = send(client, data)
+    assert resp.status_code == 422 and "Ungültiges Ausbildungsmodul." in resp.text
+    data["modul_3"] = ""
+    resp = send(client, data)
+    assert resp.status_code == 200
+    draft = gateway.sessions[0].reports[0]
+    assert [(m.modul, m.beginn.strftime("%H:%M"), m.ende.strftime("%H:%M")) for m in draft.modules] == [
+        ("1", "19:00", "20:00"), ("13", "20:00", "21:00")]
+    assert "1. Modul" in resp.text and "2. Modul" in resp.text
+
+
+def test_too_many_modules_for_the_duration(client, gateway):
+    login(client)
+    _, data = _form(client)
+    data.update({"ende": "20:00", "modul_1": "1", "modul_2": "13"})
+    resp = send(client, data)
+    assert resp.status_code == 422
+    assert "höchstens 1 Modul möglich" in resp.text
+    # the second row stays visible with its choice, so it can be removed
+    assert re.search(r'<li class="module stack"\s*>\s*<label>2\. Ausbildungsmodul', resp.text)
+    assert gateway.sessions[0].reports == []
+
+
+def test_progress_page_while_the_report_is_entered(client, gateway):
+    login(client)
+    fake = gateway.sessions[0]
+    fake.report_delay = True
+    _, data = _form(client)
+    resp = client.post("/dienstbericht", data=data)
+    assert resp.status_code == 303 and resp.headers["location"] == "/dienstbericht/fortschritt"
+    page = client.get("/dienstbericht/fortschritt")
+    assert page.status_code == 200 and "Bericht wird eingetragen" in page.text
+    assert "Bericht wird angelegt" in page.text and '<progress max="3" value="0">' in page.text
+    part = client.get("/dienstbericht/fortschritt", headers={"HX-Request": "true"})
+    assert 'hx-trigger="every 2s"' in part.text and "<html" not in part.text
+    # a second form can't start another report meanwhile; its token stays usable
+    _, other = _form(client)
+    resp = client.post("/dienstbericht", data=other)
+    assert resp.headers["location"] == "/dienstbericht/fortschritt" and len(fake.reports) == 1
+    client.portal.call(fake.report_release.set)
+    for _ in range(300):
+        part = client.get("/dienstbericht/fortschritt", headers={"HX-Request": "true"})
+        if part.headers.get("HX-Redirect"):
+            break
+        time.sleep(0.01)
+    assert part.headers["HX-Redirect"] == "/dienstbericht/fortschritt"
+    assert "2026-42" in client.get("/dienstbericht/fortschritt").text
+    assert send(client, other).status_code == 200 and len(fake.reports) == 2
+
+
+def test_progress_page_without_a_report(client):
+    login(client)
+    assert client.get("/dienstbericht/fortschritt").headers["location"] == "/dienstbericht/neu"
+    part = client.get("/dienstbericht/fortschritt", headers={"HX-Request": "true"})
+    assert part.headers["HX-Redirect"] == "/dienstbericht/neu"
+
+
+def test_session_expiring_before_the_save_logs_out(client, gateway):
+    login(client)
+    gateway.sessions[0].report_outcome = "expired"
+    _, data = _form(client)
+    resp = send(client, data)
+    assert "Sitzung abgelaufen" in resp.text and "bevor du ihn noch einmal sendest" in resp.text
+    assert 'href="/login"' in resp.text
+    assert client.get("/dienstbericht/neu").headers["location"].startswith("/login")
+
+
+def test_permission_denied_while_entering(client, gateway):
+    login(client)
+    gateway.sessions[0].report_outcome = "denied"
+    _, data = _form(client)
+    resp = send(client, data)
+    assert resp.status_code == 403 and "keine Dienstberichte anlegen" in resp.text

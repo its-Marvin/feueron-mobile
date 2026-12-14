@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "macros/report.html" import err, topic_field, persons_section %}
+{% from "macros/report.html" import err, topic_field, persons_section, training_section %}
 {% block scripts %}<script src="/static/js/report.js" defer></script>{% endblock %}
 {% block title %}Dienstbericht – feueron mobil{% endblock %}
 {% block content %}
@@ -84,27 +84,7 @@
     </details>
   </section>
 
-  <section class="card section stack">
-    <h2>Ausbildung</h2>
-    <label>Ausbildungsmodul
-      <select name="modul">
-        <option value="">– keins –</option>
-        {% for m in options.module %}
-        <option value="{{ m.value }}" {% if values.get("modul") == m.value %}selected{% endif %}>{{ m.label }}</option>
-        {% endfor %}
-      </select>
-    </label>
-    {{ err(errors, "modul") }}
-    <label>Art der Lerneinheit
-      <select name="lerneinheit">
-        {% for l in options.lerneinheiten %}
-        <option value="{{ l.value }}" {% if values.get("lerneinheit") == l.value %}selected{% endif %}>{{ l.label }}</option>
-        {% endfor %}
-      </select>
-    </label>
-    {{ err(errors, "lerneinheit") }}
-    <p class="hint">Der erste Ausbilder (unter Personen) wird in feueron als Ausbilder der Lerneinheit eingetragen.</p>
-  </section>
+  {{ training_section(options, abteilung, values, errors) }}
 
   <section class="card section stack">
     <h2>Fahrzeuge</h2>

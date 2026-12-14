@@ -28,8 +28,11 @@ from .feueron import (
 )
 from .feueron.dienstbericht import (
     EXTRA_ABTEILUNGEN_MAX,
+    MODULE_MINUTES,
+    MODULES_MAX,
     TEXT_MAX,
     ReportOptions,
+    has_modules,
     roles_for,
     sorted_topics,
     staff_gruppe,
@@ -46,7 +49,7 @@ from .security import (
     tokens_match,
     username_key,
 )
-from .sessions import AppSession, SessionStore
+from .sessions import AppSession, ReportJob, SessionStore
 
 log = logging.getLogger(__name__)
 
@@ -112,6 +115,8 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
     app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
     templates = Jinja2Templates(directory=BASE_DIR / "templates")
     templates.env.filters["date_de"] = lambda d: d.strftime("%d.%m.%Y") if isinstance(d, dt.date) else ""
+    templates.env.globals.update(has_modules=has_modules, MODULES_MAX=MODULES_MAX,
+                                 MODULE_MINUTES=MODULE_MINUTES)
     app.state.store = store
     app.state.throttle = throttle
     app.state.user_throttle = user_throttle
@@ -446,6 +451,9 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         if not session.has_report_token(token):  # sent before, or an old form
             return render(request, "report_done.html", 409, session=session, result=None,
                           draft=None)
+        if session.report_job and not session.report_job.finished:
+            # one report at a time; this form keeps its token for later
+            return RedirectResponse("/dienstbericht/fortschritt", status_code=303)
         values = {k: get(k) for k in form.keys() if k not in ("csrf_token", "report_token")}
         chosen = {"fahrzeug": set(getlist("fahrzeug")), "person": set(getlist("person"))}
         extra = [v[:SHORT_FIELD_MAX] for v in form.getlist("weitere_abteilung")
@@ -464,28 +472,79 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         if not session.use_report_token(token):
             return render(request, "report_done.html", 409, session=session, result=None,
                           draft=None)
+        # Entering takes a page load per step, minutes for many people and modules:
+        # longer than a reverse proxy waits for one answer. It runs in the background
+        # and the phone follows it on the progress page.
+        job = ReportJob(draft=draft, form={"values": values, "chosen": chosen,
+                                           "abteilung": get("abteilung"), "extra": extra})
+        job.task = asyncio.create_task(enter_report(session, job))
+        session.report_job = job
+        return RedirectResponse("/dienstbericht/fortschritt", status_code=303)
+
+    async def enter_report(session: AppSession, job: ReportJob) -> None:
         try:
-            result = await session.feueron.create_report(draft)
+            job.result = await session.feueron.create_report(job.draft, job.progress)
+            log.info("Dienstbericht entered (%d part(s) missing)", len(job.result.missing))
         except ReportNotSaved as exc:
             reason = f" feueron meldet: {exc.reason}" if exc.reason else ""
-            return report_page(request, session, 502, values=values, chosen=chosen,
-                               error="feueron hat den Bericht nicht gespeichert." + reason, **ctx)
+            job.error = "feueron hat den Bericht nicht gespeichert." + reason
         except FeueronUnavailable:
-            return report_page(
-                request, session, 502, values=values, chosen=chosen, **ctx,
-                error="feueron hat nicht wie erwartet geantwortet. Bitte in feueron nachsehen, "
-                      "ob der Bericht angelegt wurde, bevor du ihn noch einmal sendest.")
+            job.error = ("feueron hat nicht wie erwartet geantwortet. Bitte in feueron nachsehen, "
+                         "ob der Bericht angelegt wurde, bevor du ihn noch einmal sendest.")
         except AccessDenied as exc:
-            notice, status = report_notice(exc)
-            return report_page(request, session, status, notice=notice)
-        log.info("Dienstbericht entered (%d part(s) missing)", len(result.missing))
-        if result.session_ended:
-            # feueron's session ended on the way: end the app session too, but show the result
+            job.notice = report_notice(exc)[0]
+        except SessionExpired:
+            job.expired = True
+        except Exception as exc:  # noqa: BLE001 - the job must always finish
+            # only the type: a traceback could carry form values (names of people)
+            log.error("entering a report failed: %s", type(exc).__name__)
+            job.error = ("Beim Eintragen ist ein Fehler aufgetreten. Bitte in feueron nachsehen, "
+                         "ob der Bericht angelegt wurde, bevor du ihn noch einmal sendest.")
+        finally:
+            job.finished = True
+
+    @app.get("/dienstbericht/fortschritt")
+    async def report_progress(request: Request) -> Response:
+        """While a report is entered: its progress (htmx polls it). Afterwards: the outcome."""
+        session = await current_session(request)
+        job = session.report_job
+        htmx = bool(request.headers.get("HX-Request"))
+        if job is None:
+            if htmx:
+                return Response(headers={"HX-Redirect": "/dienstbericht/neu"})
+            return RedirectResponse("/dienstbericht/neu", status_code=303)
+        if not job.finished:
+            return render(request, "partials/report_progress.html" if htmx else "report_progress.html",
+                          session=session, job=job)
+        if htmx:  # done: load the whole page with the outcome
+            return Response(headers={"HX-Redirect": "/dienstbericht/fortschritt"})
+        if job.expired:
+            # nothing (or nothing certain) was saved, and feueron's session is over
             await store.destroy(session.id)
-            resp = render(request, "report_done.html", session=None, result=result, draft=draft,
-                          session_ended=True)
+            resp = render(request, "report_done.html", session=None, result=None, draft=None,
+                          expired=True, session_ended=True)
             delete_cookie(resp, session_cookie)
             return resp
-        return render(request, "report_done.html", session=session, result=result, draft=draft)
+        if job.result is not None:
+            if job.result.session_ended:
+                # feueron's session ended on the way: end the app session too, but show the result
+                await store.destroy(session.id)
+                resp = render(request, "report_done.html", session=None, result=job.result,
+                              draft=job.draft, session_ended=True)
+                delete_cookie(resp, session_cookie)
+                return resp
+            return render(request, "report_done.html", session=session, result=job.result,
+                          draft=job.draft)
+        # not saved, unclear or not allowed: the form again, with what was entered
+        form = job.form
+        try:
+            ctx = await report_context(session, form["abteilung"], form["extra"])
+        except (AccessDenied, FeueronUnavailable) as exc:
+            notice, status = report_notice(exc)
+            return report_page(request, session, status, notice=notice)
+        if job.notice:
+            return report_page(request, session, 403, notice=job.notice)
+        return report_page(request, session, 502, values=form["values"], chosen=form["chosen"],
+                           error=job.error, **ctx)
 
     return app
