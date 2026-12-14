@@ -8,6 +8,8 @@
 ## Status
 
 Stages 1–5 are released together as **v0.1.0**.
+**v0.1.1** hardens the login for public deployment (limits per client, IPv6 /64 and account; per-account
+session cap; no query strings in logs; image dependencies pinned with hashes).
 
 ### Stage 1 (done)
 - [x] Login against feueron (organisation fixed by config), credentials never stored

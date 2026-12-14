@@ -1,3 +1,3 @@
 """Mobile friendly front end for feueron."""
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
