@@ -16,6 +16,7 @@ from typing import Callable
 
 from .config import Settings
 from .feueron import FeueronSession
+from .security import username_key
 
 log = logging.getLogger(__name__)
 
@@ -80,8 +81,12 @@ class SessionStore:
         return len(self._sessions) + self._pending < self._settings.max_sessions
 
     def reserve(self) -> bool:
-        """Hold a slot for a login in progress (each one starts a browser context)."""
-        if not self.has_capacity():
+        """Hold a slot for a login in progress (each one starts a browser context).
+
+        Logins in progress have their own, smaller cap: failing logins alone must
+        not be able to take every slot and keep everybody else out.
+        """
+        if not self.has_capacity() or self._pending >= self._settings.max_pending_logins:
             return False
         self._pending += 1
         return True
@@ -112,6 +117,19 @@ class SessionStore:
             return None
         session.last_seen = now
         return session
+
+    async def limit_user(self, session: AppSession) -> int:
+        """End the oldest sessions of ``session``'s account beyond the per-user cap.
+
+        One account must not be able to hold every slot. Returns how many ended."""
+        key = username_key(session.username)
+        mine = sorted((s for s in self._sessions.values()
+                       if s.id != session.id and username_key(s.username) == key),
+                      key=lambda s: s.created)
+        excess = mine[:max(0, len(mine) + 1 - self._settings.max_sessions_per_user)]
+        for old in excess:
+            await self.destroy(old.id)
+        return len(excess)
 
     async def destroy(self, sid: str) -> None:
         session = self._sessions.pop(sid, None)

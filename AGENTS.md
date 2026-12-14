@@ -47,6 +47,17 @@ Requirements from the owner: **no Java**, tests and README required. Security is
   (`STAFF_GRUPPEN`); they are the Ausbilder and Betreuer there.
 - JF/KF reports need at least one Ausbilder (validation error "ausbilder" otherwise).
 
+## Decisions (2026-12-14, login hardening after the pen test)
+
+- The app is public facing. Login limits: failures per client (IPv6 per /64), failures per username
+  across clients, one login at a time per client, a separate cap for logins in progress, and at most
+  `max_sessions_per_user` sessions per account (a new login ends the oldest).
+- No global cap on failed logins: it would let an attacker lock everybody out. A rate limit in the
+  reverse proxy is recommended in the README as a second layer.
+- Query strings never go into the access log (names searched for are personal data).
+- The Docker image installs only `docker/requirements-docker.txt` (pip-compile, hashes, generated
+  in the base image) and runs the app from `/app`.
+
 ## Rules that must not break
 
 - Never store, log or echo feueron credentials. Never commit `.discovery/` (personal data).
@@ -64,3 +75,5 @@ Requirements from the owner: **no Java**, tests and README required. Security is
   landing page after every step; never report success for a step that did not reach its page.
 - Writing to feueron must not happen twice for one form: keep the one-time report token.
 - Every feature needs tests (fake gateway for routes; local fake server for Playwright logic).
+- Login limits reserve before the first `await` in the login route and give the attempt back only
+  when feueron was unreachable. Limits keyed by client use `security.client_key` (IPv6 per /64).

@@ -102,8 +102,11 @@ def test_shutdown_closes_all_sessions(settings, gateway):
     assert gateway.sessions[0].closed and gateway.stopped
 
 
-def _concurrent_logins(settings, gateway, password, n):
-    """n login POSTs at the same time, each held open by the gateway's delay."""
+def _concurrent_logins(settings, gateway, password, n, ips=None, usernames=None):
+    """n login POSTs at the same time, each held open by the gateway's delay.
+
+    `ips`: client address per request (default: all from one address);
+    `usernames`: username per request (default: the good user)."""
     import asyncio
 
     import httpx
@@ -112,6 +115,9 @@ def _concurrent_logins(settings, gateway, password, n):
 
     from .conftest import csrf_from
 
+    ips = ips or ["203.0.113.1"] * n
+    usernames = usernames or [GOOD_USER] * n
+
     async def run():
         app = create_app(settings, gateway)
         transport = httpx.ASGITransport(app=app)
@@ -119,29 +125,114 @@ def _concurrent_logins(settings, gateway, password, n):
             page = await c.get("/login")
             token, cookies = csrf_from(page.text), dict(page.cookies)
 
-        async def post():
+        async def post(ip, username):
             # own client per request: answers must not change the others' cookies
-            async with httpx.AsyncClient(transport=transport, base_url="https://testserver",
+            t = httpx.ASGITransport(app=app, client=(ip, 40000))
+            async with httpx.AsyncClient(transport=t, base_url="https://testserver",
                                          cookies=cookies) as c:
-                return await c.post("/login", data={"username": GOOD_USER, "password": password,
+                return await c.post("/login", data={"username": username, "password": password,
                                                     "csrf_token": token})
-        return await asyncio.gather(*[post() for _ in range(n)])
+        return await asyncio.gather(*[post(ip, u) for ip, u in zip(ips, usernames)])
     return asyncio.run(run())
 
 
-def test_concurrent_logins_respect_failure_limit(gateway):
+def _ips(n, prefix="198.51.100."):
+    return [f"{prefix}{i + 1}" for i in range(n)]
+
+
+def test_one_login_at_a_time_per_client(gateway):
     settings = Settings(feueron_organisation="Musterstadt, FF", max_sessions=50)
     gateway.delay = 0.05
     rs = _concurrent_logins(settings, gateway, "falsch", 12)
-    assert gateway.login_calls == settings.login_max_attempts
-    assert sorted(r.status_code for r in rs).count(429) == 12 - settings.login_max_attempts
+    assert gateway.login_calls == 1
+    assert [r.status_code for r in rs].count(429) == 11
+    assert "läuft schon eine Anmeldung" in next(r.text for r in rs if r.status_code == 429)
+
+
+def test_concurrent_logins_respect_failure_limit_per_account(gateway):
+    settings = Settings(feueron_organisation="Musterstadt, FF", max_sessions=50,
+                        max_pending_logins=50)
+    gateway.delay = 0.05
+    rs = _concurrent_logins(settings, gateway, "falsch", 15, ips=_ips(15))
+    # every client is below its own limit, but the account's limit holds across all of them
+    assert gateway.login_calls == settings.login_max_attempts_per_user
+    assert [r.status_code for r in rs].count(429) == 15 - settings.login_max_attempts_per_user
 
 
 def test_concurrent_logins_respect_session_limit(settings, gateway):
     gateway.delay = 0.05
-    rs = _concurrent_logins(settings, gateway, GOOD_PASS, 5)
+    rs = _concurrent_logins(settings, gateway, GOOD_PASS, 5, ips=_ips(5))
     assert gateway.login_calls == settings.max_sessions == 3  # no browser context beyond the limit
     assert [r.status_code for r in rs].count(503) == 2
+
+
+def test_failing_logins_cannot_take_every_slot(gateway):
+    """Logins in progress have their own cap below the session limit."""
+    settings = Settings(feueron_organisation="Musterstadt, FF", max_sessions=50,
+                        max_pending_logins=4)
+    gateway.delay = 0.05
+    users = [f"user{i}" for i in range(10)]
+    rs = _concurrent_logins(settings, gateway, "falsch", 10, ips=_ips(10), usernames=users)
+    assert gateway.login_calls == 4
+    assert [r.status_code for r in rs].count(503) == 6
+
+
+def test_failure_limit_per_account_holds_across_clients(settings, gateway):
+    from fastapi.testclient import TestClient
+
+    from feueron_mobile.app import create_app
+    app = create_app(settings, gateway)
+
+    def attempt(ip, username=GOOD_USER, password="falsch"):
+        with TestClient(app, base_url="https://testserver", follow_redirects=False,
+                        client=(ip, 40000)) as c:
+            return login(c, username, password).status_code
+
+    for i in range(settings.login_max_attempts_per_user):
+        assert attempt(f"198.51.100.{i + 1}") == 401
+    assert attempt("192.0.2.200", password=GOOD_PASS) == 429  # blocked for this account ...
+    assert attempt("192.0.2.200", username="anna", password="x") == 401  # ... not for others
+    assert gateway.login_calls == settings.login_max_attempts_per_user + 1
+
+
+def test_ipv6_clients_are_limited_per_64_network(settings, gateway):
+    from fastapi.testclient import TestClient
+
+    from feueron_mobile.app import create_app
+    app = create_app(settings, gateway)
+
+    def attempt(ip, username):
+        with TestClient(app, base_url="https://testserver", follow_redirects=False,
+                        client=(ip, 40000)) as c:
+            return login(c, username, "falsch").status_code
+
+    codes = [attempt(f"2001:db8:1:2::{i + 1:x}", f"user{i}") for i in range(8)]
+    assert codes == [401] * settings.login_max_attempts + [429] * (8 - settings.login_max_attempts)
+    assert attempt("2001:db8:1:3::1", "other") == 401  # the next /64 is another client
+
+
+def test_one_account_cannot_hold_every_session(gateway):
+    from fastapi.testclient import TestClient
+
+    from feueron_mobile.app import create_app
+    settings = Settings(feueron_organisation="Musterstadt, FF", max_sessions=10,
+                        max_sessions_per_user=2)
+    with TestClient(create_app(settings, gateway), base_url="https://testserver",
+                    follow_redirects=False) as c:
+        cookies = []
+        for _ in range(3):
+            c.cookies.clear()
+            assert login(c).status_code == 303
+            cookies.append(c.cookies.get(SESSION_COOKIE))
+        # the oldest session ended (feueron logout included), the newer two still work
+        assert gateway.sessions[0].closed and not any(s.closed for s in gateway.sessions[1:])
+        c.cookies.clear()
+        c.cookies.set(SESSION_COOKIE, cookies[0])
+        assert c.get("/personen").status_code == 303
+        for sid in cookies[1:]:
+            c.cookies.clear()
+            c.cookies.set(SESSION_COOKIE, sid)
+            assert c.get("/personen").status_code == 200
 
 
 def test_unreachable_feueron_does_not_count_as_failure(client, settings, gateway):

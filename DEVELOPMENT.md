@@ -59,11 +59,19 @@ The routes only talk to the `FeueronGateway`/`FeueronSession` protocols, so test
 - **CSRF**: SameSite=Strict, plus synchronizer tokens on every POST (double-submit cookie for the anonymous login form).
 - **XSS**: Jinja autoescaping. The CSP has no `unsafe-inline` or `unsafe-eval`. htmx is vendored with SRI and configured with `allowEval:false`, `allowScriptTags:false` and `selfRequestsOnly:true`.
 - **Headers**: CSP, `frame-ancestors 'none'`/XFO, nosniff, `Referrer-Policy: no-referrer`, COOP/CORP, HSTS when secure, and `Cache-Control: no-store` on all non-static responses (pages contain personal data).
-- **Brute force / DoS**: failed logins are throttled per IP, there's a cap on concurrent sessions, and input lengths are limited. A login reserves its throttle attempt and its session slot *before* it contacts feueron, so concurrent requests can neither guess more passwords than allowed nor start more browser contexts than the cap (an unreachable feueron gives the attempt back) (username ≤ 35 like feueron, search query 2–60 chars, with control characters stripped).
+- **Brute force / DoS**: input lengths are limited (username ≤ 35 like feueron, search query 2–60 chars, with control characters stripped). Logins are limited in several ways, all reserved *before* the login contacts feueron, so concurrent requests can't slip past them (an unreachable feueron gives the attempt back):
+  - failed logins per client: per IPv4 address, per **/64 network** for IPv6 (one connection usually comes with a whole /64, so single addresses would cost an attacker nothing); IPv4-mapped IPv6 counts as IPv4 (`security.client_key`);
+  - failed logins per **username** across all clients (case-insensitive), so rotating addresses doesn't help against one account. The price: whoever knows a username can block that account's logins for one window (`login_window_seconds`); sessions that are already open keep working;
+  - **one login at a time** per client;
+  - logins in progress have their own cap (`max_pending_logins`, below `max_sessions`): each starts a browser context, and failing logins alone must not take every slot;
+  - **sessions per account** (`max_sessions_per_user`): a new login ends that account's oldest session, so one account can't hold every slot.
+
+  There is deliberately no global cap on failed logins: an attacker could use it up on purpose and lock everybody out. A flood of logins from very many addresses can still fill the pending slots for as long as it lasts (users who are logged in are not affected); the README recommends a rate limit on `POST /login` in the reverse proxy as a second layer.
+- **Logs**: the uvicorn access log is filtered (`security.DropQueryString`) so query strings, which carry the names searched for, never reach the logs.
 - **Dienstbericht (writes to feueron)**: every value is checked against the choices feueron offered (Abteilung, Dienstart/Thema pair, modules, vehicles, people, places); ids are digits only; free text is NFC-normalised, stripped of control characters and length-limited. Values reach feueron's page only as data arguments of `page.evaluate` (`_FORM_JS`), never built into a script. A one-time token per form stops a double tap or reload from creating the report twice. When feueron's answer is unclear, the user is told to check feueron before sending again. feueron's error text is shown to the user but never logged; logs only say how many parts are missing.
 - **Misc**: OpenAPI and docs endpoints are disabled and the server header is suppressed. API responses are disposed right after parsing, so Playwright doesn't keep personal data in memory for the session's lifetime.
 - **Container**: runs as non-root `pwuser`; the compose file makes the filesystem read-only (except a `/tmp` tmpfs, which is also `HOME` for Chromium), drops all Linux capabilities and sets `no-new-privileges`. The base image is pinned by digest.
-- **OWASP Top 10 (2021) mapping**: A01 auth on every data route; A02 HTTPS-only cookies and HSTS; A03 autoescaping and no SQL; A04 rate limiting and session caps; A05 strict headers, no debug endpoints; A06 `pip-audit` in CI (weekly too), Dependabot, actions pinned to SHAs; A07 throttling, session rotation and timeouts; A08 SRI on vendored JS; A09 failed logins logged by IP, never with credentials; A10 the app only contacts the configured `FEUERON_BASE_URL`.
+- **OWASP Top 10 (2021) mapping**: A01 auth on every data route; A02 HTTPS-only cookies and HSTS; A03 autoescaping and no SQL; A04 rate limiting and session caps; A05 strict headers, no debug endpoints; A06 `pip-audit` in CI (weekly too), Dependabot, actions pinned to SHAs; A07 throttling per client and per account, session rotation, per-account session cap and timeouts; A08 SRI on vendored JS, image dependencies pinned with hashes; A09 failed logins logged by IP, never with credentials, no query strings in access logs; A10 the app only contacts the configured `FEUERON_BASE_URL`.
 
 ## Tests
 
@@ -87,7 +95,21 @@ Everything Docker-related is in the [`docker/`](docker/) folder:
 | `docker-compose.build.yml` | Override that builds the image from the checkout instead of pulling it |
 | `.env.example` | Template for `.env` (organisation, version, port, proxy) |
 | `Dockerfile`, `Dockerfile.dockerignore` | The image, on top of Microsoft's Playwright Python image (Chromium included); built with the repository root as context |
-| `requirements-docker.txt` | `playwright` pinned to the base image's version; bump both together |
+| `requirements-docker.in` | `playwright` pinned to the base image's version; bump both together |
+| `requirements-docker.txt` | Everything the image installs, pinned with hashes (`pip install --require-hashes`); generated, don't edit by hand |
+
+The image installs only `requirements-docker.txt` and runs the app from `/app`, so a build
+installs exactly the reviewed versions. After changing dependencies in `pyproject.toml` or
+`requirements-docker.in`, regenerate it **in the base image** (same Python, same platform);
+`tests/test_packaging.py` fails while a dependency is missing from it:
+
+```bash
+docker run --rm -v "$PWD":/src -w /src --entrypoint sh \
+  mcr.microsoft.com/playwright/python:v1.66.0-noble -c '
+  pip install -q --target /tmp/pt pip-tools && PYTHONPATH=/tmp/pt python -m piptools compile \
+    --generate-hashes --allow-unsafe --strip-extras \
+    --output-file docker/requirements-docker.txt pyproject.toml docker/requirements-docker.in'
+```
 
 ```bash
 cd docker
@@ -104,7 +126,7 @@ memory), so don't scale it to several replicas without sticky sessions.
 
 `.github/workflows/tests.yml` runs on every push to any branch, weekly, and before a release image
 is published: pytest on Python 3.12 and 3.13 (with Chromium for the Playwright tests), bandit, and
-`pip-audit` over what the image installs. Dependabot (`.github/dependabot.yml`) opens weekly update
+`pip-audit` over the image's pinned requirements. Dependabot (`.github/dependabot.yml`) opens weekly update
 PRs for Python packages, the base image and the actions (pinned to commit SHAs). `playwright` is
 excluded: it has to move together with the base image tag.
 

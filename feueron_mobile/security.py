@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import hmac
+import ipaddress
+import logging
 import secrets
 import time
 from collections import defaultdict, deque
@@ -107,6 +109,77 @@ class LoginThrottle:
 
     def reset(self, key: str) -> None:
         self._failures.pop(key, None)
+
+    def purge(self) -> None:
+        """Forget keys whose failures are all outside the window (memory housekeeping)."""
+        for key in list(self._failures):
+            self._prune(key)
+
+
+class InFlight:
+    """Counts requests in progress per key, e.g. logins per client."""
+
+    def __init__(self, limit: int):
+        self.limit = limit
+        self._count: dict[str, int] = {}
+
+    def acquire(self, key: str) -> bool:
+        n = self._count.get(key, 0)
+        if n >= self.limit:
+            return False
+        self._count[key] = n + 1
+        return True
+
+    def release(self, key: str) -> None:
+        n = self._count.get(key, 0) - 1
+        if n > 0:
+            self._count[key] = n
+        else:
+            self._count.pop(key, None)
+
+
+def client_key(host: str | None) -> str:
+    """Key for per-client limits: the IPv4 address, or the /64 network of an IPv6 address.
+
+    One IPv6 connection usually comes with a whole /64, so counting single
+    addresses would let one client guess passwords without limit.
+    """
+    if not host:
+        return "unknown"
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped:
+            return str(ip.ipv4_mapped)
+        return str(ipaddress.IPv6Network((ip, 64), strict=False))
+    return str(ip)
+
+
+def username_key(username: str) -> str:
+    """Key for per-account limits; case does not make another account."""
+    return " ".join(username.split()).casefold()
+
+
+class DropQueryString(logging.Filter):
+    """Strips the query string from uvicorn's access log lines.
+
+    Queries carry personal data (the names searched for) that must not end up in logs.
+    uvicorn logs ``(client, method, path_with_query, http_version, status)``.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str):
+            record.args = (*args[:2], args[2].split("?", 1)[0], *args[3:])
+        return True
+
+
+def install_access_log_filter() -> None:
+    logger = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, DropQueryString) for f in logger.filters):
+        logger.addFilter(DropQueryString())
 
 
 LOGIN_CSRF_COOKIE = "fm_login_csrf"
