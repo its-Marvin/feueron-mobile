@@ -24,3 +24,12 @@ class NotFound(FeueronError):
 
 class AccessDenied(FeueronError):
     """feueron refused access for this user (missing permission)."""
+
+
+class ReportNotSaved(FeueronError):
+    """feueron did not save a new report (nothing was created)."""
+
+    def __init__(self, reason: str = ""):
+        super().__init__(reason or "report not saved")
+        #: feueron's own message, if it showed one (shown to the user, never logged)
+        self.reason = reason

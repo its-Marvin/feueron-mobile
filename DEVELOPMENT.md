@@ -18,6 +18,7 @@ browser ──HTTPS──► FastAPI (Jinja + htmx) ──► SessionStore ─�
                                                  (memory)      (1 BrowserContext per user)
                                                                login: HTML form
                                                                data:  feueron's internal /api/* JSON
+                                                               Dienstbericht: feueron's old form wizard
 ```
 
 | Module | Role |
@@ -29,6 +30,7 @@ browser ──HTTPS──► FastAPI (Jinja + htmx) ──► SessionStore ─�
 | `feueron_mobile/feueron/selectors.py` | **All** feueron URLs, CSS selectors and API paths. Update this file when feueron changes |
 | `feueron_mobile/feueron/persons.py` | Pure logic: umlaut-tolerant search variants, result filtering, JSON → dataclasses |
 | `feueron_mobile/feueron/sections.py` | Generic list sections of the person page (`SECTIONS`): title/date/facts extraction, current vs. past, validity summary |
+| `feueron_mobile/feueron/dienstbericht.py` | Pure logic for reports: form validation against feueron's choices, parsing of feueron's wizard pages, pickers and Dienstart/Thema menu |
 | `tools/discover.py` | Attended discovery: visible browser, you log in, records XHR/JSON and snapshots |
 
 The routes only talk to the `FeueronGateway`/`FeueronSession` protocols, so tests swap in `tests/fakes.py`.
@@ -43,6 +45,10 @@ The routes only talk to the `FeueronGateway`/`FeueronSession` protocols, so test
 | GET | `/personen?q=` | Full page (works without JS) |
 | GET | `/personen/suche?q=` | htmx partial; unauthenticated → `401` + `HX-Redirect` |
 | GET | `/personen/{id}` | Person detail (id must be digits) |
+| GET | `/dienstbericht/neu` | Report form; choices come from feueron (cached 10 min per session) |
+| GET | `/dienstbericht/abteilung?abteilung=` | htmx partial: Dienstart/Thema and people of one Abteilung (people via `hx-swap-oob`) |
+| GET | `/dienstbericht/weitere?abteilung=&weitere=` | htmx partial: people of another Abteilung to add (appended; carries a hidden `weitere_abteilung`) |
+| POST | `/dienstbericht` | Session CSRF token + one-time form token; enters the report into feueron |
 | GET | `/healthz` | Liveness |
 
 ## Security model
@@ -54,6 +60,7 @@ The routes only talk to the `FeueronGateway`/`FeueronSession` protocols, so test
 - **XSS**: Jinja autoescaping. The CSP has no `unsafe-inline` or `unsafe-eval`. htmx is vendored with SRI and configured with `allowEval:false`, `allowScriptTags:false` and `selfRequestsOnly:true`.
 - **Headers**: CSP, `frame-ancestors 'none'`/XFO, nosniff, `Referrer-Policy: no-referrer`, COOP/CORP, HSTS when secure, and `Cache-Control: no-store` on all non-static responses (pages contain personal data).
 - **Brute force / DoS**: failed logins are throttled per IP, there's a cap on concurrent sessions, and input lengths are limited. A login reserves its throttle attempt and its session slot *before* it contacts feueron, so concurrent requests can neither guess more passwords than allowed nor start more browser contexts than the cap (an unreachable feueron gives the attempt back) (username ≤ 35 like feueron, search query 2–60 chars, with control characters stripped).
+- **Dienstbericht (writes to feueron)**: every value is checked against the choices feueron offered (Abteilung, Dienstart/Thema pair, modules, vehicles, people, places); ids are digits only; free text is NFC-normalised, stripped of control characters and length-limited. Values reach feueron's page only as data arguments of `page.evaluate` (`_FORM_JS`), never built into a script. A one-time token per form stops a double tap or reload from creating the report twice. When feueron's answer is unclear, the user is told to check feueron before sending again. feueron's error text is shown to the user but never logged; logs only say how many parts are missing.
 - **Misc**: OpenAPI and docs endpoints are disabled and the server header is suppressed. API responses are disposed right after parsing, so Playwright doesn't keep personal data in memory for the session's lifetime.
 - **Container**: runs as non-root `pwuser`; the compose file makes the filesystem read-only (except a `/tmp` tmpfs, which is also `HOME` for Chromium), drops all Linux capabilities and sets `no-new-privileges`. The base image is pinned by digest.
 - **OWASP Top 10 (2021) mapping**: A01 auth on every data route; A02 HTTPS-only cookies and HSTS; A03 autoescaping and no SQL; A04 rate limiting and session caps; A05 strict headers, no debug endpoints; A06 `pip-audit` in CI (weekly too), Dependabot, actions pinned to SHAs; A07 throttling, session rotation and timeouts; A08 SRI on vendored JS; A09 failed logins logged by IP, never with credentials; A10 the app only contacts the configured `FEUERON_BASE_URL`.
@@ -68,6 +75,7 @@ The routes only talk to the `FeueronGateway`/`FeueronSession` protocols, so test
 
 - `tests/test_auth.py`, `test_persons.py`, `test_security.py` use the fake gateway.
 - `tests/test_playwright_client.py` drives real Chromium against a local imitation of feueron's login page (org selection, failure detection, the `Timeout` expiry page). It is skipped if Chromium is missing.
+- `tests/test_dienstbericht_logic.py` covers report validation and the page parsers; `tests/test_reports.py` the report routes (fake gateway); `tests/test_playwright_report.py` drives real Chromium through an imitation of feueron's Dienstbuch wizard (step order, posted fields, km mapping, several Ausbilder/Betreuer, rejected save, failed and skipped steps).
 
 ## Docker
 
@@ -109,9 +117,38 @@ pushed to GHCR. Afterwards, one run at a time, `.github/scripts/update-image-ali
 `:X.Y` and `:X` at the newest stable release in its line, and `:latest` at the release GitHub marks
 as latest.
 
+## Dienstbericht: how the wizard is driven
+
+feueron's Dienstbuch is an old server-rendered wizard, not part of the JSON API. Each page is one form; feueron's
+buttons set the hidden field `submitName` and submit it. A session-wide CSRF token (OWASP CSRFGuard) is put into
+the forms by feueron's JavaScript, so the app opens each page in the user's hidden page, sets fields by name and
+submits (`_submit()` in `client.py`). After each step it checks that feueron landed on the expected page.
+
+| Step | Page | `submitName` | Fields |
+| --- | --- | --- | --- |
+| open | `modul-switch.do?modul=ea-standard-DBU` | (`ea-new` if feueron reopens the last report) | |
+| Abteilung | `ea-standard-new.do` | `dbuAbteilung` | `dbuAbteilung` |
+| Ort | `ea-standard-new.do` | `search-selection` | `adressIdLandDbu` (feueron fills the address) |
+| save | `ea-standard-new.do` → Main | `save` | `eaVDat/eaBDat.date/time`, `dbuDienstart`, `dbuThema`, `dbuArt`, `dbuBemerkung` (= Kurzbericht), `db1Ei*` |
+| edit | `ea-standard-Dbu-Main.do` | `ea-edit-start` | |
+| Ausbildung | Main | `selectedAusbildungsmodulId`, then `search-selection` | module, `selectedLerneinheitArt`, `selectedPersonIdAusbilderLerneinheit` |
+| Fahrzeuge | Main → `…-Fzg.do` | `fzg`, `search-selection`, `manns` | `selectionIds`, `fl[i].gefKm` |
+| Personen | `…-Manns.do` | `search-selection` | `selectionIds`, `selectedTaetigkeit=T`, module |
+| Ausbilder / Betreuer (each) | `…-Manns.do?action=select&id=<entry>` | `change`, `ausbilderTaetigkeit`, `save` | `ausbilderTaetigkeit=A` or `B`, `dauerVorNachbereitung` (hh:mm) |
+| Abschluss | `…-Abschluss.do` | `ea-edit-end` | `absVerlauf`, `absBemerk`, `verfasser` |
+
+Nothing exists in feueron before `save` succeeds (`ReportNotSaved`). After that a failed step ends with a
+`ReportResult` listing the missing parts, and the app tries `ea-edit-end` so the report is not left in edit mode.
+An Ausbilder/Betreuer whose name matches no or several entries ("Nachname, Vorname") is skipped before anything
+is sent (`StepSkipped`); the remaining steps still run and the person is listed as missing.
+Choices come from the same pages and from feueron's pickers (`simple-*-search.do`: search form, then JSON from
+`?submitName=listdata.data`) and the Dienstart/Thema popup `kombimenu.do`, which depends on the Abteilung.
+People come from the person picker filtered by `abt` (Abteilung) or, for JF/KF's Ausbilder and Betreuer, by
+`gruppe` (Zug/Gruppe "JFW und Betreuer/innen" / "KFW und Betreuer/innen").
+
 ## Adding a feueron feature
 
-1. Run `tools/discover.py`, log in, click through the feature, and take snapshots (`s`). Prefer the XHR/JSON endpoints that show up in `requests.jsonl` over DOM scraping.
+1. Run `tools/discover.py` (`--auto` snapshots every page, popups included, and saves the HTML of every page feueron sends), log in, click through the feature, and take snapshots (`s`). Prefer the XHR/JSON endpoints that show up in `requests.jsonl` over DOM scraping. Bodies of all write requests (POST/PUT/…) except the login are recorded too.
 2. Put URLs and selectors into `feueron/selectors.py`.
 3. Add a method to `FeueronSession` (protocol and Playwright implementation, holding `self._lock`) and to `tests/fakes.py`.
 4. Add a route and template, with tests.

@@ -4,7 +4,7 @@ Eine **mobilfreundliche Oberfläche für [feueron](https://feueron.de)** – die
 Statt feueron 1:1 nachzubauen, zeigt die App nur das, was man unterwegs wirklich braucht: schnell, übersichtlich, mit dem Daumen bedienbar.
 Sie funktioniert auf dem Smartphone genauso wie auf Tablet und Desktop.
 
-> Status: **v0.5**. Anmeldung, Personensuche und Personenansicht funktionieren (siehe [ROADMAP.md](ROADMAP.md)).
+> Status: **v0.6**. Anmeldung, Personensuche, Personenansicht und Dienstberichte funktionieren (siehe [ROADMAP.md](ROADMAP.md)).
 
 ## Funktionen
 
@@ -18,6 +18,17 @@ Sie funktioniert auf dem Smartphone genauso wie auf Tablet und Desktop.
 - **Nur das Aktuelle**: beendete oder abgelaufene Einträge sind eingeklappt („frühere Einträge anzeigen“).
   Tauglichkeiten zeigen je Art den aktuellen Stand: rot abgelaufen, orange fällig in 90 Tagen, grün gültig.
   Abgelaufene bleiben dort zwei Jahre sichtbar, danach stehen sie nur noch im Verlauf.
+- **Dienstbericht anlegen**: ein Formular statt fünf feueron-Seiten, für Einsatzabteilung, Jugendfeuerwehr,
+  Kinderfeuerwehr und Alters-/Ehrenabteilung. Datum und Uhrzeit, Dienstart – Thema in einer Liste (nur die
+  Paare, die feueron für die Abteilung anbietet), Ort, Ausbildungsmodul, Fahrzeuge mit Kilometern,
+  Teilnehmende (auch aus anderen Abteilungen), beliebig viele Ausbilder und in Jugend- und Kinderfeuerwehr
+  Betreuer, jeweils mit Vor-/Nachbereitungszeit (dort stehen die Personen der Gruppe „JFW bzw. KFW und
+  Betreuer/innen“ immer zur Auswahl), Kurzbericht, besondere Vorkommnisse und Verfasser. Den
+  Verfasser merkt sich das Gerät für den nächsten Bericht.
+  Die App füllt feueron im Hintergrund Seite für Seite aus und zeigt danach die Berichtsnummer. Klappt ein
+  Teil nicht, steht dort, was in feueron noch zu ergänzen ist. Doppelt absenden legt keinen zweiten Bericht an.
+  Alles Übrige (Ebene örtlich, Kategorie Dienstveranstaltung, nicht kostenpflichtig, …) bleibt auf feuerons
+  Vorgaben.
 
 ## Wie funktioniert das?
 

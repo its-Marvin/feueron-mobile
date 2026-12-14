@@ -23,7 +23,17 @@ from .feueron import (
     LoginFailed,
     NotFound,
     PlaywrightFeueronGateway,
+    ReportNotSaved,
     SessionExpired,
+)
+from .feueron.dienstbericht import (
+    EXTRA_ABTEILUNGEN_MAX,
+    TEXT_MAX,
+    ReportOptions,
+    roles_for,
+    sorted_topics,
+    staff_gruppe,
+    validate_draft,
 )
 from .security import (
     LOGIN_CSRF_COOKIE,
@@ -40,6 +50,7 @@ BASE_DIR = Path(__file__).parent
 USERNAME_MAX = 35  # feueron's own maxlength on the login field
 PASSWORD_MAX = 256
 QUERY_MIN, QUERY_MAX = 2, 60
+SHORT_FIELD_MAX = 100
 
 
 class NotAuthenticated(Exception):
@@ -276,5 +287,139 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
                 ctx["notice"], status = "feueron ist gerade nicht erreichbar.", 502
         ctx["today"] = dt.date.today()
         return render(request, "person.html", status, **ctx)
+
+    # --- Dienstbericht ----------------------------------------------------------
+    async def report_context(session: AppSession, abteilung: str = "",
+                             extra: list[str] | tuple[str, ...] = ()) -> dict:
+        """Choices of the report form. `extra`: other Abteilungen whose people were added."""
+        options: ReportOptions = await session.feueron.report_options()
+        if abteilung not in {c.value for c in options.report_abteilungen}:
+            abteilung = options.default_abteilung
+        if not abteilung:
+            raise AccessDenied()  # none of the report Abteilungen is offered to this user
+        topics, members = await session.feueron.report_abteilung(abteilung)
+        known = {c.value for c in options.abteilungen}
+        seen = {m.id for m in members}
+        groups = []
+        staff = None
+        if gruppe := staff_gruppe(abteilung):  # JF/KF: their Warte and Betreuer, always offered
+            people = await session.feueron.report_gruppe(gruppe)
+            staff = (gruppe, tuple(m for m in people if m.id not in seen))
+            seen.update(m.id for m in people)
+        for name in dict.fromkeys(extra):
+            if name == abteilung or name not in known or len(groups) >= EXTRA_ABTEILUNGEN_MAX:
+                continue
+            _, others = await session.feueron.report_abteilung(name)
+            groups.append((name, tuple(m for m in others if m.id not in seen)))
+            seen.update(m.id for m in others)
+        return {"options": options, "abteilung": abteilung, "topics": sorted_topics(topics),
+                "members": members, "staff_group": staff, "extra_groups": groups,
+                "roles": roles_for(abteilung),
+                "all_members": members + (staff[1] if staff else ())
+                + tuple(m for _, g in groups for m in g)}
+
+    def report_page(request: Request, session: AppSession, status: int = 200, **ctx) -> HTMLResponse:
+        base = {"session": session, "options": None, "topics": (), "members": (), "errors": {},
+                "extra_groups": [], "staff_group": None, "roles": (), "abteilung": "",
+                "values": {}, "chosen": {"fahrzeug": set(), "person": set()}, "notice": None,
+                "error": None, "report_token": session.new_report_token()}
+        ctx.pop("all_members", None)
+        return render(request, "report_form.html", status, **{**base, **ctx})
+
+    def report_notice(exc: Exception) -> tuple[str, int]:
+        if isinstance(exc, AccessDenied):
+            return "Du darfst in feueron keine Dienstberichte anlegen.", 403
+        return "feueron ist gerade nicht erreichbar.", 502
+
+    @app.get("/dienstbericht/neu")
+    async def report_form(request: Request) -> Response:
+        session = await current_session(request)
+        try:
+            ctx = await report_context(session)
+        except (AccessDenied, FeueronUnavailable) as exc:
+            notice, status = report_notice(exc)
+            return report_page(request, session, status, notice=notice)
+        options = ctx["options"]
+        values = {"datum": dt.date.today().isoformat(), "verfasser": options.verfasser,
+                  "abteilung": ctx["abteilung"]}
+        return report_page(request, session, values=values, **ctx)
+
+    @app.get("/dienstbericht/abteilung")
+    async def report_abteilung(request: Request, abteilung: str = "") -> Response:
+        """htmx: Dienstart/Thema and people after the Abteilung was changed."""
+        session = await current_session(request)
+        try:
+            ctx = await report_context(session, abteilung[:SHORT_FIELD_MAX])
+        except (AccessDenied, FeueronUnavailable) as exc:
+            notice, status = report_notice(exc)
+            return Response(notice, status_code=status, media_type="text/plain")
+        ctx.pop("all_members")
+        return render(request, "partials/report_abteilung.html", session=session, errors={},
+                      values={}, chosen={"person": set()}, oob=True, **ctx)
+
+    @app.get("/dienstbericht/weitere")
+    async def report_more_people(request: Request, abteilung: str = "",
+                                 weitere: str = "") -> Response:
+        """htmx: the people of another Abteilung, to add them to the report."""
+        session = await current_session(request)
+        try:
+            ctx = await report_context(session, abteilung[:SHORT_FIELD_MAX],
+                                       [weitere[:SHORT_FIELD_MAX]])
+        except (AccessDenied, FeueronUnavailable) as exc:
+            notice, status = report_notice(exc)
+            return Response(notice, status_code=status, media_type="text/plain")
+        if not ctx["extra_groups"]:
+            return Response("", media_type="text/html")
+        return render(request, "partials/report_more_people.html", session=session, errors={},
+                      values={}, chosen={"person": set()}, group=ctx["extra_groups"][0],
+                      roles=ctx["roles"])
+
+    @app.post("/dienstbericht")
+    async def report_submit(request: Request) -> Response:
+        session = await current_session(request)
+        form = await request.form()
+
+        def get(name: str) -> str:
+            value = form.get(name)
+            return value[: TEXT_MAX * 2] if isinstance(value, str) else ""
+
+        def getlist(name: str) -> list[str]:
+            return [v[:20] for v in form.getlist(name) if isinstance(v, str)][:500]
+
+        if not session.check_csrf(get("csrf_token")):
+            return Response("Ungültige Anfrage", status_code=400)
+        values = {k: get(k) for k in form.keys() if k not in ("csrf_token", "report_token")}
+        chosen = {"fahrzeug": set(getlist("fahrzeug")), "person": set(getlist("person"))}
+        extra = [v[:SHORT_FIELD_MAX] for v in form.getlist("weitere_abteilung")
+                 if isinstance(v, str)][:EXTRA_ABTEILUNGEN_MAX]
+        try:
+            ctx = await report_context(session, get("abteilung"), extra)
+        except (AccessDenied, FeueronUnavailable) as exc:
+            notice, status = report_notice(exc)
+            return report_page(request, session, status, notice=notice)
+        draft, errors = validate_draft(get, getlist, ctx["options"], ctx["topics"],
+                                       ctx["all_members"])
+        if draft is None:
+            return report_page(request, session, 422, values=values, chosen=chosen,
+                               errors=errors, **ctx)
+        if not session.use_report_token(get("report_token")):
+            return render(request, "report_done.html", 409, session=session, result=None,
+                          draft=None)
+        try:
+            result = await session.feueron.create_report(draft)
+        except ReportNotSaved as exc:
+            reason = f" feueron meldet: {exc.reason}" if exc.reason else ""
+            return report_page(request, session, 502, values=values, chosen=chosen,
+                               error="feueron hat den Bericht nicht gespeichert." + reason, **ctx)
+        except FeueronUnavailable:
+            return report_page(
+                request, session, 502, values=values, chosen=chosen, **ctx,
+                error="feueron hat nicht wie erwartet geantwortet. Bitte in feueron nachsehen, "
+                      "ob der Bericht angelegt wurde, bevor du ihn noch einmal sendest.")
+        except AccessDenied as exc:
+            notice, status = report_notice(exc)
+            return report_page(request, session, status, notice=notice)
+        log.info("Dienstbericht entered (%d part(s) missing)", len(result.missing))
+        return render(request, "report_done.html", session=session, result=result, draft=draft)
 
     return app

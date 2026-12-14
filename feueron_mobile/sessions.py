@@ -19,6 +19,8 @@ from .feueron import FeueronSession
 
 log = logging.getLogger(__name__)
 
+REPORT_TOKENS_KEPT = 5
+
 
 @dataclass
 class AppSession:
@@ -29,8 +31,25 @@ class AppSession:
     created: float = field(default_factory=time.monotonic)
     last_seen: float = field(default_factory=time.monotonic)
 
+    #: one-time tokens of open Dienstbericht forms: a report is entered only once,
+    #: even when the form is sent twice (double tap, reload, back button)
+    report_tokens: list[str] = field(default_factory=list)
+
     def check_csrf(self, token: str | None) -> bool:
         return bool(token) and hmac.compare_digest(self.csrf_token.encode(), token.encode())
+
+    def new_report_token(self) -> str:
+        token = secrets.token_urlsafe(16)
+        self.report_tokens = [*self.report_tokens, token][-REPORT_TOKENS_KEPT:]
+        return token
+
+    def use_report_token(self, token: str | None) -> bool:
+        """True (once) for a token issued by new_report_token()."""
+        for known in self.report_tokens:
+            if token and hmac.compare_digest(known.encode(), token.encode()):
+                self.report_tokens.remove(known)
+                return True
+        return False
 
 
 class SessionLimitReached(Exception):

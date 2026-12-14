@@ -38,7 +38,20 @@
 - [x] Image on GHCR (amd64, arm64), published by GitHub releases; hardened compose file in `docker/`
 - [x] Tests on every push and weekly, Dependabot, actions pinned to SHAs
 
+### v0.6 (done)
+- [x] Discovery of feueron's Dienstbuch wizard (three attended sessions; popups and page HTML now recorded)
+- [x] Dienstbericht anlegen: one mobile form instead of five feueron pages, entered page by page in the
+      background; Dienstart/Thema and people follow the Abteilung; vehicles with km; Leitung becomes
+      Ausbilder/Leiter and Ausbilder der Lerneinheit; Ausbildungsmodul and Art der Lerneinheit
+- [x] Partial failures list what is missing (with the report number); double submits are ignored
+- [x] Round 2: only the four report Abteilungen; "Dienstart – Thema" in one list; people from other
+      Abteilungen; several Ausbilder and (JF/KF) Betreuer with Vor-/Nachbereitungszeit; Verfasser remembered
+      per device
+
 ### Next
+- [ ] Live test of the Dienstbericht against real feueron (watch the first reports in feueron)
+- [ ] Verify how feueron shows validation errors in the Dienstbuch (`SEL_DBU_ERRORS` is a guess)
+- [ ] Dienstbericht: per-person times, Fahrzeugführer/Maschinist roles, list/edit own reports
 - [ ] Verify how `/api/*` answers an expired session (assumed: 401 / redirect / HTML)
 - [ ] Decide on caching of search results per session (speed vs. freshness)
 

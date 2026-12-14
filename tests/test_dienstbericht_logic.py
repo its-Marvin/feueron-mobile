@@ -1,0 +1,242 @@
+"""Dienstbericht: validation of the mobile form and parsing of feueron's pages (no browser)."""
+import dataclasses
+import datetime as dt
+
+import pytest
+
+from feueron_mobile.feueron.dienstbericht import (
+    TEXT_MAX,
+    Choice,
+    Topic,
+    clean_text,
+    entry_ids_by_label,
+    members_from_json,
+    options_from_new_form,
+    parse_duration,
+    places_from_json,
+    report_number,
+    roles_for,
+    sorted_topics,
+    topics_from_menu,
+    validate_draft,
+    vehicles_from_json,
+)
+
+from .fakes import REPORT_MEMBERS, REPORT_OPTIONS, REPORT_TOPICS
+
+TODAY = dt.date(2026, 12, 13)
+ABT = "Einsatzabteilung FF"
+
+
+def _validate(**form):
+    base = {"abteilung": ABT, "datum": "2026-12-13", "beginn": "19:00", "ende": "21:30",
+            "thema": REPORT_TOPICS[ABT][0].key}
+    base.update(form)
+    lists = {k: v for k, v in base.items() if isinstance(v, list)}
+
+    def get(name):
+        value = base.get(name, "")
+        return "" if isinstance(value, list) else value
+
+    abt = base["abteilung"] if base["abteilung"] in REPORT_TOPICS else ABT
+    return validate_draft(get, lambda n: lists.get(n, []), REPORT_OPTIONS,
+                          REPORT_TOPICS[abt], REPORT_MEMBERS[abt], today=TODAY)
+
+
+def test_valid_minimal_report():
+    draft, errors = _validate()
+    assert errors == {}
+    assert draft.beginn == dt.datetime(2026, 12, 13, 19, 0)
+    assert draft.ende == dt.datetime(2026, 12, 13, 21, 30)
+    assert draft.topic == Topic("Übungsdienst", "Modulare Grundlagenausbildung")
+    assert draft.persons == () and draft.vehicles == () and draft.staff == ()
+
+
+def test_end_after_midnight_is_next_day():
+    draft, _ = _validate(beginn="19:00", ende="01:15")
+    assert draft.ende == dt.datetime(2026, 12, 14, 1, 15)
+
+
+def test_required_and_invalid_fields_are_reported():
+    _, errors = _validate(abteilung="Gibt es nicht", datum="13.12.2026", beginn="25:00", ende="",
+                          thema="Erfunden||Thema")
+    assert set(errors) == {"abteilung", "datum", "beginn", "ende", "thema"}
+
+
+def test_topic_of_another_abteilung_is_rejected():
+    _, errors = _validate(thema=REPORT_TOPICS["Jugendfeuerwehr"][0].key)
+    assert "thema" in errors
+
+
+def test_dates_far_away_are_rejected():
+    assert "datum" in _validate(datum="2019-01-01")[1]
+    assert "datum" in _validate(datum="2028-12-13")[1]
+
+
+def test_only_offered_choices_are_accepted():
+    _, errors = _validate(art="Party", ort_id="1", modul="999", fahrzeug=["501", "../1"],
+                          person=["11", "99"], rolle_11="X")
+    assert set(errors) == {"art", "ort_id", "modul", "fahrzeug", "person", "rolle_11"}
+
+
+def test_several_trainers_with_preparation_time():
+    draft, errors = _validate(person=["12", "11", "12"], rolle_11="A", vn_11="0:30",
+                              rolle_12="A", vn_12="90")
+    assert errors == {}
+    assert [p.id for p in draft.persons] == ["12", "11"]  # duplicates removed
+    assert [(s.member.id, s.role, s.vorbereitung) for s in draft.staff] == [
+        ("12", "A", "01:30"), ("11", "A", "00:30")]
+    assert draft.trainer.entry_label == "Musterfrau, Erika"
+
+
+def test_role_only_counts_for_people_who_took_part():
+    draft, errors = _validate(person=["12"], rolle_11="A", vn_11="0:30")
+    assert errors == {} and draft.staff == ()
+
+
+def test_betreuer_only_in_youth_abteilungen():
+    _, errors = _validate(person=["11"], rolle_11="B")
+    assert "rolle_11" in errors
+    draft, errors = _validate(abteilung="Jugendfeuerwehr", thema=REPORT_TOPICS["Jugendfeuerwehr"][0].key,
+                              person=["21"], rolle_21="B", vn_21="1,5")
+    assert errors == {}
+    assert draft.staff[0].role == "B" and draft.staff[0].vorbereitung == "01:30"
+    assert draft.trainer is None
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("", ""), ("0:30", "00:30"), ("01:05", "01:05"), ("45", "00:45"), ("2.5", "02:30"),
+    ("0", ""), ("abc", None), ("1:75", None), ("25:00", None), ("-5", None), ("12345", None),
+])
+def test_parse_duration(raw, expected):
+    assert parse_duration(raw) == expected
+
+
+def test_only_report_abteilungen_are_offered():
+    options = dataclasses.replace(REPORT_OPTIONS, abteilungen=tuple(
+        Choice(n, n) for n in ("Musikzug", "Kinderfeuerwehr", "Altersabteilung, Ehrenabteilung",
+                               "Fördernde Mitglieder", "Einsatzabteilung FF", "Jugendfeuerwehr")),
+        abteilung="Musikzug")
+    assert [c.value for c in options.report_abteilungen] == [
+        "Kinderfeuerwehr", "Altersabteilung, Ehrenabteilung", "Einsatzabteilung FF", "Jugendfeuerwehr"]
+    assert options.default_abteilung == "Kinderfeuerwehr"
+    assert [r.value for r in roles_for("Kinderfeuerwehr")] == ["T", "A", "B"]
+    assert [r.value for r in roles_for("Einsatzabteilung FF")] == ["T", "A"]
+    _, errors = _validate(abteilung="Musikzug")
+    assert "abteilung" in errors
+
+
+def test_topics_are_labelled_and_sorted():
+    topics = sorted_topics([Topic("Übungsdienst", "FwDV 3"), Topic("Einsatzübung", "THL"),
+                            Topic("Einsatzübung", "Atemschutz")])
+    assert [t.label for t in topics] == ["Einsatzübung – Atemschutz", "Einsatzübung – THL",
+                                         "Übungsdienst – FwDV 3"]
+
+
+def test_vehicles_with_km():
+    draft, errors = _validate(fahrzeug=["502", "501"], km_502="012", km_501="")
+    assert errors == {}
+    assert [(v.id, v.km) for v in draft.vehicles] == [("502", "12"), ("501", "")]
+    assert draft.vehicles[0].label == "MD_MTW - 14-17-1"
+    assert "km_501" in _validate(fahrzeug=["501"], km_501="12,5")[1]
+
+
+def test_chosen_place_wins_over_typed_address():
+    draft, _ = _validate(ort_id="900", objekt="Sportplatz", plz="12345", ort="Musterdorf")
+    assert draft.place_id == "900" and draft.objekt == "" and draft.plz == ""
+    draft, _ = _validate(objekt=" Sport\x00platz ", plz="12345")
+    assert draft.objekt == "Sport platz" and draft.plz == "12345"
+    assert "plz" in _validate(plz="12a45")[1]
+
+
+def test_training_fields():
+    draft, _ = _validate(modul="13", lerneinheit="PRAXIS")
+    assert (draft.modul, draft.lerneinheit) == ("13", "PRAXIS")
+    draft, _ = _validate(modul="", lerneinheit="PRAXIS")
+    assert (draft.modul, draft.lerneinheit) == ("", "")  # no module: no learning unit
+    assert "lerneinheit" in _validate(modul="13", lerneinheit="KAFFEE")[1]
+
+
+def test_texts_are_cleaned_and_limited():
+    draft, _ = _validate(kurzbericht="Zeile 1\r\n\r\n\r\n\r\nZeile\t2\x07", verfasser="  Max\nMuster  " * 10)
+    assert draft.kurzbericht == "Zeile 1\n\nZeile 2"
+    assert "\n" not in draft.verfasser and len(draft.verfasser) <= 50
+    assert len(clean_text("x" * (TEXT_MAX + 10), TEXT_MAX, multiline=True)) == TEXT_MAX
+
+
+NEW_FORM = """<html><body>
+<form name="eaStandardNewBerichtForm" method="post" action="/feueron/ea-standard-new.do">
+<input type="hidden" name="fwk" value="DEF0009990001" id="fwk">
+<input type="text" id="fwkName" value="Musterdorf, OF">
+<select name="dbuAbteilung"><option value="Einsatzabteilung FF">Einsatzabteilung FF</option>
+  <option value="Jugendfeuerwehr" selected="selected">Jugendfeuerwehr</option></select>
+<select name="dbuArt"><option value=""></option><option value="Praxis">Praxis</option>
+  <option value="Theorie+Praxis">Theorie + Praxis</option></select>
+<select name="selectedAusbildungsmodulId"><option value=""></option>
+  <option value="1">MGA - 1.1 Organisation der Feuerwehr</option><option value="44">MGA - 11.5 Sprechfunk &amp; Praxis</option></select>
+</form></body></html>"""
+
+
+def test_options_from_new_form():
+    o = options_from_new_form(NEW_FORM)
+    assert o.fwk == "DEF0009990001" and o.organisation == "Musterdorf, OF"
+    assert [a.value for a in o.abteilungen] == ["Einsatzabteilung FF", "Jugendfeuerwehr"]
+    assert o.abteilung == "Jugendfeuerwehr"
+    assert [(a.value, a.label) for a in o.arten] == [("Praxis", "Praxis"), ("Theorie+Praxis", "Theorie + Praxis")]
+    assert o.module[1].label == "MGA - 11.5 Sprechfunk & Praxis"
+    # the learning unit select only appears after a reload in feueron: defaults are used
+    assert [c.value for c in o.lerneinheiten] == ["THEORIE", "PRAXIS", "KATS"]
+    assert options_from_new_form("<html><title>Timeout</title></html>") is None
+
+
+def test_topics_from_menu():
+    page = """<table>
+    <tr onClick="select('','')"><td>-leeren-</td></tr>
+    <tr onClick="select('Einsatz%C3%BCbung','Modulare Grundlagenausbildung')"><td></td></tr>
+    <tr onClick="select('Sitzung %2F Tagung','Sitzung %2F Tagung')"><td></td></tr>
+    <tr onClick="select('Feuerwehrtechnische Ausbildung','%28DJF-Statistik%29')"><td></td></tr>
+    <tr onClick="select('Einsatz%C3%BCbung','Modulare Grundlagenausbildung')"><td></td></tr>
+    </table><script>function select(text1, text2) {}</script>"""
+    assert topics_from_menu(page) == (
+        Topic("Einsatzübung", "Modulare Grundlagenausbildung"),
+        Topic("Sitzung / Tagung", "Sitzung / Tagung"),
+        Topic("Feuerwehrtechnische Ausbildung", "(DJF-Statistik)"),
+    )
+
+
+def test_picker_rows():
+    members = members_from_json({"totalrows": 3, "rows": [
+        {"nachname": "Zander", "vorname": "Anna", "geburt": "2008-02-03 00:00:00", "id": "700001"},
+        {"nachname": "Albers", "vorname": "Ben", "geburt": "", "id": "700002"},
+        {"nachname": "Evil", "vorname": "Eve", "id": "1/../2"},
+    ]})
+    assert [(m.id, m.name, m.geburt) for m in members] == [
+        ("700002", "Ben Albers", None), ("700001", "Anna Zander", dt.date(2008, 2, 3))]
+    vehicles = vehicles_from_json({"rows": [
+        {"listCaption": "BSP_MTW - 99-17-1 - 0/1/8", "typBezeichnung": "MTW", "id": "800001"},
+        {"listCaption": "", "typBezeichnung": "Anhänger", "id": "800002"}]})
+    assert [(v.value, v.label) for v in vehicles] == [("800002", "Anhänger"),
+                                                      ("800001", "BSP_MTW - 99-17-1 - 0/1/8")]
+    places = places_from_json({"rows": [
+        {"name1": "Feuerwehrhaus Beispielhausen", "fwk": {"label": "Beispielhausen, OF"}, "id": "4711"},
+        {"name1": "", "id": "1"}]})
+    assert [(p.value, p.label) for p in places] == [("4711", "Feuerwehrhaus Beispielhausen (Beispielhausen, OF)")]
+    assert members_from_json(None) == () and vehicles_from_json({"rows": "x"}) == ()
+
+
+def test_entries_and_report_number():
+    page = """<form><input name="berichtnrJahr" value="2026"><input name="berichtnr" value="41">
+    <select name="selectedAusbildungsleiterId"><option value=""></option>
+      <option value="90000001">Beispiel, Bea</option><option value="90000002">Muster, Max</option>
+      <option value="90000003">Muster, Max</option></select></form>"""
+    assert entry_ids_by_label(page) == {"Beispiel, Bea": ["90000001"],
+                                        "Muster, Max": ["90000002", "90000003"]}
+    assert report_number(page) == "2026-41"
+    assert report_number("<form></form>") == ""
+    # read mode (saved report): plain text
+    text = """<span class="labelSpan">Berichtsnummer:</span><span class="editSpan"><div>
+        2026</div></span>&nbsp;</td><td valign="top">\n - \n</td><td><div style="x">
+        41</div></td>"""
+    assert report_number(text) == "2026-41"
+    assert report_number("<p>Berichtsnummer: 2026 - </p>") == ""
+

@@ -24,6 +24,28 @@ Requirements from the owner: **no Java**, tests and README required. Security is
   logs in, and owner and agent explore together. Don't guess feueron URLs or selectors; mark unverified ones `UNVERIFIED` in
   `feueron/selectors.py`.
 
+## Decisions (2026-12-13, Dienstbericht)
+
+- Scope: core fields plus Ausbildung (Ausbildungsmodul, Art der Lerneinheit). Ebene, Kategorie, KatS,
+  Tagesveranstaltung, Kostenpflicht, Zug/Gruppe and per-person times stay on feueron's defaults.
+- Saved in **one step**: the app walks through all of feueron's wizard pages. If a step after the first save
+  fails, the user gets the report number and the list of missing parts to finish in feueron.
+- Dienstart/Thema pairs and the people list depend on the Abteilung (owner's note); both are reloaded when
+  the Abteilung changes.
+
+## Decisions (2026-12-14, Dienstbericht round 2)
+
+- Reports only for four Abteilungen (`REPORT_ABTEILUNGEN`, matched by name prefix): Einsatzabteilung,
+  Jugendfeuerwehr, Kinderfeuerwehr, "Altersabteilung, Ehrenabteilung". All Abteilungen stay available to add people.
+- Dienstart and Thema stay one dropdown; each option shows both ("Dienstart – Thema").
+- Any number of Ausbilder (feueron `ausbilderTaetigkeit=A`); Betreuer (`B`) only in Jugend-/Kinderfeuerwehr.
+  Both with Vor-/Nachbereitungszeit (`dauerVorNachbereitung`, "hh:mm"). The first Ausbilder is the
+  Lerneinheit's "Ausgebildet durch".
+- Verfasser is remembered per device in `localStorage` (`static/js/report.js`), not on the server.
+- The Kurzbericht also goes into "Bemerkung" (`dbuBemerkung`) on the first page.
+- JF/KF always also offer the members of Zug/Gruppe "JFW und Betreuer/innen" / "KFW und Betreuer/innen"
+  (`STAFF_GRUPPEN`); they are the Ausbilder and Betreuer there.
+
 ## Rules that must not break
 
 - Never store, log or echo feueron credentials. Never commit `.discovery/` (personal data).
@@ -36,4 +58,8 @@ Requirements from the owner: **no Java**, tests and README required. Security is
   `api_get`) over DOM scraping. Validate every id from user input (digits only) before it goes into an API path.
 - After login the hidden page is parked on `about:blank`: feueron pages poll in the background and would
   otherwise keep the feueron session alive by themselves.
+- feueron's old form pages (Dienstbuch) are driven through `_submit()`: fill the page's own form and submit it,
+  so feueron's CSRF token and hidden fields go along. Pass values as `page.evaluate` arguments only. Check the
+  landing page after every step; never report success for a step that did not reach its page.
+- Writing to feueron must not happen twice for one form: keep the one-time report token.
 - Every feature needs tests (fake gateway for routes; local fake server for Playwright logic).

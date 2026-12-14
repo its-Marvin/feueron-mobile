@@ -12,8 +12,10 @@ from feueron_mobile.feueron import (
     LoginFailed,
     NotFound,
     PersonSummary,
+    ReportNotSaved,
     SessionExpired,
 )
+from feueron_mobile.feueron.dienstbericht import Choice, Member, ReportOptions, ReportResult, Topic
 from feueron_mobile.feueron.persons import detail_from_json
 from feueron_mobile.feueron.sections import SECTIONS, section_from_json
 
@@ -45,6 +47,8 @@ class FakeSession:
         self.mode = mode
         self.closed = False
         self.queries: list[str] = []
+        self.reports: list = []  # drafts passed to create_report
+        self.report_outcome = "ok"  # ok | missing | not_saved | unavailable
 
     async def check_alive(self) -> None:
         if self.mode == "expired":
@@ -70,6 +74,29 @@ class FakeSession:
                          for d in SECTIONS)
         return dataclasses.replace(detail_from_json(STAMMDATEN),
                                    sections=tuple(x for x in sections if x.entries))
+
+    async def report_options(self):
+        if self.mode == "expired":
+            raise SessionExpired()
+        if self.mode == "denied":
+            raise AccessDenied()
+        return REPORT_OPTIONS
+
+    async def report_abteilung(self, abteilung: str):
+        return REPORT_TOPICS.get(abteilung, ()), REPORT_MEMBERS.get(abteilung, ())
+
+    async def report_gruppe(self, gruppe: str):
+        return REPORT_GRUPPEN.get(gruppe, ())
+
+    async def create_report(self, draft):
+        self.reports.append(draft)
+        if self.report_outcome == "not_saved":
+            raise ReportNotSaved("Beginn fehlt")
+        if self.report_outcome == "unavailable":
+            raise FeueronUnavailable("timeout")
+        if self.report_outcome == "missing":
+            return ReportResult("2026-42", ("Personen", "Abschluss"))
+        return ReportResult("2026-42")
 
     async def close(self) -> None:
         self.closed = True
@@ -118,4 +145,32 @@ SECTION_DATA = {
                         "von": "2015-01-01", "bis": "2020-01-01"}],
     "abzeichen": [{"id": "3", "bezeichnung": "Leistungsabzeichen Stufe 2", "vergebenAm": "2019-06-15",
                    "ort": "Musterdorf"}],
+}
+
+REPORT_OPTIONS = ReportOptions(
+    fwk="DEF0001", organisation="Musterdorf, OF",
+    abteilungen=(Choice("Einsatzabteilung FF", "Einsatzabteilung FF"),
+                 Choice("Musikzug", "Musikzug"),
+                 Choice("Jugendfeuerwehr", "Jugendfeuerwehr")),
+    abteilung="Einsatzabteilung FF",
+    arten=(Choice("Praxis", "Praxis"), Choice("Theorie", "Theorie")),
+    module=(Choice("1", "MGA - 1.1 Organisation der Feuerwehr"), Choice("13", "MGA - 5.1 Erste Hilfe")),
+    lerneinheiten=(Choice("THEORIE", "Theorie"), Choice("PRAXIS", "Praxis")),
+    vehicles=(Choice("501", "MD_HLF - 14-44-1"), Choice("502", "MD_MTW - 14-17-1")),
+    places=(Choice("900", "Feuerwehrhaus Musterdorf (Musterdorf, OF)"),),
+    verfasser="Max Mustermann",
+)
+REPORT_TOPICS = {
+    "Einsatzabteilung FF": (Topic("Übungsdienst", "Modulare Grundlagenausbildung"),
+                            Topic("Einsatzübung", "Technische Hilfeleistung")),
+    "Jugendfeuerwehr": (Topic("Sport", "(DJF-Statistik)"),),
+}
+REPORT_MEMBERS = {
+    "Einsatzabteilung FF": (Member("11", "Max", "Mustermann"), Member("12", "Erika", "Musterfrau")),
+    "Jugendfeuerwehr": (Member("21", "Lena", "Jung"),),
+    "Musikzug": (Member("31", "Paul", "Posaune"), Member("12", "Erika", "Musterfrau")),
+}
+REPORT_GRUPPEN = {
+    # Jugendwart from the Einsatzabteilung, and a member already in the Jugendfeuerwehr list
+    "JFW und Betreuer/innen": (Member("41", "Jan", "Jugendwart"), Member("21", "Lena", "Jung")),
 }
