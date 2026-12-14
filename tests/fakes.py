@@ -51,6 +51,9 @@ class FakeSession:
         self.report_outcome = "ok"  # ok | missing | not_saved | unavailable | ended | expired | denied
         self.report_delay = False  # True: create_report waits for report_release
         self.report_release = asyncio.Event()
+        self.report_cancelled = False
+        self.options_unavailable = False  # True: loading the report choices fails
+        self.on_report_abteilung = None  # called while the choices load (to stage races)
 
     async def check_alive(self) -> None:
         if self.mode == "expired":
@@ -78,6 +81,8 @@ class FakeSession:
                                    sections=tuple(x for x in sections if x.entries))
 
     async def report_options(self):
+        if self.options_unavailable:
+            raise FeueronUnavailable()
         if self.mode == "expired":
             raise SessionExpired()
         if self.mode == "denied":
@@ -85,6 +90,8 @@ class FakeSession:
         return REPORT_OPTIONS
 
     async def report_abteilung(self, abteilung: str):
+        if self.on_report_abteilung:
+            self.on_report_abteilung()
         return REPORT_TOPICS.get(abteilung, ()), REPORT_MEMBERS.get(abteilung, ())
 
     async def report_gruppe(self, gruppe: str):
@@ -95,7 +102,11 @@ class FakeSession:
         if progress:
             progress("Bericht wird angelegt", 0, 3)
         if self.report_delay:  # lets tests see the progress page
-            await self.report_release.wait()
+            try:
+                await self.report_release.wait()
+            except asyncio.CancelledError:
+                self.report_cancelled = True
+                raise
         if self.report_outcome == "expired":
             raise SessionExpired()
         if self.report_outcome == "denied":

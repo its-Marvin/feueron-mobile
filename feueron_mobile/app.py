@@ -469,6 +469,10 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
             # the token was not used: the corrected form keeps it
             return report_page(request, session, 422, values=values, chosen=chosen,
                                errors=errors, report_token=token, **ctx)
+        if session.report_job and not session.report_job.finished:
+            # checked again: another form may have started a job while this one was loading.
+            # From here to assigning the job there is no await.
+            return RedirectResponse("/dienstbericht/fortschritt", status_code=303)
         if not session.use_report_token(token):
             return render(request, "report_done.html", 409, session=session, result=None,
                           draft=None)
@@ -533,6 +537,9 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
                               draft=job.draft, session_ended=True)
                 delete_cookie(resp, session_cookie)
                 return resp
+            # the result holds names: show it only while feueron's session lives
+            # (SessionExpired ends the app session like everywhere else)
+            await session.feueron.check_alive()
             return render(request, "report_done.html", session=session, result=job.result,
                           draft=job.draft)
         # not saved, unclear or not allowed: the form again, with what was entered
@@ -541,7 +548,9 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
             ctx = await report_context(session, form["abteilung"], form["extra"])
         except (AccessDenied, FeueronUnavailable) as exc:
             notice, status = report_notice(exc)
-            return report_page(request, session, status, notice=notice)
+            # keep the outcome of the save visible (e.g. "check feueron before sending again")
+            return report_page(request, session, status, notice=notice,
+                               error=job.error or job.notice or None)
         if job.notice:
             return report_page(request, session, 403, notice=job.notice)
         return report_page(request, session, 502, values=form["values"], chosen=form["chosen"],

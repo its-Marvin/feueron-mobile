@@ -366,3 +366,64 @@ def test_permission_denied_while_entering(client, gateway):
     _, data = _form(client)
     resp = send(client, data)
     assert resp.status_code == 403 and "keine Dienstberichte anlegen" in resp.text
+
+
+def _app_session(client):
+    (session,) = client.app.state.store._sessions.values()
+    return session
+
+
+def test_a_job_started_while_the_form_loads_keeps_this_forms_token(client, gateway):
+    from feueron_mobile.sessions import ReportJob
+    login(client)
+    fake = gateway.sessions[0]
+    _, data = _form(client)
+    session = _app_session(client)
+    other = ReportJob(draft=None, form={})  # another form's report, started meanwhile
+
+    def start_other():
+        session.report_job = session.report_job or other
+    fake.on_report_abteilung = start_other
+    resp = client.post("/dienstbericht", data=data)
+    assert resp.headers["location"] == "/dienstbericht/fortschritt"
+    assert session.report_job is other and fake.reports == []
+    assert session.has_report_token(data["report_token"])  # not used up
+
+
+def test_result_needs_a_live_feueron_session(client, gateway):
+    login(client)
+    _, data = _form(client)
+    assert "2026-42" in send(client, data).text
+    gateway.sessions[0].mode = "expired"  # feueron's session ended afterwards
+    resp = client.get("/dienstbericht/fortschritt")
+    assert resp.status_code == 303 and resp.headers["location"].startswith("/login")
+    assert client.get("/dienstbericht/fortschritt").headers["location"].startswith("/login")
+
+
+def test_unclear_save_warning_survives_feueron_being_unreachable(client, gateway):
+    login(client)
+    fake = gateway.sessions[0]
+    fake.report_outcome = "unavailable"
+    fake.report_delay = True
+    _, data = _form(client)
+    client.post("/dienstbericht", data=data)
+    fake.options_unavailable = True  # the form can't be rebuilt either
+    client.portal.call(fake.report_release.set)
+    for _ in range(300):
+        if _app_session(client).report_job.finished:
+            break
+        time.sleep(0.01)
+    resp = client.get("/dienstbericht/fortschritt")
+    assert resp.status_code == 502 and "nicht erreichbar" in resp.text
+    assert "bevor du ihn noch einmal sendest" in resp.text
+
+
+def test_logout_stops_a_report_being_entered(client, gateway):
+    login(client)
+    fake = gateway.sessions[0]
+    fake.report_delay = True
+    page, data = _form(client)
+    client.post("/dienstbericht", data=data)
+    resp = client.post("/logout", data={"csrf_token": data["csrf_token"]})
+    assert resp.status_code == 303
+    assert fake.report_cancelled and fake.closed

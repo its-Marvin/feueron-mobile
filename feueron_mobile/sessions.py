@@ -21,6 +21,8 @@ from .security import username_key
 log = logging.getLogger(__name__)
 
 REPORT_TOKENS_KEPT = 5
+#: How long ending a session waits for a cancelled report job to stop.
+JOB_STOP_SECONDS = 10.0
 
 
 @dataclass
@@ -164,6 +166,14 @@ class SessionStore:
         session = self._sessions.pop(sid, None)
         if session is None:
             return
+        task = session.report_job.task if session.report_job else None
+        if task is not None and not task.done():
+            # A report still being entered would hold the feueron page (and close() with it)
+            # for minutes. Stop it: the session's user can no longer see its outcome anyway.
+            # What was saved so far stays in feueron, like after any failed step.
+            task.cancel()
+            await asyncio.wait({task}, timeout=JOB_STOP_SECONDS)
+            log.warning("report entry stopped because its session ended")
         try:
             await session.feueron.close()
         except Exception:  # noqa: BLE001 - closing must never break logout

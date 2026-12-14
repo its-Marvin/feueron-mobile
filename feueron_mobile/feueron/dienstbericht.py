@@ -196,6 +196,7 @@ class ModuleSlot:
     lerneinheit: str  # Art der Lerneinheit (THEORIE, PRAXIS, ...)
     beginn: dt.datetime
     ende: dt.datetime
+    lerneinheit_label: str = ""  # as feueron shows it ("Praxis")
 
 
 @dataclass(frozen=True)
@@ -354,6 +355,7 @@ def validate_draft(
 
     chosen_modules: list[tuple[str, str]] = []  # (modul, lerneinheit)
     module_label = {c.value: c.label for c in options.module}
+    art_label = {c.value: c.label for c in options.lerneinheiten}
     if has_modules(abteilung):  # the other Abteilungen have no modules: their fields are ignored
         art_values = {c.value for c in options.lerneinheiten}
         default_art = options.lerneinheiten[0].value if options.lerneinheiten else ""
@@ -427,7 +429,8 @@ def validate_draft(
         ort="" if has_place else clean_text(get("ort"), SHORT_MAX),
         strasse="" if has_place else clean_text(get("strasse"), SHORT_MAX),
         hausnr="" if has_place else clean_text(get("hausnr"), 10),
-        modules=tuple(ModuleSlot(m, module_label[m], le, start, end) for (m, le), (start, end)
+        modules=tuple(ModuleSlot(m, module_label[m], le, start, end, art_label.get(le, ""))
+                      for (m, le), (start, end)
                       in zip(chosen_modules, split_time(beginn, ende, len(chosen_modules) or 1))),
         vehicles=tuple(vehicles), persons=tuple(persons), staff=tuple(staff),
         kurzbericht=clean_text(get("kurzbericht"), TEXT_MAX, multiline=True),
@@ -641,7 +644,13 @@ GRID_FUNKTION = {ROLE_PARTICIPANT: "Teilnehmer", ROLE_TRAINER: "Ausbilder", ROLE
 def entry_is_done(entry: Entry, slot: ModuleSlot, role: str, vorbereitung: str = "") -> bool:
     """True when feueron lists the entry with the module, its time slot, the role and
     (when one is given) the Vor-/Nachbereitungszeit."""
-    return (entry.lerneinheiten.startswith(slot.label)
+    # the grid shows "<Modul>: <Art>" (verified with "Theorie"); the Art must match too
+    lerneinheit = entry.lerneinheiten.casefold()
+    if slot.lerneinheit_label:
+        matches = lerneinheit == f"{slot.label}: {slot.lerneinheit_label}".casefold()
+    else:  # Art label unknown: the module at least
+        matches = lerneinheit.startswith(slot.label.casefold())
+    return (matches
             and entry.zeiten == grid_times(slot.beginn, slot.ende)
             and entry.funktion.startswith(GRID_FUNKTION[role])
             and (not vorbereitung or entry.vorbereitung == vorbereitung))

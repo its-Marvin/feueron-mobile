@@ -6,6 +6,7 @@
 <h1 class="page-title">Neuer Dienstbericht</h1>
 
 {% if notice %}
+{% if error %}<p class="alert alert-error" role="alert">{{ error }}</p>{% endif %}
 <p class="alert alert-error" role="alert">{{ notice }}</p>
 {% else %}
 {% if error %}<p class="alert alert-error" role="alert">{{ error }}</p>

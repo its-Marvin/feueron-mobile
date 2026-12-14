@@ -182,7 +182,8 @@ def test_several_modules_share_the_time():
     draft, errors = _validate(beginn="19:00", ende="21:30", modul_1="1", lerneinheit_1="THEORIE",
                               modul_3="13", lerneinheit_3="PRAXIS")  # gaps don't matter
     assert errors == {}
-    assert [(m.modul, m.lerneinheit) for m in draft.modules] == [("1", "THEORIE"), ("13", "PRAXIS")]
+    assert [(m.modul, m.lerneinheit, m.lerneinheit_label) for m in draft.modules] == [
+        ("1", "THEORIE", "Theorie"), ("13", "PRAXIS", "Praxis")]
     assert draft.art == ""  # a module's Art der Lerneinheit is not the report's Art (crashed feueron live)
     assert [(m.beginn.time(), m.ende.time()) for m in draft.modules] == [
         (dt.time(19, 0), dt.time(20, 15)), (dt.time(20, 15), dt.time(21, 30))]
@@ -248,8 +249,12 @@ def test_entries_from_grid():
 
 def test_entry_is_done_checks_module_times_role_and_preparation():
     start = dt.datetime(2026, 12, 14, 19, 0)
-    slot = ModuleSlot("13", "MGA - 5.1 Erste Hilfe", "PRAXIS", start, start + dt.timedelta(hours=1))
+    slot = ModuleSlot("13", "MGA - 5.1 Erste Hilfe", "PRAXIS", start, start + dt.timedelta(hours=1),
+                      "Praxis")
     entry, other = entries_from_grid(GRID)[0]
+    theorie = dataclasses.replace(slot, lerneinheit="THEORIE", lerneinheit_label="Theorie")
+    assert not entry_is_done(entry, theorie, "A")  # right module, wrong Art
+    assert entry_is_done(entry, dataclasses.replace(slot, lerneinheit_label=""), "A")
     assert grid_times(slot.beginn, slot.ende) == "14.12.2026 19:00 - 14.12.2026 20:00"
     assert entry_is_done(entry, slot, "A", "00:30")
     assert not entry_is_done(entry, slot, "A", "00:15")

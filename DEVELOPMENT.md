@@ -177,6 +177,10 @@ listed as missing ("Modul 2 von 3: Name"). The first page's Lerneinheit (`select
 Entering a report takes one page load per step: with modules, about 3 per person and module (5 on the long
 way). It runs as a background task (`ReportJob` in `sessions.py`, one per session) that reports its progress;
 the phone polls `/dienstbericht/fortschritt`, so no request waits longer than a reverse proxy allows.
+The job check is repeated right before the form token is used, with no `await` in between, so two forms
+can't start two jobs. The finished result (it holds names) is shown only after `check_alive`. Ending a
+session (logout, eviction, timeout) cancels a running job and waits at most `JOB_STOP_SECONDS` for it.
+An entry counts as done only when the grid shows "<Modul>: <Art>" exactly (case aside).
 
 Nothing exists in feueron before `save` succeeds (`ReportNotSaved`). After that a failed step ends with a
 `ReportResult` listing the missing parts, and the app tries `ea-edit-end` so the report is not left in edit mode.
