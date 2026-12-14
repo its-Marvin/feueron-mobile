@@ -109,12 +109,42 @@ def test_csrf_compare():
 
 def test_throttle_reserve_and_release():
     t = LoginThrottle(2, 60, Clock())
-    assert t.reserve("ip") and t.reserve("ip")
-    assert not t.reserve("ip")  # third attempt refused while the first two still run
-    t.release("ip")
-    assert t.reserve("ip")
-    t.reset("ip")
-    assert not t.blocked("ip")
+    a, b = t.reserve("ip"), t.reserve("ip")
+    assert a and b
+    assert t.reserve("ip") is None  # third attempt refused while the first two still run
+    t.release("ip", a)
+    c = t.reserve("ip")
+    assert c
+    t.succeeded("ip", c)
+    assert t.reserve("ip")  # b still runs and counts; c is gone
+    assert t.blocked("ip")
+
+
+def test_throttle_release_takes_back_that_attempt():
+    """An attempt given back late must not remove a newer, real failure."""
+    clock = Clock()
+    t = LoginThrottle(2, 60, clock)
+    early = t.reserve("user")
+    clock.t += 30
+    late = t.reserve("user")
+    t.failed(late)
+    t.release("user", early)  # the early one timed out: feueron unreachable
+    clock.t += 31  # the early one would be out of the window by now, the failure is not
+    assert len(t._failures["user"]) == 1 and t._failures["user"][0] is late
+    clock.t += 30
+    assert not t.blocked("user") and "user" not in t._failures
+
+
+def test_success_keeps_attempts_that_still_run():
+    t = LoginThrottle(3, 60, Clock())
+    t.fail("user")
+    running = t.reserve("user")
+    mine = t.reserve("user")
+    t.succeeded("user", mine)
+    # the earlier failure is forgotten, the login still running counts on
+    assert list(t._failures["user"]) == [running]
+    t.failed(running)
+    assert list(t._failures["user"]) == [running]
 
 
 def test_clean_query_keeps_whitespace_between_words():

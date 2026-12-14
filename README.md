@@ -72,14 +72,32 @@ eine bestimmte Version festhalten. Es werden keine Daten gespeichert; ein Neusta
   umgehen. Fehlt der Proxy darin, erscheinen alle Nutzer mit der IP des Proxys – dann sperren
   fünf falsche Passwörter alle für 15 Minuten aus.
 - Der Port der App selbst darf nur für den Proxy erreichbar sein (Standard `BIND_ADDRESS=127.0.0.1`).
-- Zusätzlich empfiehlt sich ein Ratenlimit für `POST /login` im Proxy, z. B. nginx:
+- Der Proxy muss `X-Forwarded-For` **mit der echten Client-Adresse überschreiben**, nicht den
+  Wert des Clients weiterreichen – sonst kann jeder seine IP selbst wählen. nginx reicht den
+  Header ohne eigene Einstellung unverändert durch; Caddy (`reverse_proxy`) überschreibt ihn von sich aus.
+- Zusätzlich empfiehlt sich ein Ratenlimit für die Anmeldung im Proxy. Beispiel für nginx
+  (`limit_req_zone` gehört in den `http`-Block):
 
   ```nginx
   limit_req_zone $binary_remote_addr zone=fm_login:10m rate=10r/m;
-  location = /login { limit_req zone=fm_login burst=5 nodelay; proxy_pass http://127.0.0.1:8000; }
+
+  server {
+      # ... listen 443 ssl, server_name, Zertifikate ...
+      proxy_set_header Host $host;
+      proxy_set_header X-Forwarded-For $remote_addr;   # überschreiben, nicht anhängen
+      proxy_set_header X-Forwarded-Proto $scheme;
+
+      location = /login {
+          limit_req zone=fm_login burst=5 nodelay;
+          proxy_pass http://127.0.0.1:8000;
+      }
+      location / {
+          proxy_pass http://127.0.0.1:8000;
+      }
+  }
   ```
 
-  Bei Caddy geht das mit dem Plugin `caddy-ratelimit`.
+  Bei Caddy geht das Ratenlimit mit dem Plugin `caddy-ratelimit`.
 - Jede Anmeldung startet einen Browser-Kontext. Gleichzeitige Anmeldungen sind begrenzt
   (`FM_MAX_PENDING_LOGINS`); bei einem Angriff mit sehr vielen Adressen kann die Anmeldung trotzdem
   zeitweise mit „zu viele Nutzer“ abgewiesen werden. Wer schon angemeldet ist, merkt davon nichts.

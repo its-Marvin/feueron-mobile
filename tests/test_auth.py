@@ -250,3 +250,40 @@ def test_oversized_password_is_not_echoed(client, gateway):
                                     "csrf_token": csrf_from(page.text)})
     assert r.status_code == 400 and "Geheim" not in r.text
     assert gateway.login_calls == 0
+
+
+def test_client_waits_until_evicted_sessions_are_closed(gateway):
+    """A login holds its reservations until the sessions it ends are closed."""
+    import asyncio
+
+    import httpx
+
+    from feueron_mobile.app import create_app
+    settings = Settings(feueron_organisation="Musterstadt, FF", max_sessions=10,
+                        max_sessions_per_user=1)
+
+    async def run():
+        app = create_app(settings, gateway)
+        transport = httpx.ASGITransport(app=app, client=("203.0.113.5", 40000))
+
+        async def attempt():
+            async with httpx.AsyncClient(transport=transport, base_url="https://testserver") as c:
+                page = await c.get("/login")
+                return (await c.post("/login", data={
+                    "username": GOOD_USER, "password": GOOD_PASS,
+                    "csrf_token": csrf_from(page.text)})).status_code
+
+        assert await attempt() == 303
+        closing = asyncio.Event()
+        first = gateway.sessions[0]
+
+        async def slow_close():
+            closing.set()
+            await asyncio.sleep(0.2)  # feueron logout + closing the browser context
+            first.closed = True
+        first.close = slow_close
+        second = asyncio.create_task(attempt())  # ends the first session
+        await closing.wait()
+        assert await attempt() == 429  # same client, while the old context still closes
+        assert await second == 303 and first.closed
+    asyncio.run(run())

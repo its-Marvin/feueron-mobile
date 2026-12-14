@@ -218,17 +218,19 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
                               429, username)
         try:
             # per client and per account: rotating addresses doesn't help against the second
-            if not throttle.reserve(key):
+            by_client = throttle.reserve(key)
+            if by_client is None:
                 return login_page(request, "Zu viele Fehlversuche. Bitte später erneut versuchen.",
                                   429, username)
-            if not user_throttle.reserve(user):
-                throttle.release(key)
+            by_user = user_throttle.reserve(user)
+            if by_user is None:
+                throttle.release(key, by_client)
                 return login_page(request, "Zu viele Fehlversuche. Bitte später erneut versuchen.",
                                   429, username)
 
-            def give_back() -> None:  # the attempt didn't count
-                throttle.release(key)
-                user_throttle.release(user)
+            def give_back() -> None:  # this attempt didn't count
+                throttle.release(key, by_client)
+                user_throttle.release(user, by_user)
 
             if not store.reserve():
                 await store.purge_expired()
@@ -240,6 +242,8 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
                 try:
                     feueron = await gateway.login(username, password)
                 except LoginFailed:
+                    throttle.failed(by_client)
+                    user_throttle.failed(by_user)
                     log.info("login failed from %s", key)
                     return login_page(request, "Anmeldung bei feueron fehlgeschlagen. "
                                                "Benutzername oder Passwort prüfen.", 401, username)
@@ -252,15 +256,18 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
                 except BaseException:
                     give_back()
                     raise
-                throttle.reset(key)
-                user_throttle.reset(user)
+                # other clients' logins for this account that still run keep counting
+                throttle.succeeded(key, by_client)
+                user_throttle.succeeded(user, by_user)
                 session = store.create(username, feueron, reserved=True)
+                # the reservations hold until the evicted browser contexts are closed,
+                # so this client can't start new ones while old ones are still closing
+                if ended := await store.limit_user(session):
+                    log.info("ended %d older session(s) of the same account", ended)
             finally:
                 store.release()
         finally:
             logins_running.release(key)
-        if ended := await store.limit_user(session):
-            log.info("ended %d older session(s) of the same account", ended)
 
         resp = RedirectResponse("/personen", status_code=303)
         set_cookie(resp, session_cookie, session.id)  # session cookie: no max_age
