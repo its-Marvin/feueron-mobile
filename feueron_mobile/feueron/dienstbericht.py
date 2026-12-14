@@ -192,6 +192,7 @@ class ReportResult:
     """Outcome of entering a report: its number and the parts that could not be entered."""
     number: str
     missing: tuple[str, ...] = ()
+    session_ended: bool = False  # feueron's session ended while entering the report
 
 
 # --- formatting for feueron's form fields -------------------------------------
@@ -271,7 +272,8 @@ def validate_draft(
         errors["abteilung"] = "Bitte eine Abteilung wählen."
 
     datum = _parse_date(get("datum"))
-    if datum is None or not (today.replace(year=today.year - 5) <= datum <= today + dt.timedelta(days=366)):
+    earliest = dt.date(today.year - 5, today.month, min(today.day, 28 if today.month == 2 else 31))
+    if datum is None or not (earliest <= datum <= today + dt.timedelta(days=366)):
         errors["datum"] = "Bitte ein gültiges Datum angeben."
     von, bis = _parse_time(get("beginn")), _parse_time(get("ende"))
     if von is None:

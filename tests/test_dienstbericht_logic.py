@@ -250,3 +250,11 @@ def test_entries_and_report_number():
     assert report_number(text) == "2026-41"
     assert report_number("<p>Berichtsnummer: 2026 - </p>") == ""
 
+
+
+def test_leap_day_does_not_break_the_date_check():
+    get = {"abteilung": ABT, "datum": "2028-02-29", "beginn": "19:00", "ende": "21:00",
+           "thema": REPORT_TOPICS[ABT][0].key}.get
+    draft, errors = validate_draft(lambda n: get(n, ""), lambda n: [], REPORT_OPTIONS,
+                                   REPORT_TOPICS[ABT], REPORT_MEMBERS[ABT], today=dt.date(2028, 2, 29))
+    assert errors == {} and draft.beginn.date() == dt.date(2028, 2, 29)

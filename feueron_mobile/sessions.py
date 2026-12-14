@@ -43,6 +43,11 @@ class AppSession:
         self.report_tokens = [*self.report_tokens, token][-REPORT_TOKENS_KEPT:]
         return token
 
+    def has_report_token(self, token: str | None) -> bool:
+        """True while the token is issued and not used yet."""
+        return bool(token) and any(hmac.compare_digest(k.encode(), token.encode())
+                                   for k in self.report_tokens)
+
     def use_report_token(self, token: str | None) -> bool:
         """True (once) for a token issued by new_report_token()."""
         for known in self.report_tokens:

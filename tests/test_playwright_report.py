@@ -18,7 +18,7 @@ from http.server import ThreadingHTTPServer
 import pytest
 
 from feueron_mobile.feueron.dienstbericht import Member, ReportDraft, Staff, Topic, VehicleUse
-from feueron_mobile.feueron.errors import ReportNotSaved
+from feueron_mobile.feueron.errors import FeueronUnavailable, ReportNotSaved
 
 from .test_playwright_client import FakeFeueron, _settings, _with_gateway
 
@@ -42,6 +42,7 @@ class W:
         cls.current_report = False
         cls.reject_save = False
         cls.drop_vehicles = False
+        cls.break_at: tuple[str, str, str] | None = None  # (page, submitName, "500"|"expire"|"drop")
         cls.error = ""
         cls.abteilung = "Einsatzabteilung FF"
         cls.vehicles: list[str] = []
@@ -149,6 +150,14 @@ class FakeDienstbuch(FakeFeueron):
         sub = form.get("submitName", "")
         W.posts.append((name, sub, form))
         assert form.get("OWASP-CSRFTOKEN") == "TOKEN-1"  # the page's own token goes along
+        if W.break_at and W.break_at[:2] == (name, sub):
+            kind = W.break_at[2]
+            if kind == "500":
+                return self._html("<html><body>Interner Fehler</body></html>", 500)
+            if kind == "expire":
+                return self._html("<html><head><title>Timeout</title></head><body></body></html>")
+            self.close_connection = True  # "drop": no answer at all
+            return
         if name == "ea-standard-new.do":
             if sub == "dbuAbteilung":
                 W.abteilung = form["dbuAbteilung"]
@@ -360,3 +369,58 @@ def test_unclear_person_is_skipped_and_listed(wizard):
     assert [g for g in W.gets if "action=select" in g] == [
         "/feueron/ea-standard-Dbu-Manns.do?action=select&id=1011"]
     assert _steps()[-1] == ("ea-standard-Dbu-Abschluss.do", "ea-edit-end")
+
+
+def test_http_error_on_save_is_an_unclear_outcome(wizard):
+    W.break_at = ("ea-standard-new.do", "save", "500")
+
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        with pytest.raises(FeueronUnavailable):  # not ReportNotSaved: it may exist after all
+            await session.create_report(DRAFT)
+        await session.close()
+
+    asyncio.run(_with_gateway(_settings(wizard), run))
+
+
+def test_browser_error_after_save_keeps_the_number(wizard):
+    W.break_at = ("ea-standard-Dbu-Fzg.do", "manns", "drop")
+
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        result = await session.create_report(DRAFT)
+        assert result.number == "2026-7" and not result.session_ended
+        assert result.missing[0] == "Fahrzeuge" and result.missing[-1] == "Abschluss"
+        await session.close()
+
+    asyncio.run(_with_gateway(_settings(wizard), run))
+
+
+def test_session_end_after_save_keeps_the_number(wizard):
+    W.break_at = ("ea-standard-Dbu-Manns.do", "abschluss", "expire")
+
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        result = await session.create_report(DRAFT)
+        assert (result.number, result.missing, result.session_ended) == ("2026-7", ("Abschluss",), True)
+        await session.close()
+
+    asyncio.run(_with_gateway(_settings(wizard), run))
+
+
+def test_namesake_of_the_trainer_is_still_added(wizard):
+    # 12 is the Lerneinheit's Ausbilder (feueron lists her already); 13 has the same name
+    draft = dataclasses.replace(
+        DRAFT, vehicles=(),
+        persons=(Member("12", "Erika", "Musterfrau"), Member("13", "Erika", "Musterfrau")),
+        staff=(Staff(Member("12", "Erika", "Musterfrau"), "A", ""),))
+
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        result = await session.create_report(draft)
+        # both are added; with three entries of that name the role cannot be placed safely
+        assert result.missing == ("Ausbilder Erika Musterfrau",)
+        await session.close()
+
+    asyncio.run(_with_gateway(_settings(wizard), run))
+    assert _post("ea-standard-Dbu-Manns.do", "search-selection")["selectionIds"] == "12,13"

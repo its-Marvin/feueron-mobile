@@ -12,6 +12,7 @@ import contextlib
 import dataclasses
 import logging
 import time
+from collections import Counter
 from typing import Any, Protocol
 from urllib.parse import urlencode, urlsplit
 
@@ -145,11 +146,16 @@ REPORT_CACHE_SECONDS = 600
 
 
 class StepFailed(Exception):
-    """A page of feueron's report wizard did not end where expected."""
+    """A page of feueron's report wizard did not end where expected.
 
-    def __init__(self, reason: str = ""):
+    `uncertain`: feueron answered with an HTTP error, so whether the step took
+    effect is unknown.
+    """
+
+    def __init__(self, reason: str = "", uncertain: bool = False):
         super().__init__(reason)
         self.reason = reason
+        self.uncertain = uncertain
 
 
 class StepSkipped(StepFailed):
@@ -256,9 +262,12 @@ class PlaywrightFeueronSession:
         if await self._page.evaluate(_FORM_JS, [action, fields, None]) != "ok":
             await self._check_page()
             raise StepFailed("Formular nicht gefunden")
-        async with self._page.expect_navigation(wait_until="load"):
+        async with self._page.expect_navigation(wait_until="load") as nav:
             await self._page.evaluate(_FORM_JS, [action, {}, submit_name])
+        response = await nav.value
         await self._check_page()
+        if response is not None and response.status >= 400:
+            raise StepFailed(uncertain=True)
         if not self._path().endswith(expect):
             raise StepFailed(await self._error_text())
 
@@ -380,6 +389,8 @@ class PlaywrightFeueronSession:
                                "db1EiStrasse": d.strasse, "db1EiHausnr": d.hausnr})
             await self._submit(S.DBU_NEW, "save", fields, S.DBU_MAIN)
         except StepFailed as exc:
+            if exc.uncertain:  # HTTP error on save: the report may exist after all
+                raise FeueronUnavailable("unclear answer to save") from None
             raise ReportNotSaved(exc.reason) from None
         number = report_number(await self._page.content())
 
@@ -392,17 +403,25 @@ class PlaywrightFeueronSession:
         for st in d.staff:
             steps.append((st.title, lambda st=st: self._step_staff(st)))
         steps.append(("Abschluss", lambda: self._step_finish(d)))
+        # From here on the report exists: every failure must still return its number.
         skipped: list[str] = []
         for i, (title, step) in enumerate(steps):
+            ended = False
             try:
                 await step()
+                continue
             except StepSkipped:
                 skipped.append(title)
-            except StepFailed:
-                missing = tuple(skipped) + tuple(t for t, _ in steps[i:] if t != "Bearbeitung")
-                log.warning("report step %d failed; %d part(s) missing", i, len(missing))
-                await self._try_end_editing()
-                return ReportResult(number, missing or ("Bearbeitung",))
+                continue
+            except SessionExpired:
+                ended = True
+            except (StepFailed, PlaywrightError):  # PlaywrightError includes timeouts
+                pass
+            missing = tuple(skipped) + tuple(t for t, _ in steps[i:] if t != "Bearbeitung")
+            log.warning("report step %d failed; %d part(s) missing", i, len(missing))
+            if not ended:
+                ended = await self._try_end_editing()
+            return ReportResult(number, missing or ("Bearbeitung",), session_ended=ended)
         if skipped:
             log.warning("report entered; %d part(s) skipped", len(skipped))
         return ReportResult(number, tuple(skipped))
@@ -438,10 +457,15 @@ class PlaywrightFeueronSession:
         await self._submit(S.DBU_FZG, "manns", km_fields, S.DBU_MANNS)
 
     async def _step_persons(self, d: ReportDraft) -> None:
-        # feueron may list some people already (e.g. the Lerneinheit's Ausbilder, set on
-        # the first page): add only the others, or they would show up twice.
+        # Setting the Lerneinheit's Ausbilder on the first page puts that person on the
+        # list already (seen live): don't add them twice. Entries only carry names, so
+        # this is done only when the name is unambiguous.
         present = entry_ids_by_label(await self._page.content())
-        new = [p for p in d.persons if p.entry_label not in present]
+        labels = Counter(p.entry_label for p in d.persons)
+        t = d.trainer if d.modul else None
+        listed = {t.id} if (t and labels[t.entry_label] == 1
+                            and len(present.get(t.entry_label, [])) == 1) else set()
+        new = [p for p in d.persons if p.id not in listed]
         if not new:
             return
         await self._submit(S.DBU_MANNS, "search-selection", {
@@ -451,7 +475,7 @@ class PlaywrightFeueronSession:
             "selectionIds": ",".join(p.id for p in new),
         }, S.DBU_MANNS)
         entries = entry_ids_by_label(await self._page.content())
-        if any(p.entry_label not in entries for p in d.persons):
+        if any(len(entries.get(label, [])) < n for label, n in labels.items()):
             raise StepFailed("Personen wurden nicht übernommen")
 
     async def _step_staff(self, st: Staff) -> None:
@@ -474,13 +498,18 @@ class PlaywrightFeueronSession:
             "absVerlauf": d.kurzbericht, "absBemerk": d.vorkommnisse, "verfasser": d.verfasser,
         }, S.DBU_ABSCHLUSS)
 
-    async def _try_end_editing(self) -> None:
-        """Best effort: leave feueron's edit mode so the report is not left open."""
+    async def _try_end_editing(self) -> bool:
+        """Best effort: leave feueron's edit mode. True if feueron's session turned out to be over."""
         name = "/" + self._path().rsplit("/", 1)[-1]
         if "ea-standard-Dbu-" not in name:
-            return
-        with contextlib.suppress(StepFailed, SessionExpired, PlaywrightError):
+            return False
+        try:
             await self._submit(name, "ea-edit-end", {}, name)
+        except SessionExpired:
+            return True
+        except (StepFailed, PlaywrightError):
+            pass
+        return False
 
     async def close(self) -> None:
         async with self._lock:

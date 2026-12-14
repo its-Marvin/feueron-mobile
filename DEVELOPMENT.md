@@ -141,6 +141,10 @@ Nothing exists in feueron before `save` succeeds (`ReportNotSaved`). After that 
 `ReportResult` listing the missing parts, and the app tries `ea-edit-end` so the report is not left in edit mode.
 An Ausbilder/Betreuer whose name matches no or several entries ("Nachname, Vorname") is skipped before anything
 is sent (`StepSkipped`); the remaining steps still run and the person is listed as missing.
+An HTTP error answer counts as an unclear outcome (`StepFailed(uncertain=True)`): on `save` the user is told to
+check feueron before sending again. After `save`, browser errors and the end of feueron's session also return
+the report number with the missing parts; if feueron's session ended, the app session ends too, after the
+result was shown. The form token stays valid through validation errors and is checked before validation.
 Choices come from the same pages and from feueron's pickers (`simple-*-search.do`: search form, then JSON from
 `?submitName=listdata.data`) and the Dienstart/Thema popup `kombimenu.do`, which depends on the Abteilung.
 People come from the person picker filtered by `abt` (Abteilung) or, for JF/KF's Ausbilder and Betreuer, by

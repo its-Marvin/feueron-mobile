@@ -48,7 +48,7 @@ class FakeSession:
         self.closed = False
         self.queries: list[str] = []
         self.reports: list = []  # drafts passed to create_report
-        self.report_outcome = "ok"  # ok | missing | not_saved | unavailable
+        self.report_outcome = "ok"  # ok | missing | not_saved | unavailable | ended
 
     async def check_alive(self) -> None:
         if self.mode == "expired":
@@ -96,6 +96,8 @@ class FakeSession:
             raise FeueronUnavailable("timeout")
         if self.report_outcome == "missing":
             return ReportResult("2026-42", ("Personen", "Abschluss"))
+        if self.report_outcome == "ended":
+            return ReportResult("2026-42", ("Abschluss",), session_ended=True)
         return ReportResult("2026-42")
 
     async def close(self) -> None:
@@ -151,6 +153,7 @@ REPORT_OPTIONS = ReportOptions(
     fwk="DEF0001", organisation="Musterdorf, OF",
     abteilungen=(Choice("Einsatzabteilung FF", "Einsatzabteilung FF"),
                  Choice("Musikzug", "Musikzug"),
+                 Choice("Besondere Abteilung", "Besondere Abteilung"),
                  Choice("Jugendfeuerwehr", "Jugendfeuerwehr")),
     abteilung="Einsatzabteilung FF",
     arten=(Choice("Praxis", "Praxis"), Choice("Theorie", "Theorie")),
@@ -169,6 +172,7 @@ REPORT_MEMBERS = {
     "Einsatzabteilung FF": (Member("11", "Max", "Mustermann"), Member("12", "Erika", "Musterfrau")),
     "Jugendfeuerwehr": (Member("21", "Lena", "Jung"), Member("22", "Tim", "Trainer")),
     "Musikzug": (Member("31", "Paul", "Posaune"), Member("12", "Erika", "Musterfrau")),
+    "Besondere Abteilung": (Member("31", "Paul", "Posaune"), Member("51", "Bernd", "Besonders")),
 }
 REPORT_GRUPPEN = {
     # Jugendwart from the Einsatzabteilung, and a member already in the Jugendfeuerwehr list

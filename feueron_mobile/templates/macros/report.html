@@ -72,7 +72,8 @@
   {% set loaded = extra_groups|map("first")|list %}
   <label>Person aus anderer Abteilung
     <select name="weitere" id="weitere-wahl" hx-get="/dienstbericht/weitere" hx-trigger="change"
-            hx-target="#weitere" hx-swap="beforeend" hx-include="this, [name='abteilung']">
+            hx-target="#weitere" hx-swap="beforeend"
+            hx-include="this, [name='abteilung'], [name='weitere_abteilung']">
       <option value="">– Abteilung wählen –</option>
       {% for a in options.abteilungen if a.value != abteilung %}
       <option value="{{ a.value }}" {% if a.value in loaded %}disabled{% endif %}>{{ a.label }}</option>

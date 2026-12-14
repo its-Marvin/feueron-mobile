@@ -209,3 +209,50 @@ def test_youth_staff_group_can_be_ausbilder(client, gateway):
     draft = gateway.sessions[0].reports[0]
     assert [p.id for p in draft.persons] == ["21", "41", "22"]
     assert (draft.staff[0].member.name, draft.staff[0].role) == ("Jan Jugendwart", "B")
+
+
+def test_people_already_loaded_are_not_offered_again(client):
+    login(client)
+    part = client.get("/dienstbericht/weitere", params=[
+        ("abteilung", ABT), ("weitere", "Besondere Abteilung"), ("weitere_abteilung", "Musikzug")])
+    assert "Besonders, Bernd" in part.text and "Posaune" not in part.text  # Paul came with Musikzug
+    # an Abteilung that is already on the form is not loaded twice
+    part = client.get("/dienstbericht/weitere", params=[
+        ("abteilung", ABT), ("weitere", "Musikzug"), ("weitere_abteilung", "Musikzug")])
+    assert part.text.strip() == ""
+
+
+def test_validation_error_keeps_the_form_token(client, gateway):
+    login(client)
+    _, data = _form(client)
+    data["thema"] = "Gibt||es nicht"
+    resp = client.post("/dienstbericht", data=data)
+    assert resp.status_code == 422
+    assert f'name="report_token" value="{data["report_token"]}"' in resp.text
+
+
+def test_used_token_is_rejected_before_validation(client, gateway):
+    login(client)
+    _, data = _form(client)
+    assert client.post("/dienstbericht", data=data).status_code == 200
+    data["thema"] = "Gibt||es nicht"  # an old form, sent again with other input
+    resp = client.post("/dienstbericht", data=data)
+    assert resp.status_code == 409 and 'name="report_token"' not in resp.text
+
+
+def test_report_choices_check_that_feueron_session_lives(client, gateway):
+    login(client)
+    assert client.get("/dienstbericht/neu").status_code == 200  # choices now cached
+    gateway.sessions[0].mode = "expired"
+    resp = client.get("/dienstbericht/abteilung", params={"abteilung": "Jugendfeuerwehr"})
+    assert resp.headers["location"] == "/login?grund=abgelaufen"
+
+
+def test_session_end_while_entering_shows_number_and_logs_out(client, gateway):
+    login(client)
+    gateway.sessions[0].report_outcome = "ended"
+    _, data = _form(client)
+    resp = client.post("/dienstbericht", data=data)
+    assert resp.status_code == 200
+    assert "2026-42" in resp.text and "neu an" in resp.text
+    assert client.get("/dienstbericht/neu").headers["location"].startswith("/login")

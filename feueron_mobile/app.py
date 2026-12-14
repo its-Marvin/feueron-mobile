@@ -292,6 +292,8 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
     async def report_context(session: AppSession, abteilung: str = "",
                              extra: list[str] | tuple[str, ...] = ()) -> dict:
         """Choices of the report form. `extra`: other Abteilungen whose people were added."""
+        # The choices are cached; make sure feueron's session still lives before showing them.
+        await session.feueron.check_alive()
         options: ReportOptions = await session.feueron.report_options()
         if abteilung not in {c.value for c in options.report_abteilungen}:
             abteilung = options.default_abteilung
@@ -322,8 +324,10 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         base = {"session": session, "options": None, "topics": (), "members": (), "errors": {},
                 "extra_groups": [], "staff_group": None, "roles": (), "abteilung": "",
                 "values": {}, "chosen": {"fahrzeug": set(), "person": set()}, "notice": None,
-                "error": None, "report_token": session.new_report_token()}
+                "error": None}
         ctx.pop("all_members", None)
+        if not ctx.get("report_token"):
+            ctx["report_token"] = session.new_report_token()
         return render(request, "report_form.html", status, **{**base, **ctx})
 
     def report_notice(exc: Exception) -> tuple[str, int]:
@@ -360,19 +364,27 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
     @app.get("/dienstbericht/weitere")
     async def report_more_people(request: Request, abteilung: str = "",
                                  weitere: str = "") -> Response:
-        """htmx: the people of another Abteilung, to add them to the report."""
+        """htmx: the people of another Abteilung, to add them to the report.
+
+        The Abteilungen loaded before come along (`weitere_abteilung`), so people
+        already on the form are not offered a second time.
+        """
         session = await current_session(request)
+        loaded = [v[:SHORT_FIELD_MAX] for v in request.query_params.getlist("weitere_abteilung")
+                  ][:EXTRA_ABTEILUNGEN_MAX]
+        name = weitere[:SHORT_FIELD_MAX]
+        if not name or name in loaded:
+            return Response("", media_type="text/html")
         try:
-            ctx = await report_context(session, abteilung[:SHORT_FIELD_MAX],
-                                       [weitere[:SHORT_FIELD_MAX]])
+            ctx = await report_context(session, abteilung[:SHORT_FIELD_MAX], [*loaded, name])
         except (AccessDenied, FeueronUnavailable) as exc:
             notice, status = report_notice(exc)
             return Response(notice, status_code=status, media_type="text/plain")
-        if not ctx["extra_groups"]:
+        group = next((g for g in ctx["extra_groups"] if g[0] == name), None)
+        if group is None:
             return Response("", media_type="text/html")
         return render(request, "partials/report_more_people.html", session=session, errors={},
-                      values={}, chosen={"person": set()}, group=ctx["extra_groups"][0],
-                      roles=ctx["roles"])
+                      values={}, chosen={"person": set()}, group=group, roles=ctx["roles"])
 
     @app.post("/dienstbericht")
     async def report_submit(request: Request) -> Response:
@@ -388,6 +400,10 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
 
         if not session.check_csrf(get("csrf_token")):
             return Response("Ungültige Anfrage", status_code=400)
+        token = get("report_token")
+        if not session.has_report_token(token):  # sent before, or an old form
+            return render(request, "report_done.html", 409, session=session, result=None,
+                          draft=None)
         values = {k: get(k) for k in form.keys() if k not in ("csrf_token", "report_token")}
         chosen = {"fahrzeug": set(getlist("fahrzeug")), "person": set(getlist("person"))}
         extra = [v[:SHORT_FIELD_MAX] for v in form.getlist("weitere_abteilung")
@@ -400,9 +416,10 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         draft, errors = validate_draft(get, getlist, ctx["options"], ctx["topics"],
                                        ctx["all_members"])
         if draft is None:
+            # the token was not used: the corrected form keeps it
             return report_page(request, session, 422, values=values, chosen=chosen,
-                               errors=errors, **ctx)
-        if not session.use_report_token(get("report_token")):
+                               errors=errors, report_token=token, **ctx)
+        if not session.use_report_token(token):
             return render(request, "report_done.html", 409, session=session, result=None,
                           draft=None)
         try:
@@ -420,6 +437,13 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
             notice, status = report_notice(exc)
             return report_page(request, session, status, notice=notice)
         log.info("Dienstbericht entered (%d part(s) missing)", len(result.missing))
+        if result.session_ended:
+            # feueron's session ended on the way: end the app session too, but show the result
+            await store.destroy(session.id)
+            resp = render(request, "report_done.html", session=None, result=result, draft=draft,
+                          session_ended=True)
+            delete_cookie(resp, session_cookie)
+            return resp
         return render(request, "report_done.html", session=session, result=result, draft=draft)
 
     return app
