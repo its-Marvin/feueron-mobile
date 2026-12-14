@@ -41,3 +41,52 @@ API_PERSON_STAMMDATEN = "/api/personen/{id}/stammdaten"
 API_PERSON_SECTION = "/api/personen/{id}/{endpoint}"
 #: Parallel API requests per person page (be gentle with feueron).
 API_PARALLEL = 6
+
+# --- Dienstbericht (Dienstbuch) -----------------------------------------------
+# Verified 2026-12-13 in three attended discovery sessions. The Dienstbuch is an
+# old server-rendered (Struts) wizard, not part of the JSON API: every page is
+# one HTML form; buttons set the hidden field "submitName" and submit it. A
+# session-wide CSRF token (OWASP CSRFGuard) is injected into each form by
+# feueron's JavaScript, so the forms are filled and submitted in the real page.
+#: Opens the Dienstbuch module: the empty "new report" form, or the report that
+#: was opened last in this feueron session (then "ea-new" leads to the form).
+DBU_START = "/modul-switch.do?modul=ea-standard-DBU"
+DBU_NEW = "/ea-standard-new.do"
+DBU_MAIN = "/ea-standard-Dbu-Main.do"
+DBU_FZG = "/ea-standard-Dbu-Fzg.do"
+DBU_MANNS = "/ea-standard-Dbu-Manns.do"
+DBU_ABSCHLUSS = "/ea-standard-Dbu-Abschluss.do"
+#: Popup with every allowed Dienstart/Thema pair of one Abteilung:
+#: rows like <tr onClick="select('<dienstart>','<thema>')"> (URI-encoded).
+DBU_THEMEN = "/kombimenu.do"
+DBU_THEMEN_PARAMS = {"menuName": "DBU_DIENSTART", "menuIndex": "1", "id": "DBU_DIENSTART",
+                     "kombiId": "DBU_THEMA", "submitOnChange": ""}
+#: Picker popups. Each is a search form ("do_search"); the hits then come as
+#: JSON {totalrows, rows: [...]} from the same path with PICK_LIST_PARAMS. All
+#: hits arrive at once (75 rows for pagesize=10 were observed).
+#: The person picker's filters (form fields) include "abt" (Abteilung) and "gruppe"
+#: (Zug/Gruppe, e.g. "JFW und Betreuer/innen"). UNVERIFIED: a search by "gruppe" alone
+#: (abt empty) was not recorded; it is the same form as the Abteilung search.
+PICK_PERSONS = "/simple-pv-search.do"
+PICK_PERSONS_PARAMS = {"id": "selectionIds", "idProperty": "id", "multiselect": "true",
+                       "modul": "einsatz"}  # + fwk
+PICK_VEHICLES = "/simple-prStamm-search.do"
+PICK_VEHICLES_PARAMS = {"id": "selectionIds", "idProperty": "id", "multiselect": "true",
+                        "modul": "600"}  # + fwk; form defaults: only vehicles in service
+PICK_PLACES = "/simple-adr-search.do"
+PICK_PLACES_PARAMS = {"id": "adressId", "idProperty": "id"}
+PICK_LIST_PARAMS = {"submitName": "listdata.data", "recordListModel": "recordListModel",
+                    "filterscount": "0", "groupscount": "0", "pagenum": "0", "pagesize": "10",
+                    "recordstartindex": "0", "recordendindex": "14"}
+#: Report number. While editing it sits in inputs; on the saved report's pages
+#: (read mode, seen in discovery) it is plain text: "Berichtsnummer: 2026 - 41".
+SEL_DBU_NR_YEAR = "input[name='berichtnrJahr']"
+SEL_DBU_NR = "input[name='berichtnr']"
+DBU_NR_TEXT = r"Berichtsnummer:\s*(\d{4})\s*-\s*(\d{1,7})\b"
+#: On the Personen page: one option per person entry of the report,
+#: value = entry id, text = "Nachname, Vorname".
+SEL_DBU_ENTRY_OPTIONS = "select[name='selectedAusbildungsleiterId'] option"
+# UNVERIFIED: how feueron shows validation errors in the Dienstbuch forms. A
+# step that does not reach the expected page counts as failed; this text, if
+# present, is shown as the reason.
+SEL_DBU_ERRORS = ".errors, .error, .formerrors, .fehler, .meldung-fehler"

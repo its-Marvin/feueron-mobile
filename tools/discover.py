@@ -68,15 +68,19 @@ class Recorder:
             "n": self.count, "type": req.resource_type, "method": req.method,
             "url": req.url, "status": response.status, "content_type": ctype,
         }
-        if req.method == "POST" and S.LOGIN_PATH not in req.url:
-            entry["post_data"] = (req.post_data or "")[:5000]
-        if req.resource_type in {"xhr", "fetch"} and response.ok:
+        if req.method not in ("GET", "HEAD", "OPTIONS") and S.LOGIN_PATH not in req.url:
+            entry["post_data"] = (req.post_data or "")[:20000]
+        # documents too: feueron's pickers (e.g. kombimenu.do) are popups that close before a
+        # snapshot can be taken. The login page is skipped.
+        keep_doc = (req.resource_type == "document" and "html" in ctype
+                    and S.LOGIN_PATH not in req.url)
+        if (req.resource_type in {"xhr", "fetch"} or keep_doc) and response.ok:
             try:
                 body = await response.body()
             except Exception:  # noqa: BLE001 - redirects/aborted responses have no body
                 body = b""
             if body and len(body) <= MAX_BODY:
-                ext = "json" if "json" in ctype else "txt"
+                ext = "json" if "json" in ctype else "html" if keep_doc else "txt"
                 # entry["n"], not self.count: other responses may have counted meanwhile
                 name = f"{entry['n']:04d}-{slug(req.url.split('?')[0].rsplit('/', 1)[-1])}.{ext}"
                 (self.bodies / name).write_bytes(body)
@@ -131,18 +135,24 @@ async def main() -> None:
             page.on("close", lambda _: closed.set())
             pending: list[asyncio.Task] = []
 
-            async def auto_snap(frame) -> None:
+            async def auto_snap(pg, frame) -> None:
                 nonlocal snaps
-                if frame != page.main_frame:
+                if frame != pg.main_frame:
                     return
                 await asyncio.sleep(2.5)  # let jqx grids load their data
                 snaps += 1
                 try:
-                    await snapshot(page, out, snaps, "")
+                    await snapshot(pg, out, snaps, "" if pg is page else "popup-" + pg.url.split("?")[0].rsplit("/", 1)[-1])
                 except Exception as exc:  # noqa: BLE001 - page may be gone already
                     print(f"  snapshot skipped: {exc}")
 
-            page.on("framenavigated", lambda f: pending.append(asyncio.ensure_future(auto_snap(f))))
+            def watch(pg) -> None:
+                # feueron opens pickers (Dienstart, Thema, Personen, ...) as popup windows
+                pg.on("framenavigated",
+                      lambda f: pending.append(asyncio.ensure_future(auto_snap(pg, f))))
+
+            watch(page)
+            context.on("page", watch)
             print("Log in in the browser window and navigate. Close the window when done.")
             await closed.wait()
             await asyncio.gather(*pending, return_exceptions=True)

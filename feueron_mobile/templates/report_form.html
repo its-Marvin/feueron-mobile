@@ -1,0 +1,154 @@
+{% extends "base.html" %}
+{% from "macros/report.html" import err, topic_field, persons_section %}
+{% block scripts %}<script src="/static/js/report.js" defer></script>{% endblock %}
+{% block title %}Dienstbericht – feueron mobil{% endblock %}
+{% block content %}
+<h1 class="page-title">Neuer Dienstbericht</h1>
+
+{% if notice %}
+<p class="alert alert-error" role="alert">{{ notice }}</p>
+{% else %}
+{% if error %}<p class="alert alert-error" role="alert">{{ error }}</p>
+{% elif errors %}<p class="alert alert-error" role="alert">Bitte die markierten Angaben prüfen.</p>{% endif %}
+
+<form method="post" action="/dienstbericht" class="report stack">
+  <input type="hidden" name="csrf_token" value="{{ session.csrf_token }}">
+  <input type="hidden" name="report_token" value="{{ report_token }}">
+
+  <section class="card section stack">
+    <h2>Dienst{% if options.organisation %} · {{ options.organisation }}{% endif %}</h2>
+    <label>Abteilung
+      <select name="abteilung" required hx-get="/dienstbericht/abteilung" hx-trigger="change"
+              hx-target="#thema-feld" hx-swap="outerHTML" hx-include="this">
+        {% for a in options.report_abteilungen %}
+        <option value="{{ a.value }}" {% if abteilung == a.value %}selected{% endif %}>{{ a.label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {{ err(errors, "abteilung") }}
+    <div class="row3">
+      <label>Datum
+        <input type="date" name="datum" value="{{ values.get('datum', '') }}" required>
+      </label>
+      <label>Beginn
+        <input type="time" name="beginn" value="{{ values.get('beginn', '') }}" required>
+      </label>
+      <label>Ende
+        <input type="time" name="ende" value="{{ values.get('ende', '') }}" required>
+      </label>
+    </div>
+    {{ err(errors, "datum") }}{{ err(errors, "beginn") }}{{ err(errors, "ende") }}
+    <p class="hint">Endet der Dienst nach Mitternacht, zählt das Ende zum nächsten Tag.</p>
+    {{ topic_field(topics, values, errors) }}
+    {% if options.arten %}
+    <label>Art
+      <select name="art">
+        <option value="">–</option>
+        {% for a in options.arten %}
+        <option value="{{ a.value }}" {% if values.get("art") == a.value %}selected{% endif %}>{{ a.label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {{ err(errors, "art") }}
+    {% endif %}
+  </section>
+
+  <section class="card section stack">
+    <h2>Ort</h2>
+    {% if options.places %}
+    <label>Objekt
+      <select name="ort_id">
+        <option value="">– anderer Ort –</option>
+        {% for p in options.places %}
+        <option value="{{ p.value }}" {% if values.get("ort_id") == p.value %}selected{% endif %}>{{ p.label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {{ err(errors, "ort_id") }}
+    {% endif %}
+    <details class="history" {% if values.get("objekt") or values.get("ort") or errors.get("plz") %}open{% endif %}>
+      <summary>Andere Adresse eingeben</summary>
+      <div class="stack">
+        <label>Objektname <input type="text" name="objekt" maxlength="100" value="{{ values.get('objekt', '') }}"></label>
+        <div class="row2">
+          <label>Straße <input type="text" name="strasse" maxlength="100" value="{{ values.get('strasse', '') }}"></label>
+          <label>Nr. <input type="text" name="hausnr" maxlength="10" value="{{ values.get('hausnr', '') }}"></label>
+        </div>
+        <div class="row2 lead">
+          <label>PLZ <input type="text" name="plz" maxlength="10" inputmode="numeric" value="{{ values.get('plz', '') }}"></label>
+          <label>Ort <input type="text" name="ort" maxlength="100" value="{{ values.get('ort', '') }}"></label>
+        </div>
+        {{ err(errors, "plz") }}
+        <p class="hint">Wird nur genutzt, wenn oben kein Objekt gewählt ist.</p>
+      </div>
+    </details>
+  </section>
+
+  <section class="card section stack">
+    <h2>Ausbildung</h2>
+    <label>Ausbildungsmodul
+      <select name="modul">
+        <option value="">– keins –</option>
+        {% for m in options.module %}
+        <option value="{{ m.value }}" {% if values.get("modul") == m.value %}selected{% endif %}>{{ m.label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {{ err(errors, "modul") }}
+    <label>Art der Lerneinheit
+      <select name="lerneinheit">
+        {% for l in options.lerneinheiten %}
+        <option value="{{ l.value }}" {% if values.get("lerneinheit") == l.value %}selected{% endif %}>{{ l.label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {{ err(errors, "lerneinheit") }}
+    <p class="hint">Der erste Ausbilder (unter Personen) wird in feueron als Ausbilder der Lerneinheit eingetragen.</p>
+  </section>
+
+  <section class="card section stack">
+    <h2>Fahrzeuge</h2>
+    {% if options.vehicles %}
+    <ul class="vehicles">
+      {% for v in options.vehicles %}
+      <li>
+        <label class="check">
+          <input type="checkbox" name="fahrzeug" value="{{ v.value }}" {% if v.value in chosen.get("fahrzeug", ()) %}checked{% endif %}>
+          <span>{{ v.label }}</span>
+        </label>
+        <label class="km">km
+          <input type="text" name="km_{{ v.value }}" inputmode="numeric" maxlength="5"
+                 value="{{ values.get('km_' ~ v.value, '') }}" aria-label="Gefahrene Kilometer {{ v.label }}">
+        </label>
+        {{ err(errors, "km_" ~ v.value) }}
+      </li>
+      {% endfor %}
+    </ul>
+    {{ err(errors, "fahrzeug") }}
+    <p class="hint">Ausrücken und Ankunft übernimmt feueron aus Beginn und Ende.</p>
+    {% else %}
+    <p class="muted none">feueron liefert keine Fahrzeuge.</p>
+    {% endif %}
+  </section>
+
+  {{ persons_section(members, abteilung, options, staff_group, extra_groups, roles, values, chosen, errors) }}
+
+  <section class="card section stack">
+    <h2>Bericht</h2>
+    <label>Kurzbericht
+      <textarea name="kurzbericht" rows="5" maxlength="4000">{{ values.get('kurzbericht', '') }}</textarea>
+    </label>
+    <label>Besondere Vorkommnisse oder Mängel
+      <textarea name="vorkommnisse" rows="3" maxlength="4000">{{ values.get('vorkommnisse', '') }}</textarea>
+    </label>
+    <label>Verfasser
+      <input type="text" name="verfasser" id="verfasser" maxlength="50" value="{{ values.get('verfasser', '') }}" autocomplete="name">
+    </label>
+    <p class="hint">Wird auf diesem Gerät für den nächsten Bericht gemerkt.</p>
+  </section>
+
+  <button type="submit" class="btn-primary btn-block">Bericht in feueron anlegen</button>
+  <p class="hint center">Das Anlegen dauert bis zu einer Minute: feueron wird Seite für Seite ausgefüllt.</p>
+</form>
+{% endif %}
+{% endblock %}

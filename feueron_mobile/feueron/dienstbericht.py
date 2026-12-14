@@ -1,0 +1,545 @@
+"""Dienstbericht (service report): choices, input validation and parsing of feueron's pages.
+
+Pure functions only (no I/O), so this is tested without a browser. The
+Playwright side (filling feueron's wizard) lives in client.py.
+
+feueron spreads a report over several pages (Eröffnung, Fahrzeuge, Personen,
+Abschluss). The app asks for everything on one mobile form and only offers what
+matters for a normal service evening; feueron's remaining fields keep their
+defaults (Ebene örtlich, Kategorie Dienstveranstaltung, not kostenpflichtig, ...).
+"""
+from __future__ import annotations
+
+import datetime as dt
+import html
+import re
+import unicodedata
+from dataclasses import dataclass
+from html.parser import HTMLParser
+from typing import Any, Callable, Iterable
+
+from .selectors import DBU_NR_TEXT
+
+TEXT_MAX = 4000
+SHORT_MAX = 100
+VERFASSER_MAX = 50  # feueron's maxlength
+PLZ_MAX = 10
+KM_MAX = 5  # digits
+PERSONS_MAX = 200
+VEHICLES_MAX = 30
+TOPIC_SEP = "||"
+EXTRA_ABTEILUNGEN_MAX = 5
+VORBEREITUNG_MAX_MINUTES = 24 * 60
+
+#: Abteilungen a report can be written for, matched by the start of feueron's name
+#: (feueron calls the first one e.g. "Einsatzabteilung FF").
+REPORT_ABTEILUNGEN = ("Einsatzabteilung", "Jugendfeuerwehr", "Kinderfeuerwehr",
+                      "Altersabteilung, Ehrenabteilung")
+#: Abteilungen with Betreuer (feueron's Ausbildertätigkeit "B").
+YOUTH_ABTEILUNGEN = ("Jugendfeuerwehr", "Kinderfeuerwehr")
+#: Zug/Gruppe whose members (Warte, Betreuer) are always offered for a youth Abteilung.
+STAFF_GRUPPEN = {"Jugendfeuerwehr": "JFW und Betreuer/innen",
+                 "Kinderfeuerwehr": "KFW und Betreuer/innen"}
+
+#: Roles of a person in a report: Teilnehmer, and feueron's Ausbildertätigkeit.
+ROLE_PARTICIPANT = "T"
+ROLE_TRAINER = "A"  # Ausbilder/Leiter
+ROLE_CARER = "B"  # Betreuer
+ROLE_LABELS = {ROLE_PARTICIPANT: "Teilnehmer", ROLE_TRAINER: "Ausbilder", ROLE_CARER: "Betreuer"}
+
+#: Art der Lerneinheit, as offered by feueron (used when the page has no select yet).
+DEFAULT_LERNEINHEITEN = (("THEORIE", "Theorie"), ("PRAXIS", "Praxis"), ("KATS", "KatS"))
+
+
+@dataclass(frozen=True)
+class Choice:
+    value: str
+    label: str
+
+
+@dataclass(frozen=True)
+class Topic:
+    dienstart: str
+    thema: str
+
+    @property
+    def key(self) -> str:
+        return f"{self.dienstart}{TOPIC_SEP}{self.thema}"
+
+    @property
+    def label(self) -> str:
+        return f"{self.dienstart} – {self.thema}"
+
+
+def sorted_topics(topics: Iterable[Topic]) -> list[Topic]:
+    return sorted(topics, key=lambda t: (t.dienstart.casefold(), t.thema.casefold()))
+
+
+def is_report_abteilung(name: str) -> bool:
+    return name.startswith(REPORT_ABTEILUNGEN)
+
+
+def is_youth(abteilung: str) -> bool:
+    """Jugend- and Kinderfeuerwehr have Betreuer."""
+    return abteilung.startswith(YOUTH_ABTEILUNGEN)
+
+
+def staff_gruppe(abteilung: str) -> str:
+    """The Zug/Gruppe of the Ausbilder/Betreuer of a youth Abteilung, "" for the others."""
+    return next((g for prefix, g in STAFF_GRUPPEN.items() if abteilung.startswith(prefix)), "")
+
+
+def roles_for(abteilung: str) -> tuple[Choice, ...]:
+    codes = [ROLE_PARTICIPANT, ROLE_TRAINER] + ([ROLE_CARER] if is_youth(abteilung) else [])
+    return tuple(Choice(c, ROLE_LABELS[c]) for c in codes)
+
+
+@dataclass(frozen=True)
+class Member:
+    """A person that can be added to a report (from feueron's person picker)."""
+    id: str
+    vorname: str
+    nachname: str
+    geburt: dt.date | None = None
+
+    @property
+    def name(self) -> str:
+        return f"{self.vorname} {self.nachname}".strip()
+
+    @property
+    def entry_label(self) -> str:
+        """How feueron lists the person inside a report ("Nachname, Vorname")."""
+        return f"{self.nachname}, {self.vorname}"
+
+
+@dataclass(frozen=True)
+class ReportOptions:
+    """Everything the form offers that does not depend on the Abteilung."""
+    fwk: str  # feueron's id of the user's organisation unit (e.g. Ortsfeuerwehr)
+    organisation: str
+    abteilungen: tuple[Choice, ...]
+    abteilung: str  # preselected by feueron
+    arten: tuple[Choice, ...]
+    module: tuple[Choice, ...]
+    lerneinheiten: tuple[Choice, ...]
+    vehicles: tuple[Choice, ...] = ()
+    places: tuple[Choice, ...] = ()
+    verfasser: str = ""
+
+    @property
+    def report_abteilungen(self) -> tuple[Choice, ...]:
+        """The Abteilungen a report can be written for (see REPORT_ABTEILUNGEN)."""
+        return tuple(c for c in self.abteilungen if is_report_abteilung(c.value))
+
+    @property
+    def default_abteilung(self) -> str:
+        allowed = self.report_abteilungen
+        if any(c.value == self.abteilung for c in allowed):
+            return self.abteilung
+        return allowed[0].value if allowed else ""
+
+
+@dataclass(frozen=True)
+class Staff:
+    """An Ausbilder or Betreuer of the report, with their Vor-/Nachbereitungszeit ("h:mm")."""
+    member: Member
+    role: str  # ROLE_TRAINER or ROLE_CARER
+    vorbereitung: str = ""
+
+    @property
+    def title(self) -> str:
+        return f"{ROLE_LABELS[self.role]} {self.member.name}"
+
+
+@dataclass(frozen=True)
+class VehicleUse:
+    id: str
+    label: str
+    km: str = ""
+
+
+@dataclass(frozen=True)
+class ReportDraft:
+    """A validated report, ready to be entered into feueron."""
+    abteilung: str
+    beginn: dt.datetime
+    ende: dt.datetime
+    topic: Topic
+    art: str = ""
+    place_id: str = ""
+    objekt: str = ""
+    plz: str = ""
+    ort: str = ""
+    strasse: str = ""
+    hausnr: str = ""
+    modul: str = ""
+    lerneinheit: str = ""
+    vehicles: tuple[VehicleUse, ...] = ()
+    persons: tuple[Member, ...] = ()
+    staff: tuple[Staff, ...] = ()
+    kurzbericht: str = ""
+    vorkommnisse: str = ""
+    verfasser: str = ""
+
+    @property
+    def trainer(self) -> Member | None:
+        """The first Ausbilder: feueron's "Ausgebildet durch" of the Lerneinheit."""
+        return next((s.member for s in self.staff if s.role == ROLE_TRAINER), None)
+
+
+@dataclass(frozen=True)
+class ReportResult:
+    """Outcome of entering a report: its number and the parts that could not be entered."""
+    number: str
+    missing: tuple[str, ...] = ()
+    session_ended: bool = False  # feueron's session ended while entering the report
+
+
+# --- formatting for feueron's form fields -------------------------------------
+
+def de_date(d: dt.date) -> str:
+    return d.strftime("%d.%m.%Y")
+
+
+def de_time(t: dt.datetime) -> str:
+    return t.strftime("%H:%M")
+
+
+# --- validation ---------------------------------------------------------------
+
+def clean_text(raw: str | None, limit: int, multiline: bool = False) -> str:
+    """NFC, no control characters (newlines only where allowed), trimmed."""
+    if not raw:
+        return ""
+    text = unicodedata.normalize("NFC", raw).replace("\r\n", "\n").replace("\r", "\n")
+    keep = {"\n"} if multiline else set()
+    text = "".join(ch if ch in keep or unicodedata.category(ch)[0] != "C" else " " for ch in text)
+    if multiline:
+        text = "\n".join(" ".join(line.split()) for line in text.split("\n"))
+        text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    else:
+        text = " ".join(text.split())
+    return text[:limit]
+
+
+def _parse_date(raw: str) -> dt.date | None:
+    try:
+        return dt.date.fromisoformat(raw.strip())
+    except ValueError:
+        return None
+
+
+def _parse_time(raw: str) -> dt.time | None:
+    m = re.fullmatch(r"([01]?\d|2[0-3]):([0-5]\d)", raw.strip())
+    return dt.time(int(m.group(1)), int(m.group(2))) if m else None
+
+
+def parse_duration(raw: str) -> str | None:
+    """Vor-/Nachbereitungszeit as feueron takes it ("hh:mm"); "" when empty, None when invalid.
+
+    Accepts "1:30", "01:30", "1,5"/"1.5" (hours) and plain minutes ("90").
+    """
+    text = raw.strip()
+    if not text:
+        return ""
+    if m := re.fullmatch(r"(\d{1,2}):([0-5]\d)", text):
+        minutes = int(m.group(1)) * 60 + int(m.group(2))
+    elif m := re.fullmatch(r"(\d{1,2})[,.](\d{1,2})", text):
+        minutes = round(float(f"{m.group(1)}.{m.group(2)}") * 60)
+    elif text.isdigit() and len(text) <= 4:
+        minutes = int(text)
+    else:
+        return None
+    if minutes > VORBEREITUNG_MAX_MINUTES:
+        return None
+    return "" if minutes == 0 else f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+def validate_draft(
+    get: Callable[[str], str],
+    getlist: Callable[[str], list[str]],
+    options: ReportOptions,
+    topics: Iterable[Topic],
+    members: Iterable[Member],
+    today: dt.date | None = None,
+) -> tuple[ReportDraft | None, dict[str, str]]:
+    """Check the submitted form against what feueron offers. Returns (draft, errors)."""
+    today = today or dt.date.today()
+    errors: dict[str, str] = {}
+
+    abteilung = get("abteilung")
+    if abteilung not in {c.value for c in options.report_abteilungen}:
+        errors["abteilung"] = "Bitte eine Abteilung wählen."
+
+    datum = _parse_date(get("datum"))
+    earliest = dt.date(today.year - 5, today.month, min(today.day, 28 if today.month == 2 else 31))
+    if datum is None or not (earliest <= datum <= today + dt.timedelta(days=366)):
+        errors["datum"] = "Bitte ein gültiges Datum angeben."
+    von, bis = _parse_time(get("beginn")), _parse_time(get("ende"))
+    if von is None:
+        errors["beginn"] = "Bitte die Uhrzeit für den Beginn angeben (hh:mm)."
+    if bis is None:
+        errors["ende"] = "Bitte die Uhrzeit für das Ende angeben (hh:mm)."
+    beginn = ende = None
+    if datum and von and bis:
+        beginn = dt.datetime.combine(datum, von)
+        ende = dt.datetime.combine(datum, bis)
+        if ende <= beginn:  # e.g. 19:00–01:00: the service ended after midnight
+            ende += dt.timedelta(days=1)
+
+    topic_by_key = {t.key: t for t in topics}
+    topic = topic_by_key.get(get("thema"))
+    if topic is None:
+        errors["thema"] = "Bitte Dienstart und Thema wählen."
+
+    art = get("art")
+    if art and art not in {c.value for c in options.arten}:
+        errors["art"] = "Ungültige Art."
+
+    place_id = get("ort_id")
+    if place_id and place_id not in {c.value for c in options.places}:
+        errors["ort_id"] = "Ungültiger Ort."
+    plz = get("plz").strip()
+    if plz and not (plz.isdigit() and len(plz) <= PLZ_MAX):
+        errors["plz"] = "Die PLZ besteht nur aus Ziffern."
+
+    modul = get("modul")
+    if modul and modul not in {c.value for c in options.module}:
+        errors["modul"] = "Ungültiges Ausbildungsmodul."
+    lerneinheit = get("lerneinheit") or (options.lerneinheiten[0].value if options.lerneinheiten else "")
+    if modul and lerneinheit not in {c.value for c in options.lerneinheiten}:
+        errors["lerneinheit"] = "Ungültige Art der Lerneinheit."
+
+    vehicle_by_id = {c.value: c for c in options.vehicles}
+    vehicles: list[VehicleUse] = []
+    for vid in dict.fromkeys(getlist("fahrzeug")):
+        if vid not in vehicle_by_id:
+            errors["fahrzeug"] = "Ungültiges Fahrzeug."
+            continue
+        km = get(f"km_{vid}").strip()
+        if km and not (km.isdigit() and len(km) <= KM_MAX):
+            errors[f"km_{vid}"] = "Kilometer als ganze Zahl angeben."
+        vehicles.append(VehicleUse(vid, vehicle_by_id[vid].label, km.lstrip("0") or ("0" if km else "")))
+    if len(vehicles) > VEHICLES_MAX:
+        errors["fahrzeug"] = "Zu viele Fahrzeuge."
+
+    member_by_id = {m.id: m for m in members}
+    allowed_roles = {c.value for c in roles_for(abteilung)}
+    persons: list[Member] = []
+    staff: list[Staff] = []
+    for pid in dict.fromkeys(getlist("person")):
+        member = member_by_id.get(pid)
+        if member is None:
+            errors["person"] = "Ungültige Person."
+            continue
+        persons.append(member)
+        role = get(f"rolle_{pid}") or ROLE_PARTICIPANT
+        if role not in allowed_roles:
+            errors[f"rolle_{pid}"] = "Ungültige Rolle."
+            continue
+        if role == ROLE_PARTICIPANT:
+            continue
+        vorbereitung = parse_duration(get(f"vn_{pid}"))
+        if vorbereitung is None:
+            errors[f"vn_{pid}"] = "Zeit als h:mm angeben, z. B. 0:30."
+            continue
+        staff.append(Staff(member, role, vorbereitung))
+    if len(persons) > PERSONS_MAX:
+        errors["person"] = "Zu viele Personen."
+    if is_youth(abteilung) and not any(s.role == ROLE_TRAINER for s in staff):
+        errors["ausbilder"] = "Für Jugend- und Kinderfeuerwehr ist mindestens ein Ausbilder nötig."
+
+    if errors or beginn is None or ende is None or topic is None:
+        return None, errors
+    has_place = bool(place_id)
+    return ReportDraft(
+        abteilung=abteilung, beginn=beginn, ende=ende, topic=topic, art=art,
+        place_id=place_id,
+        objekt="" if has_place else clean_text(get("objekt"), SHORT_MAX),
+        plz="" if has_place else plz,
+        ort="" if has_place else clean_text(get("ort"), SHORT_MAX),
+        strasse="" if has_place else clean_text(get("strasse"), SHORT_MAX),
+        hausnr="" if has_place else clean_text(get("hausnr"), 10),
+        modul=modul, lerneinheit=lerneinheit if modul else "",
+        vehicles=tuple(vehicles), persons=tuple(persons), staff=tuple(staff),
+        kurzbericht=clean_text(get("kurzbericht"), TEXT_MAX, multiline=True),
+        vorkommnisse=clean_text(get("vorkommnisse"), TEXT_MAX, multiline=True),
+        verfasser=clean_text(get("verfasser"), VERFASSER_MAX),
+    ), {}
+
+
+# --- parsing feueron's pages ---------------------------------------------------
+
+class _FormParser(HTMLParser):
+    """Collects <select> options and <input> values of a page."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.selects: dict[str, list[tuple[str, str, bool]]] = {}
+        self.inputs_by_name: dict[str, str] = {}
+        self.inputs_by_id: dict[str, str] = {}
+        self._select: str | None = None
+        self._option: list | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        a = {k: v or "" for k, v in attrs}
+        if tag == "select" and a.get("name"):
+            self._select = a["name"]
+            self.selects.setdefault(self._select, [])
+        elif tag == "option" and self._select is not None:
+            self._close_option()
+            self._option = [a.get("value"), [], "selected" in a]
+        elif tag == "input":
+            if a.get("name"):
+                self.inputs_by_name.setdefault(a["name"], a.get("value", ""))
+            if a.get("id"):
+                self.inputs_by_id.setdefault(a["id"], a.get("value", ""))
+
+    def handle_data(self, data: str) -> None:
+        if self._option is not None:
+            self._option[1].append(data)
+
+    def _close_option(self) -> None:
+        if self._option is not None and self._select is not None:
+            value, text, selected = self._option
+            label = " ".join("".join(text).split())
+            self.selects[self._select].append((label if value is None else value, label, selected))
+        self._option = None
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "option":
+            self._close_option()
+        elif tag == "select":
+            self._close_option()
+            self._select = None
+
+
+def parse_form(page_html: str) -> _FormParser:
+    parser = _FormParser()
+    parser.feed(page_html)
+    parser.close()
+    return parser
+
+
+def _choices(form: _FormParser, name: str, keep_empty: bool = False) -> tuple[Choice, ...]:
+    return tuple(Choice(v, label) for v, label, _ in form.selects.get(name, [])
+                 if keep_empty or v.strip())
+
+
+def _selected(form: _FormParser, name: str) -> str:
+    options = form.selects.get(name, [])
+    for value, _, selected in options:
+        if selected:
+            return value
+    return options[0][0] if options else ""
+
+
+def options_from_new_form(page_html: str) -> ReportOptions | None:
+    """Read the choices from feueron's "new report" page; None if it is not that page."""
+    form = parse_form(page_html)
+    if "dbuAbteilung" not in form.selects or "fwk" not in form.inputs_by_name:
+        return None
+    lerneinheiten = _choices(form, "selectedLerneinheitArt") or tuple(
+        Choice(v, label) for v, label in DEFAULT_LERNEINHEITEN)
+    return ReportOptions(
+        fwk=form.inputs_by_name["fwk"],
+        organisation=form.inputs_by_id.get("fwkName", ""),
+        abteilungen=_choices(form, "dbuAbteilung"),
+        abteilung=_selected(form, "dbuAbteilung"),
+        arten=_choices(form, "dbuArt"),
+        module=_choices(form, "selectedAusbildungsmodulId"),
+        lerneinheiten=lerneinheiten,
+    )
+
+
+_TOPIC_ROW = re.compile(r"""select\(\s*'((?:[^'\\]|\\.)*)'\s*,\s*'((?:[^'\\]|\\.)*)'\s*\)""")
+
+
+def _js_uri_decode(text: str) -> str:
+    """Like JavaScript's decodeURIComponent (no "+" to space)."""
+    from urllib.parse import unquote
+    return unquote(text.replace("\\'", "'"))
+
+
+def topics_from_menu(page_html: str) -> tuple[Topic, ...]:
+    """Dienstart/Thema pairs of feueron's kombimenu popup, in feueron's order."""
+    seen: dict[str, Topic] = {}
+    for m in _TOPIC_ROW.finditer(html.unescape(page_html)):
+        dienstart = _js_uri_decode(m.group(1)).strip()
+        thema = _js_uri_decode(m.group(2)).strip()
+        if dienstart and thema:
+            t = Topic(dienstart, thema)
+            seen.setdefault(t.key, t)
+    return tuple(seen.values())
+
+
+def _rows(data: Any) -> list[dict]:
+    rows = data.get("rows") if isinstance(data, dict) else None
+    return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+
+def _id(row: dict) -> str:
+    value = str(row.get("id", "")).strip()
+    return value if value.isdigit() and len(value) <= 12 else ""
+
+
+def _text(value: Any) -> str:
+    return " ".join(str(value).split()) if value not in (None, "") else ""
+
+
+def members_from_json(data: Any) -> tuple[Member, ...]:
+    """Rows of the person picker: {nachname, vorname, geburt, id}, sorted by name."""
+    out = []
+    for r in _rows(data):
+        if not _id(r):
+            continue
+        born = None
+        raw = _text(r.get("geburt"))[:10]
+        if raw:
+            try:
+                born = dt.date.fromisoformat(raw)
+            except ValueError:
+                born = None
+        out.append(Member(_id(r), _text(r.get("vorname")), _text(r.get("nachname")), born))
+    return tuple(sorted(out, key=lambda m: (m.nachname.casefold(), m.vorname.casefold(), m.id)))
+
+
+def vehicles_from_json(data: Any) -> tuple[Choice, ...]:
+    """Rows of the vehicle picker: {listCaption, typBezeichnung, id}."""
+    out = [Choice(_id(r), _text(r.get("listCaption")) or _text(r.get("typBezeichnung")))
+           for r in _rows(data) if _id(r)]
+    return tuple(sorted(out, key=lambda c: c.label.casefold()))
+
+
+def places_from_json(data: Any) -> tuple[Choice, ...]:
+    """Rows of the address picker: {name1, fwk: {label}, id}."""
+    out = []
+    for r in _rows(data):
+        if not _id(r) or not _text(r.get("name1")):
+            continue
+        fwk = r.get("fwk")
+        owner = _text(fwk.get("label")) if isinstance(fwk, dict) else ""
+        out.append(Choice(_id(r), _text(r.get("name1")) + (f" ({owner})" if owner else "")))
+    return tuple(sorted(out, key=lambda c: c.label.casefold()))
+
+
+def entry_ids_by_label(page_html: str) -> dict[str, list[str]]:
+    """Person entries of a report on feueron's Personen page: "Nachname, Vorname" -> entry ids."""
+    out: dict[str, list[str]] = {}
+    for value, label, _ in parse_form(page_html).selects.get("selectedAusbildungsleiterId", []):
+        if value.isdigit():
+            out.setdefault(label, []).append(value)
+    return out
+
+
+def report_number(page_html: str) -> str:
+    """The report's number ("2026-41") from its edit inputs or, in read mode, from the page text."""
+    form = parse_form(page_html)
+    year = form.inputs_by_name.get("berichtnrJahr", "").strip()
+    number = form.inputs_by_name.get("berichtnr", "").strip()
+    if year.isdigit() and number.isdigit():
+        return f"{year}-{number}"
+    text = re.sub(r"<script\b.*?</script>|<style\b.*?</style>", " ", page_html, flags=re.S | re.I)
+    text = html.unescape(re.sub(r"<[^>]+>", " ", text))
+    m = re.search(DBU_NR_TEXT, text)
+    return f"{m.group(1)}-{m.group(2)}" if m else ""

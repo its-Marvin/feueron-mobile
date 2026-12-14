@@ -1,0 +1,258 @@
+"""Dienstbericht routes with the fake gateway."""
+import re
+
+from .conftest import csrf_from, login
+from .fakes import REPORT_TOPICS
+
+ABT = "Einsatzabteilung FF"
+
+
+def _form(client):
+    page = client.get("/dienstbericht/neu")
+    assert page.status_code == 200
+    token = re.search(r'name="report_token" value="([^"]+)"', page.text).group(1)
+    return page, {"csrf_token": csrf_from(page.text), "report_token": token, "abteilung": ABT,
+                  "datum": "2026-12-13", "beginn": "19:00", "ende": "21:00",
+                  "thema": REPORT_TOPICS[ABT][1].key}
+
+
+def test_report_pages_need_login(client):
+    assert client.get("/dienstbericht/neu").headers["location"] == "/login"
+    assert client.post("/dienstbericht", data={}).headers["location"] == "/login"
+
+
+def test_form_shows_choices_from_feueron(client):
+    login(client)
+    page, _ = _form(client)
+    html = page.text
+    assert "Musterdorf, OF" in html
+    assert 'href="/dienstbericht/neu"' in html  # main navigation
+    assert ">Einsatzübung – Technische Hilfeleistung</option>" in html  # Dienstart and Thema together
+    # only report Abteilungen can be chosen; the others are there to add people from
+    abt_select = re.search(r'<select name="abteilung".*?</select>', html, re.S).group(0)
+    assert "Musikzug" not in abt_select and "Jugendfeuerwehr" in abt_select
+    more = re.search(r'<select name="weitere".*?</select>', html, re.S).group(0)
+    assert "Musikzug" in more and "Einsatzabteilung FF" not in more
+    assert re.search(r'<option value="A"\s*>Ausbilder</option>', html)
+    assert not re.search(r'<option value="B"\s*>Betreuer', html)  # no Betreuer outside JF/KF
+    assert 'src="/static/js/report.js"' in html
+    assert "MD_HLF - 14-44-1" in html and "Feuerwehrhaus Musterdorf" in html
+    assert "Mustermann, Max" in html and "Jung, Lena" not in html
+    assert 'value="Max Mustermann"' in html  # Verfasser preset with the feueron user
+    assert "MGA - 5.1 Erste Hilfe" in html
+
+
+def test_changing_abteilung_reloads_topics_and_people(client):
+    login(client)
+    part = client.get("/dienstbericht/abteilung", params={"abteilung": "Jugendfeuerwehr"},
+                      headers={"HX-Request": "true"})
+    assert part.status_code == 200
+    assert 'id="thema-feld"' in part.text and "(DJF-Statistik)" in part.text
+    assert 'id="personen" hx-swap-oob="true"' in part.text and "Jung, Lena" in part.text
+    assert "Mustermann" not in part.text
+    assert re.search(r'<option value="B"\s*>Betreuer</option>', part.text)  # JF has Betreuer
+    # JF: the "JFW und Betreuer/innen" group is always offered, without people listed twice
+    assert "<h3>JFW und Betreuer/innen</h3>" in part.text and "Jugendwart, Jan" in part.text
+    assert part.text.count("Jung, Lena") == 1
+    assert 'name="weitere_abteilung" value="JFW' not in part.text
+    # unknown names fall back to feueron's default Abteilung
+    part = client.get("/dienstbericht/abteilung", params={"abteilung": "<script>"})
+    assert "Mustermann, Max" in part.text and "<script>" not in part.text
+
+
+def test_report_is_entered(client, gateway):
+    login(client)
+    _, data = _form(client)
+    data.update({"fahrzeug": ["502"], "km_502": "7", "person": ["11", "12"],
+                 "rolle_11": "A", "vn_11": "0:30", "rolle_12": "A", "vn_12": "",
+                 "modul": "13", "lerneinheit": "PRAXIS", "kurzbericht": "Knoten geübt",
+                 "verfasser": "Max Mustermann"})
+    resp = client.post("/dienstbericht", data=data)
+    assert resp.status_code == 200
+    assert "Bericht <strong>2026-42</strong> steht jetzt in feueron" in resp.text
+    draft = gateway.sessions[0].reports[0]
+    assert draft.topic.thema == "Technische Hilfeleistung"
+    assert [p.id for p in draft.persons] == ["11", "12"]
+    assert [(st.member.id, st.vorbereitung) for st in draft.staff] == [("11", "00:30"), ("12", "")]
+    assert "Vor-/Nachbereitung 00:30" in resp.text
+    assert draft.vehicles[0].km == "7" and draft.modul == "13"
+    assert draft.kurzbericht == "Knoten geübt"
+
+
+def test_form_is_only_entered_once(client, gateway):
+    login(client)
+    _, data = _form(client)
+    assert client.post("/dienstbericht", data=data).status_code == 200
+    again = client.post("/dienstbericht", data=data)
+    assert again.status_code == 409 and "schon abgeschickt" in again.text
+    assert len(gateway.sessions[0].reports) == 1
+
+
+def test_invalid_input_keeps_the_form(client, gateway):
+    login(client)
+    _, data = _form(client)
+    data.update({"thema": "Gibt||es nicht", "kurzbericht": "Mein Text", "person": ["12"]})
+    resp = client.post("/dienstbericht", data=data)
+    assert resp.status_code == 422
+    assert "Bitte Dienstart und Thema wählen." in resp.text
+    assert "Mein Text" in resp.text
+    assert re.search(r'value="12" checked', resp.text)
+    assert gateway.sessions[0].reports == []
+    # the same token is still usable after fixing the input
+    data["thema"] = REPORT_TOPICS[ABT][0].key
+    assert client.post("/dienstbericht", data=data).status_code == 200
+
+
+def test_missing_parts_are_listed(client, gateway):
+    login(client)
+    gateway.sessions[0].report_outcome = "missing"
+    _, data = _form(client)
+    resp = client.post("/dienstbericht", data=data)
+    assert resp.status_code == 200
+    assert "Nicht alles konnte eingetragen werden" in resp.text
+    assert "<li>Personen</li>" in resp.text and "<li>Abschluss</li>" in resp.text
+
+
+def test_report_not_saved_shows_reason_and_keeps_input(client, gateway):
+    login(client)
+    gateway.sessions[0].report_outcome = "not_saved"
+    _, data = _form(client)
+    data["kurzbericht"] = "Mein Text"
+    resp = client.post("/dienstbericht", data=data)
+    assert resp.status_code == 502
+    assert "feueron hat den Bericht nicht gespeichert. feueron meldet: Beginn fehlt" in resp.text
+    assert "Mein Text" in resp.text
+
+
+def test_unclear_outcome_warns_before_sending_again(client, gateway):
+    login(client)
+    gateway.sessions[0].report_outcome = "unavailable"
+    _, data = _form(client)
+    resp = client.post("/dienstbericht", data=data)
+    assert resp.status_code == 502 and "bevor du ihn noch einmal sendest" in resp.text
+
+
+def test_csrf_is_checked(client, gateway):
+    login(client)
+    _, data = _form(client)
+    data["csrf_token"] = "falsch"
+    assert client.post("/dienstbericht", data=data).status_code == 400
+    assert gateway.sessions[0].reports == []
+
+
+def test_no_permission(client, gateway):
+    gateway.next_mode = "denied"
+    login(client)
+    page = client.get("/dienstbericht/neu")
+    assert page.status_code == 403 and "keine Dienstberichte anlegen" in page.text
+
+
+def test_expired_feueron_session_ends_app_session(client, gateway):
+    gateway.next_mode = "expired"
+    login(client)
+    resp = client.get("/dienstbericht/neu")
+    assert resp.headers["location"] == "/login?grund=abgelaufen"
+
+
+def test_people_of_another_abteilung(client, gateway):
+    login(client)
+    part = client.get("/dienstbericht/weitere", params={"abteilung": ABT, "weitere": "Musikzug"},
+                      headers={"HX-Request": "true"})
+    assert part.status_code == 200
+    assert 'name="weitere_abteilung" value="Musikzug"' in part.text
+    assert "Posaune, Paul" in part.text
+    assert "Musterfrau" not in part.text  # already listed with the main Abteilung
+    # unknown or the main Abteilung itself: nothing
+    for name in ("<script>", ABT):
+        part = client.get("/dienstbericht/weitere", params={"abteilung": ABT, "weitere": name})
+        assert part.status_code == 200 and part.text.strip() == ""
+
+    _, data = _form(client)
+    data.update({"weitere_abteilung": "Musikzug", "person": ["31", "11"], "rolle_31": "A",
+                 "vn_31": "1:00"})
+    resp = client.post("/dienstbericht", data=data)
+    assert resp.status_code == 200
+    draft = gateway.sessions[0].reports[0]
+    assert [p.id for p in draft.persons] == ["31", "11"]
+    assert draft.staff[0].member.name == "Paul Posaune"
+
+
+def test_people_of_another_abteilung_need_that_abteilung(client, gateway):
+    login(client)
+    _, data = _form(client)
+    data.update({"person": ["31"]})  # Musikzug was not loaded
+    resp = client.post("/dienstbericht", data=data)
+    assert resp.status_code == 422 and "Ungültige Person." in resp.text
+    # after a failed check the loaded Abteilung and the choices stay on the form
+    data.update({"weitere_abteilung": "Musikzug", "person": ["31"], "vn_31": "x", "rolle_31": "A"})
+    resp = client.post("/dienstbericht", data=data)
+    assert resp.status_code == 422
+    assert 'name="weitere_abteilung" value="Musikzug"' in resp.text
+    assert re.search(r'value="31" checked', resp.text)
+    assert "Zeit als h:mm angeben" in resp.text
+    assert '<option value="Musikzug" disabled>' in resp.text
+    assert gateway.sessions[0].reports == []
+
+
+def test_youth_staff_group_can_be_ausbilder(client, gateway):
+    login(client)
+    _, data = _form(client)
+    assert "JFW und Betreuer/innen" not in client.get("/dienstbericht/neu").text  # not for the EA
+    data.update({"abteilung": "Jugendfeuerwehr", "thema": REPORT_TOPICS["Jugendfeuerwehr"][0].key,
+                 "person": ["21", "41"], "rolle_41": "B", "vn_41": "0:45"})
+    resp = client.post("/dienstbericht", data=data)
+    assert resp.status_code == 422  # a Betreuer alone is not enough
+    assert "mindestens ein Ausbilder" in resp.text
+    data.update({"person": ["21", "41", "22"], "rolle_22": "A"})
+    resp = client.post("/dienstbericht", data=data)
+    assert resp.status_code == 200
+    draft = gateway.sessions[0].reports[0]
+    assert [p.id for p in draft.persons] == ["21", "41", "22"]
+    assert (draft.staff[0].member.name, draft.staff[0].role) == ("Jan Jugendwart", "B")
+
+
+def test_people_already_loaded_are_not_offered_again(client):
+    login(client)
+    part = client.get("/dienstbericht/weitere", params=[
+        ("abteilung", ABT), ("weitere", "Besondere Abteilung"), ("weitere_abteilung", "Musikzug")])
+    assert "Besonders, Bernd" in part.text and "Posaune" not in part.text  # Paul came with Musikzug
+    # an Abteilung that is already on the form is not loaded twice
+    part = client.get("/dienstbericht/weitere", params=[
+        ("abteilung", ABT), ("weitere", "Musikzug"), ("weitere_abteilung", "Musikzug")])
+    assert part.text.strip() == ""
+
+
+def test_validation_error_keeps_the_form_token(client, gateway):
+    login(client)
+    _, data = _form(client)
+    data["thema"] = "Gibt||es nicht"
+    resp = client.post("/dienstbericht", data=data)
+    assert resp.status_code == 422
+    assert f'name="report_token" value="{data["report_token"]}"' in resp.text
+
+
+def test_used_token_is_rejected_before_validation(client, gateway):
+    login(client)
+    _, data = _form(client)
+    assert client.post("/dienstbericht", data=data).status_code == 200
+    data["thema"] = "Gibt||es nicht"  # an old form, sent again with other input
+    resp = client.post("/dienstbericht", data=data)
+    assert resp.status_code == 409 and 'name="report_token"' not in resp.text
+
+
+def test_report_choices_check_that_feueron_session_lives(client, gateway):
+    login(client)
+    assert client.get("/dienstbericht/neu").status_code == 200  # choices now cached
+    gateway.sessions[0].mode = "expired"
+    resp = client.get("/dienstbericht/abteilung", params={"abteilung": "Jugendfeuerwehr"})
+    assert resp.headers["location"] == "/login?grund=abgelaufen"
+
+
+def test_session_end_while_entering_shows_number_and_logs_out(client, gateway):
+    login(client)
+    gateway.sessions[0].report_outcome = "ended"
+    _, data = _form(client)
+    resp = client.post("/dienstbericht", data=data)
+    assert resp.status_code == 200
+    assert "2026-42" in resp.text and "neu an" in resp.text
+    assert client.get("/dienstbericht/neu").headers["location"].startswith("/login")

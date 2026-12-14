@@ -6,6 +6,7 @@ from .errors import (
     FeueronUnavailable,
     LoginFailed,
     NotFound,
+    ReportNotSaved,
     SessionExpired,
 )
 from .persons import PersonDetail, PersonSummary
@@ -22,5 +23,6 @@ __all__ = [
     "LoginFailed",
     "PersonSummary",
     "PlaywrightFeueronGateway",
+    "ReportNotSaved",
     "SessionExpired",
 ]

@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}Dienstbericht – feueron mobil{% endblock %}
+{% block content %}
+{% if result is none %}
+<h1 class="page-title">Bereits gesendet</h1>
+<p class="alert" role="status">Dieses Formular wurde schon abgeschickt. Damit der Bericht nicht doppelt
+  in feueron steht, wurde es nicht noch einmal gesendet.</p>
+{% else %}
+<h1 class="page-title">Dienstbericht angelegt</h1>
+<section class="card section">
+  <p class="done">Bericht <strong>{{ result.number or "(ohne Nummer)" }}</strong> steht jetzt in feueron.</p>
+  <dl class="facts">
+    <dt>Dienst</dt><dd>{{ draft.topic.dienstart }} – {{ draft.topic.thema }}</dd>
+    <dt>Zeit</dt><dd>{{ draft.beginn.strftime("%d.%m.%Y %H:%M") }} – {{ draft.ende.strftime("%H:%M") }}</dd>
+    <dt>Abteilung</dt><dd>{{ draft.abteilung }}</dd>
+    {% if draft.vehicles %}<dt>Fahrzeuge</dt><dd>{{ draft.vehicles|length }}</dd>{% endif %}
+    <dt>Personen</dt><dd>{{ draft.persons|length }}</dd>
+    {% for st in draft.staff %}<dt>{{ "Ausbilder" if st.role == "A" else "Betreuer" }}</dt><dd>{{ st.member.name }}{% if st.vorbereitung %} · Vor-/Nachbereitung {{ st.vorbereitung }}{% endif %}</dd>{% endfor %}
+  </dl>
+</section>
+{% if result.missing %}
+<section class="alert alert-error" role="alert">
+  <p><strong>Nicht alles konnte eingetragen werden.</strong> Bitte in feueron ergänzen:</p>
+  <ul>{% for part in result.missing %}<li>{{ part }}</li>{% endfor %}</ul>
+</section>
+{% endif %}
+{% endif %}
+{% if session_ended %}
+<p class="alert" role="status">Deine feueron-Sitzung ist dabei abgelaufen. Bitte melde dich für den nächsten
+  Bericht neu an.</p>
+<p class="stack"><a class="btn-primary btn-block btn-link" href="/login">Neu anmelden</a></p>
+{% else %}
+<p class="stack">
+  <a class="btn-primary btn-block btn-link" href="/dienstbericht/neu">Weiteren Bericht anlegen</a>
+</p>
+{% endif %}
+{% endblock %}

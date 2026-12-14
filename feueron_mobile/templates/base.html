@@ -13,6 +13,7 @@
   <link rel="apple-touch-icon" href="/static/icons/icon.svg">
   <link rel="stylesheet" href="/static/css/app.css">
   <script src="/static/js/htmx.min.js" integrity="sha384-HGfztofotfshcF7+8n44JQL2oJmowVChPTg48S+jvZoztPfvwD79OC/LTtG6dMp+" defer></script>
+  {% block scripts %}{% endblock %}
 </head>
 <body>
   <header class="topbar">
@@ -21,6 +22,10 @@
       <span>feueron <em>mobil</em></span>
     </a>
     {% if session %}
+    <nav class="mainnav" aria-label="Bereiche">
+      <a href="/personen">Personen</a>
+      <a href="/dienstbericht/neu">Dienstbericht</a>
+    </nav>
     <form method="post" action="/logout" class="logout">
       <input type="hidden" name="csrf_token" value="{{ session.csrf_token }}">
       <button type="submit" class="btn-ghost" title="Abmelden ({{ session.username }})">Abmelden</button>
