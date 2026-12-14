@@ -37,10 +37,14 @@ from .feueron.dienstbericht import (
 )
 from .security import (
     LOGIN_CSRF_COOKIE,
+    InFlight,
     LoginThrottle,
     SecurityHeadersMiddleware,
+    client_key,
+    install_access_log_filter,
     new_token,
     tokens_match,
+    username_key,
 )
 from .sessions import AppSession, SessionStore
 
@@ -74,20 +78,32 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
     gateway = gateway or PlaywrightFeueronGateway(settings)
     store = SessionStore(settings)
     throttle = LoginThrottle(settings.login_max_attempts, settings.login_window_seconds)
+    user_throttle = LoginThrottle(settings.login_max_attempts_per_user,
+                                  settings.login_window_seconds)
+    logins_running = InFlight(limit=1)  # one login at a time per client
+    install_access_log_filter()
 
     # "__Host-" prefix: browser enforces Secure, Path=/ and no Domain attribute.
     prefix = "__Host-" if settings.cookie_secure else ""
     session_cookie = f"{prefix}fm_session"
     login_csrf_cookie = f"{prefix}{LOGIN_CSRF_COOKIE}"
 
+    async def sweep_throttles(interval: float = 60.0) -> None:
+        while True:
+            await asyncio.sleep(interval)
+            throttle.purge()
+            user_throttle.purge()
+
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
         await gateway.start()
         janitor = asyncio.create_task(store.run_janitor())
+        sweeper = asyncio.create_task(sweep_throttles())
         try:
             yield
         finally:
             janitor.cancel()
+            sweeper.cancel()
             await store.close_all()
             await gateway.stop()
 
@@ -98,6 +114,7 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
     templates.env.filters["date_de"] = lambda d: d.strftime("%d.%m.%Y") if isinstance(d, dt.date) else ""
     app.state.store = store
     app.state.throttle = throttle
+    app.state.user_throttle = user_throttle
 
     # --- helpers --------------------------------------------------------------
     def set_cookie(resp: Response, name: str, value: str, max_age: int | None = None) -> None:
@@ -128,9 +145,6 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         if session is None:
             raise NotAuthenticated()
         return session
-
-    def client_key(request: Request) -> str:
-        return request.client.host if request.client else "unknown"
 
     # --- error mapping -----------------------------------------------------------
     @app.exception_handler(RequestValidationError)
@@ -192,40 +206,68 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
     ) -> Response:
         if not tokens_match(csrf_token, request.cookies.get(login_csrf_cookie)):
             return login_page(request, "Sitzung abgelaufen, bitte erneut versuchen.", 400)
-        key = client_key(request)
+        key = client_key(request.client.host if request.client else None)
         username = username.strip()
         if not username or not password or len(username) > USERNAME_MAX \
                 or len(password) > PASSWORD_MAX:
             return login_page(request, "Bitte Benutzername und Passwort eingeben.", 400, username)
-        # Both checks reserve before the first await, so concurrent requests can't slip past them.
-        if not throttle.reserve(key):
-            return login_page(request, "Zu viele Fehlversuche. Bitte später erneut versuchen.",
+        user = username_key(username)
+        # All checks reserve before the first await, so concurrent requests can't slip past them.
+        if not logins_running.acquire(key):
+            return login_page(request, "Es läuft schon eine Anmeldung. Bitte kurz warten.",
                               429, username)
-        if not store.reserve():
-            await store.purge_expired()
-            if not store.reserve():
-                throttle.release(key)
-                return login_page(request, "Zurzeit sind zu viele Nutzer angemeldet.", 503, username)
-
         try:
+            # per client and per account: rotating addresses doesn't help against the second
+            by_client = throttle.reserve(key)
+            if by_client is None:
+                return login_page(request, "Zu viele Fehlversuche. Bitte später erneut versuchen.",
+                                  429, username)
+            by_user = user_throttle.reserve(user)
+            if by_user is None:
+                throttle.release(key, by_client)
+                return login_page(request, "Zu viele Fehlversuche. Bitte später erneut versuchen.",
+                                  429, username)
+
+            def give_back() -> None:  # this attempt didn't count
+                throttle.release(key, by_client)
+                user_throttle.release(user, by_user)
+
+            if not store.reserve():
+                await store.purge_expired()
+                if not store.reserve():
+                    give_back()
+                    return login_page(request, "Zurzeit sind zu viele Nutzer angemeldet.", 503,
+                                      username)
             try:
-                feueron = await gateway.login(username, password)
-            except LoginFailed:
-                log.info("login failed from %s", key)
-                return login_page(request, "Anmeldung bei feueron fehlgeschlagen. "
-                                           "Benutzername oder Passwort prüfen.", 401, username)
-            except FeueronUnavailable as exc:
-                throttle.release(key)
-                # no traceback: a chained Playwright error could contain form values
-                log.warning("feueron unavailable during login: %s", exc)
-                return login_page(request, "feueron ist gerade nicht erreichbar.", 502, username)
-            except BaseException:
-                throttle.release(key)
-                raise
-            throttle.reset(key)
-            session = store.create(username, feueron, reserved=True)
+                try:
+                    feueron = await gateway.login(username, password)
+                except LoginFailed:
+                    throttle.failed(by_client)
+                    user_throttle.failed(by_user)
+                    log.info("login failed from %s", key)
+                    return login_page(request, "Anmeldung bei feueron fehlgeschlagen. "
+                                               "Benutzername oder Passwort prüfen.", 401, username)
+                except FeueronUnavailable as exc:
+                    give_back()
+                    # no traceback: a chained Playwright error could contain form values
+                    log.warning("feueron unavailable during login: %s", exc)
+                    return login_page(request, "feueron ist gerade nicht erreichbar.", 502,
+                                      username)
+                except BaseException:
+                    give_back()
+                    raise
+                # other clients' logins for this account that still run keep counting
+                throttle.succeeded(key, by_client)
+                user_throttle.succeeded(user, by_user)
+                session = store.create(username, feueron, reserved=True)
+                # the reservations hold until the evicted browser contexts are closed,
+                # so this client can't start new ones while old ones are still closing
+                if ended := await store.limit_user(session):
+                    log.info("ended %d older session(s) of the same account", ended)
+            finally:
+                store.release()
         finally:
-            store.release()
+            logins_running.release(key)
 
         resp = RedirectResponse("/personen", status_code=303)
         set_cookie(resp, session_cookie, session.id)  # session cookie: no max_age

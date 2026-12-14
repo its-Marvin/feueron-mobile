@@ -2,7 +2,13 @@ import asyncio
 
 from feueron_mobile.app import clean_query
 from feueron_mobile.config import Settings
-from feueron_mobile.security import LoginThrottle
+from feueron_mobile.security import (
+    DropQueryString,
+    InFlight,
+    LoginThrottle,
+    client_key,
+    username_key,
+)
 from feueron_mobile.sessions import SessionStore
 
 from .conftest import csrf_from, login
@@ -103,12 +109,42 @@ def test_csrf_compare():
 
 def test_throttle_reserve_and_release():
     t = LoginThrottle(2, 60, Clock())
-    assert t.reserve("ip") and t.reserve("ip")
-    assert not t.reserve("ip")  # third attempt refused while the first two still run
-    t.release("ip")
-    assert t.reserve("ip")
-    t.reset("ip")
-    assert not t.blocked("ip")
+    a, b = t.reserve("ip"), t.reserve("ip")
+    assert a and b
+    assert t.reserve("ip") is None  # third attempt refused while the first two still run
+    t.release("ip", a)
+    c = t.reserve("ip")
+    assert c
+    t.succeeded("ip", c)
+    assert t.reserve("ip")  # b still runs and counts; c is gone
+    assert t.blocked("ip")
+
+
+def test_throttle_release_takes_back_that_attempt():
+    """An attempt given back late must not remove a newer, real failure."""
+    clock = Clock()
+    t = LoginThrottle(2, 60, clock)
+    early = t.reserve("user")
+    clock.t += 30
+    late = t.reserve("user")
+    t.failed(late)
+    t.release("user", early)  # the early one timed out: feueron unreachable
+    clock.t += 31  # the early one would be out of the window by now, the failure is not
+    assert len(t._failures["user"]) == 1 and t._failures["user"][0] is late
+    clock.t += 30
+    assert not t.blocked("user") and "user" not in t._failures
+
+
+def test_success_keeps_attempts_that_still_run():
+    t = LoginThrottle(3, 60, Clock())
+    t.fail("user")
+    running = t.reserve("user")
+    mine = t.reserve("user")
+    t.succeeded("user", mine)
+    # the earlier failure is forgotten, the login still running counts on
+    assert list(t._failures["user"]) == [running]
+    t.failed(running)
+    assert list(t._failures["user"]) == [running]
 
 
 def test_clean_query_keeps_whitespace_between_words():
@@ -129,3 +165,72 @@ def test_logout_deletes_secure_session_cookie(client):
     r = client.post("/logout", data={"csrf_token": csrf_from(page.text)})
     deletion = [c for c in r.headers.get_list("set-cookie") if c.startswith("__Host-fm_session=")]
     assert deletion and "Secure" in deletion[0] and "Max-Age=0" in deletion[0]
+
+
+def test_client_key_groups_ipv6_by_64_network():
+    assert client_key("203.0.113.9") == "203.0.113.9"
+    assert client_key("2001:db8:1:2::1") == client_key("2001:db8:1:2:ffff::42") == "2001:db8:1:2::/64"
+    assert client_key("2001:db8:1:3::1") != client_key("2001:db8:1:2::1")
+    assert client_key("::ffff:203.0.113.9") == "203.0.113.9"  # IPv4 seen through an IPv6 socket
+    assert client_key(None) == "unknown"
+
+
+def test_username_key_ignores_case_and_spacing():
+    assert username_key(" Max.Muster ") == username_key("max.muster")
+    assert username_key("max") != username_key("maxi")
+
+
+def test_in_flight_counts_per_key():
+    f = InFlight(limit=1)
+    assert f.acquire("a") and not f.acquire("a") and f.acquire("b")
+    f.release("a")
+    assert f.acquire("a")
+    f.release("a"); f.release("a")  # one release too many does no harm
+    assert f.acquire("a")
+
+
+def test_throttle_purge_forgets_old_keys():
+    clock = Clock()
+    t = LoginThrottle(2, 60, clock)
+    t.fail("old")
+    clock.t += 61
+    t.fail("new")
+    t.purge()
+    assert set(t._failures) == {"new"}
+
+
+def test_store_ends_oldest_sessions_of_one_account():
+    async def run():
+        clock = Clock()
+        store = SessionStore(Settings(max_sessions_per_user=2), clock)
+        sessions = []
+        for name in ("max", "MAX", "Max"):  # case does not make another account
+            clock.t += 1
+            s = store.create(name, FakeSession())
+            sessions.append(s)
+            await store.limit_user(s)
+        other = store.create("anna", FakeSession())
+        assert await store.limit_user(other) == 0
+        assert sessions[0].feueron.closed and await store.get(sessions[0].id) is None
+        assert all([await store.get(s.id) for s in sessions[1:]])
+        assert len(store) == 3
+    asyncio.run(run())
+
+
+def test_pending_logins_have_their_own_cap():
+    store = SessionStore(Settings(max_sessions=10, max_pending_logins=2))
+    assert store.reserve() and store.reserve()
+    assert not store.reserve()  # session slots are free, but only two logins may run
+    store.release()
+    assert store.reserve()
+
+
+def test_access_log_drops_query_string():
+    import logging
+    record = logging.LogRecord("uvicorn.access", logging.INFO, __file__, 1,
+                               '%s - "%s %s HTTP/%s" %d',
+                               ("203.0.113.9:5000", "GET", "/personen/suche?q=Mustermann", "1.1", 200),
+                               None)
+    assert DropQueryString().filter(record)
+    assert "Mustermann" not in record.getMessage()
+    assert '"GET /personen/suche HTTP/1.1" 200' in record.getMessage()

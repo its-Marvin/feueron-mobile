@@ -64,6 +64,44 @@ Die App lauscht dann auf `127.0.0.1:8000` und muss **hinter einem HTTPS-Reverse-
 `docker compose pull && docker compose up -d`. Mit `FEUERON_MOBILE_VERSION` in `.env` lässt sich
 eine bestimmte Version festhalten. Es werden keine Daten gespeichert; ein Neustart meldet alle ab.
 
+**Öffentlich erreichbar betreiben** – bitte beachten:
+
+- `FM_TRUSTED_PROXIES` muss **genau** die Adresse des Reverse-Proxys sein, wie der Container sie
+  sieht (bei Docker meist das Gateway des Bridge-Netzes, z. B. `172.17.0.1`), **niemals `*`**.
+  Ist die Einstellung zu weit, kann jeder seine IP fälschen und die Sperre nach Fehlversuchen
+  umgehen. Fehlt der Proxy darin, erscheinen alle Nutzer mit der IP des Proxys – dann sperren
+  fünf falsche Passwörter alle für 15 Minuten aus.
+- Der Port der App selbst darf nur für den Proxy erreichbar sein (Standard `BIND_ADDRESS=127.0.0.1`).
+- Der Proxy muss `X-Forwarded-For` **mit der echten Client-Adresse überschreiben**, nicht den
+  Wert des Clients weiterreichen – sonst kann jeder seine IP selbst wählen. nginx reicht den
+  Header ohne eigene Einstellung unverändert durch; Caddy (`reverse_proxy`) überschreibt ihn von sich aus.
+- Zusätzlich empfiehlt sich ein Ratenlimit für die Anmeldung im Proxy. Beispiel für nginx
+  (`limit_req_zone` gehört in den `http`-Block):
+
+  ```nginx
+  limit_req_zone $binary_remote_addr zone=fm_login:10m rate=10r/m;
+
+  server {
+      # ... listen 443 ssl, server_name, Zertifikate ...
+      proxy_set_header Host $host;
+      proxy_set_header X-Forwarded-For $remote_addr;   # überschreiben, nicht anhängen
+      proxy_set_header X-Forwarded-Proto $scheme;
+
+      location = /login {
+          limit_req zone=fm_login burst=5 nodelay;
+          proxy_pass http://127.0.0.1:8000;
+      }
+      location / {
+          proxy_pass http://127.0.0.1:8000;
+      }
+  }
+  ```
+
+  Bei Caddy geht das Ratenlimit mit dem Plugin `caddy-ratelimit`.
+- Jede Anmeldung startet einen Browser-Kontext. Gleichzeitige Anmeldungen sind begrenzt
+  (`FM_MAX_PENDING_LOGINS`); bei einem Angriff mit sehr vielen Adressen kann die Anmeldung trotzdem
+  zeitweise mit „zu viele Nutzer“ abgewiesen werden. Wer schon angemeldet ist, merkt davon nichts.
+
 Selbst bauen statt herunterladen:
 `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build` (im Ordner `docker/`).
 
@@ -88,7 +126,10 @@ FEUERON_ORGANISATION="Musterstadt, FF" .venv/bin/python -m feueron_mobile
 | `FM_SESSION_IDLE_MINUTES` | `30` | Abmeldung nach so vielen Minuten Inaktivität |
 | `FM_SESSION_MAX_HOURS` | `12` | Maximale Dauer einer Sitzung |
 | `FM_MAX_SESSIONS` | `50` | Maximale Zahl gleichzeitiger Sitzungen (jede braucht RAM) |
-| `FM_LOGIN_MAX_ATTEMPTS` / `FM_LOGIN_WINDOW_SECONDS` | `5` / `900` | Fehlversuche pro IP und Zeitfenster |
+| `FM_MAX_SESSIONS_PER_USER` | `3` | Sitzungen pro feueron-Benutzer; eine neue Anmeldung beendet die älteste |
+| `FM_MAX_PENDING_LOGINS` | `10` | Anmeldungen, die gleichzeitig mit feueron sprechen dürfen |
+| `FM_LOGIN_MAX_ATTEMPTS` / `FM_LOGIN_WINDOW_SECONDS` | `5` / `900` | Fehlversuche pro IP (IPv6: pro /64-Netz) und Zeitfenster |
+| `FM_LOGIN_MAX_ATTEMPTS_PER_USER` | `10` | Fehlversuche pro Benutzername im selben Zeitfenster, über alle IPs |
 | `FM_BROWSER_TIMEOUT_MS` | `20000` | Zeitlimit für einzelne Aktionen in feueron |
 
 Vorlagen: [docker/.env.example](docker/.env.example) für Docker, [.env.example](.env.example) ohne Docker.

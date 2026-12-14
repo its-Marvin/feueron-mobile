@@ -34,12 +34,18 @@ class Settings:
     session_max_hours: int = 12
     #: Upper bound for parallel sessions (each one holds a browser context).
     max_sessions: int = 50
+    #: Sessions one feueron account may hold; a new login ends the oldest one.
+    max_sessions_per_user: int = 3
+    #: Logins talking to feueron at the same time (each starts a browser context).
+    max_pending_logins: int = 10
 
     #: Send cookies only over HTTPS. Disable only for local development.
     cookie_secure: bool = True
 
-    #: Failed login attempts allowed per client IP within the window.
+    #: Failed login attempts allowed per client IP (IPv6: per /64) within the window.
     login_max_attempts: int = 5
+    #: Failed login attempts allowed per username, from all clients together.
+    login_max_attempts_per_user: int = 10
     login_window_seconds: int = 900
 
     @classmethod
@@ -52,7 +58,11 @@ class Settings:
             session_idle_minutes=_int("FM_SESSION_IDLE_MINUTES", cls.session_idle_minutes),
             session_max_hours=_int("FM_SESSION_MAX_HOURS", cls.session_max_hours),
             max_sessions=_int("FM_MAX_SESSIONS", cls.max_sessions),
+            max_sessions_per_user=_int("FM_MAX_SESSIONS_PER_USER", cls.max_sessions_per_user),
+            max_pending_logins=_int("FM_MAX_PENDING_LOGINS", cls.max_pending_logins),
             cookie_secure=_bool("FM_COOKIE_SECURE", cls.cookie_secure),
             login_max_attempts=_int("FM_LOGIN_MAX_ATTEMPTS", cls.login_max_attempts),
+            login_max_attempts_per_user=_int("FM_LOGIN_MAX_ATTEMPTS_PER_USER",
+                                             cls.login_max_attempts_per_user),
             login_window_seconds=_int("FM_LOGIN_WINDOW_SECONDS", cls.login_window_seconds),
         )

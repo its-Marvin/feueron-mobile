@@ -3,7 +3,7 @@
 # (docker/Dockerfile.dockerignore says what stays out of the build context)
 # The Playwright image ships Chromium and its system libraries. Pinned by digest
 # (Dependabot proposes updates); its version must match playwright in
-# requirements-docker.txt, or the installed package won't find its browser.
+# requirements-docker.in, or the installed package won't find its browser.
 FROM mcr.microsoft.com/playwright/python:v1.66.0-noble@sha256:3bf4f79ee1a783259b966e0b6f5ec2275c50090afdcb08b12bb4cc03d53396d0
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -13,11 +13,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-COPY pyproject.toml README.md ./
+# Every dependency pinned with its hashes (docker/requirements-docker.txt, made by
+# pip-compile, see DEVELOPMENT.md): a build installs exactly what was reviewed.
 COPY docker/requirements-docker.txt ./docker/
+RUN pip install --break-system-packages --require-hashes --no-deps -r docker/requirements-docker.txt
+# The app itself runs from /app (python -m finds the package in the working directory).
 COPY feueron_mobile ./feueron_mobile
-RUN pip install --break-system-packages -r docker/requirements-docker.txt . \
-    && rm -rf build ./*.egg-info
 
 # run unprivileged (the user the Playwright image provides). Chromium writes its
 # profile and crash data below HOME, which is the /tmp tmpfs in docker-compose.yml.
