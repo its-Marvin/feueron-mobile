@@ -7,7 +7,9 @@
 
 ## Status
 
-### v0.1 (done)
+Stages 1–5 are released together as **v0.1.0**.
+
+### Stage 1 (done)
 - [x] Login against feueron (organisation fixed by config), credentials never stored
 - [x] Server-side sessions, one isolated browser context each; idle (30 min) / max (12 h) timeout
 - [x] App session ends when feueron session ends (feueron "Timeout" page detected); logout also logs out of feueron
@@ -15,18 +17,18 @@
 - [x] Security baseline: CSP, CSRF, login throttling, hardened cookies, no-store; tests, bandit, pip-audit in CI
 - [x] `tools/discover.py` for attended discovery sessions
 
-### v0.2 (done)
+### Stage 2 (done)
 - [x] Discovery session: login flow and logout URL verified; feueron's internal JSON API found (`/api/personen`, `/api/personen/{id}/stammdaten`, `/api/context-info`)
 - [x] Person search via the API. Improves on feueron: umlaut-insensitive ("Mueller" finds "Müller"), several words in any order, personnel number
 - [x] Person detail page: tap-to-call/mail contacts first, then rank, functions, departments, driver licence class, birthday/age, address
 
-### v0.3 (done)
+### Stage 3 (done)
 - [x] Live test: login, search (incl. first names) and person page work against real feueron
 - [x] Comprehensive person page: every person tab visible to the account (Arten/Abteilungen, Dienstgrade,
       Ausweise, Ehrungen, Abzeichen/Nachweise, Dienststellungen, Persönliche Ausrüstung, Kleiderkammer) plus all
       master data; jump bar, current entries first, empty sections hidden; unknown fields rendered generically
 
-### v0.4 (done)
+### Stage 4 (done)
 - [x] Broader account captured: Ausbildungen, Züge/Gruppen, Tauglichkeiten added
 - [x] Tauglichkeiten: "current status" list, latest validity per kind, expired red, due within 90 days orange
 - [x] Inactive entries (ended Dienststellungen, old Dienstgrade, expired Tauglichkeiten, …) collapsed by default
@@ -38,7 +40,7 @@
 - [x] Image on GHCR (amd64, arm64), published by GitHub releases; hardened compose file in `docker/`
 - [x] Tests on every push and weekly, Dependabot, actions pinned to SHAs
 
-### v0.6 (done)
+### Stage 5 (done)
 - [x] Discovery of feueron's Dienstbuch wizard (three attended sessions; popups and page HTML now recorded)
 - [x] Dienstbericht anlegen: one mobile form instead of five feueron pages, entered page by page in the
       background; Dienstart/Thema and people follow the Abteilung; vehicles with km; Leitung becomes

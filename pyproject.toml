@@ -1,6 +1,6 @@
 [project]
 name = "feueron-mobile"
-version = "0.6.0"
+version = "0.1.0"
 description = "Mobile friendly front end for feueron (volunteer fire departments)"
 license = "MIT"
 requires-python = ">=3.12"
