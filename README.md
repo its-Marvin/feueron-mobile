@@ -23,7 +23,7 @@ Sie funktioniert auf dem Smartphone genauso wie auf Tablet und Desktop.
   Paare, die feueron für die Abteilung anbietet), Ort, Ausbildungsmodul, Fahrzeuge mit Kilometern,
   Teilnehmende (auch aus anderen Abteilungen), beliebig viele Ausbilder und in Jugend- und Kinderfeuerwehr
   Betreuer, jeweils mit Vor-/Nachbereitungszeit (dort stehen die Personen der Gruppe „JFW bzw. KFW und
-  Betreuer/innen“ immer zur Auswahl), Kurzbericht, besondere Vorkommnisse und Verfasser. Den
+  Betreuer/innen“ immer zur Auswahl; mindestens ein Ausbilder ist dort Pflicht), Kurzbericht, besondere Vorkommnisse und Verfasser. Den
   Verfasser merkt sich das Gerät für den nächsten Bericht.
   Die App füllt feueron im Hintergrund Seite für Seite aus und zeigt danach die Berichtsnummer. Klappt ein
   Teil nicht, steht dort, was in feueron noch zu ergänzen ist. Doppelt absenden legt keinen zweiten Bericht an.

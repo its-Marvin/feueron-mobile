@@ -201,7 +201,11 @@ def test_youth_staff_group_can_be_ausbilder(client, gateway):
     data.update({"abteilung": "Jugendfeuerwehr", "thema": REPORT_TOPICS["Jugendfeuerwehr"][0].key,
                  "person": ["21", "41"], "rolle_41": "B", "vn_41": "0:45"})
     resp = client.post("/dienstbericht", data=data)
+    assert resp.status_code == 422  # a Betreuer alone is not enough
+    assert "mindestens ein Ausbilder" in resp.text
+    data.update({"person": ["21", "41", "22"], "rolle_22": "A"})
+    resp = client.post("/dienstbericht", data=data)
     assert resp.status_code == 200
     draft = gateway.sessions[0].reports[0]
-    assert [p.id for p in draft.persons] == ["21", "41"]
+    assert [p.id for p in draft.persons] == ["21", "41", "22"]
     assert (draft.staff[0].member.name, draft.staff[0].role) == ("Jan Jugendwart", "B")

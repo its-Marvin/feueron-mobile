@@ -97,11 +97,21 @@ def test_role_only_counts_for_people_who_took_part():
 def test_betreuer_only_in_youth_abteilungen():
     _, errors = _validate(person=["11"], rolle_11="B")
     assert "rolle_11" in errors
-    draft, errors = _validate(abteilung="Jugendfeuerwehr", thema=REPORT_TOPICS["Jugendfeuerwehr"][0].key,
-                              person=["21"], rolle_21="B", vn_21="1,5")
+    jf = {"abteilung": "Jugendfeuerwehr", "thema": REPORT_TOPICS["Jugendfeuerwehr"][0].key}
+    draft, errors = _validate(**jf, person=["21", "22"], rolle_21="B", vn_21="1,5", rolle_22="A")
     assert errors == {}
     assert draft.staff[0].role == "B" and draft.staff[0].vorbereitung == "01:30"
-    assert draft.trainer is None
+    assert draft.trainer.name == "Tim Trainer"
+
+
+def test_youth_reports_need_an_ausbilder():
+    jf = {"abteilung": "Jugendfeuerwehr", "thema": REPORT_TOPICS["Jugendfeuerwehr"][0].key}
+    assert "ausbilder" in _validate(**jf)[1]
+    assert "ausbilder" in _validate(**jf, person=["21"], rolle_21="B")[1]  # Betreuer is not enough
+    assert "ausbilder" in _validate(**jf, person=["22"])[1]  # Teilnehmer is not enough
+    assert "ausbilder" in _validate(**jf, rolle_22="A")[1]  # role without the tick does not count
+    assert _validate(**jf, person=["22"], rolle_22="A")[1] == {}
+    assert _validate()[1] == {}  # Einsatzabteilung: no Ausbilder needed
 
 
 @pytest.mark.parametrize("raw,expected", [

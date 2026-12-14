@@ -167,7 +167,7 @@ REPORT_TOPICS = {
 }
 REPORT_MEMBERS = {
     "Einsatzabteilung FF": (Member("11", "Max", "Mustermann"), Member("12", "Erika", "Musterfrau")),
-    "Jugendfeuerwehr": (Member("21", "Lena", "Jung"),),
+    "Jugendfeuerwehr": (Member("21", "Lena", "Jung"), Member("22", "Tim", "Trainer")),
     "Musikzug": (Member("31", "Paul", "Posaune"), Member("12", "Erika", "Musterfrau")),
 }
 REPORT_GRUPPEN = {

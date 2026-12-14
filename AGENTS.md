@@ -45,6 +45,7 @@ Requirements from the owner: **no Java**, tests and README required. Security is
 - The Kurzbericht also goes into "Bemerkung" (`dbuBemerkung`) on the first page.
 - JF/KF always also offer the members of Zug/Gruppe "JFW und Betreuer/innen" / "KFW und Betreuer/innen"
   (`STAFF_GRUPPEN`); they are the Ausbilder and Betreuer there.
+- JF/KF reports need at least one Ausbilder (validation error "ausbilder" otherwise).
 
 ## Rules that must not break
 

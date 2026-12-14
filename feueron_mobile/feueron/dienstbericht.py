@@ -344,6 +344,8 @@ def validate_draft(
         staff.append(Staff(member, role, vorbereitung))
     if len(persons) > PERSONS_MAX:
         errors["person"] = "Zu viele Personen."
+    if is_youth(abteilung) and not any(s.role == ROLE_TRAINER for s in staff):
+        errors["ausbilder"] = "Für Jugend- und Kinderfeuerwehr ist mindestens ein Ausbilder nötig."
 
     if errors or beginn is None or ende is None or topic is None:
         return None, errors
