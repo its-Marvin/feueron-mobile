@@ -40,7 +40,7 @@ The routes only talk to the `FeueronGateway`/`FeueronSession` protocols, so test
 | Method | Path | Notes |
 | --- | --- | --- |
 | GET | `/` | Redirects to `/personen` or `/login` |
-| GET/POST | `/login` | Double-submit CSRF cookie; throttled per IP |
+| GET/POST | `/login?weiter=` | Double-submit CSRF cookie; throttled per IP. `weiter`: the page to go back to after the login (only the app's own pages, `security.login_target`) |
 | POST | `/logout` | Session CSRF token; also logs out of feueron |
 | GET | `/personen?q=` | Full page (works without JS) |
 | GET | `/personen/suche?q=` | htmx partial; unauthenticated → `401` + `HX-Redirect` |
@@ -48,7 +48,10 @@ The routes only talk to the `FeueronGateway`/`FeueronSession` protocols, so test
 | GET | `/dienstbericht/neu` | Report form; choices come from feueron (cached 10 min per session) |
 | GET | `/dienstbericht/abteilung?abteilung=` | htmx partial: Dienstart/Thema and people of one Abteilung (people via `hx-swap-oob`) |
 | GET | `/dienstbericht/weitere?abteilung=&weitere=` | htmx partial: people of another Abteilung to add (appended; carries a hidden `weitere_abteilung`) |
-| POST | `/dienstbericht` | Session CSRF token + one-time form token; enters the report into feueron |
+| POST | `/dienstbericht` | Session CSRF token + one-time form token; starts entering the report into feueron in the background, redirects to the progress page |
+| POST | `/dienstbericht/entwurf` | Session CSRF token; the form again, filled in with a draft kept on the device (sent by `report.js` after a new login). Sends nothing to feueron |
+| GET | a POST-only address (`/dienstbericht`, `/dienstbericht/entwurf`, `/logout`) | Opened as a page (reload, old tab): 303 to the form's page (`FORM_PAGES`) or `/`, which leads through the login when needed. Other wrong methods: plain 405 |
+| GET | `/dienstbericht/fortschritt` | Progress while the report is entered (htmx polls it every 2 s, `HX-Redirect` when done); afterwards the outcome, or the form again with the error |
 | GET | `/healthz` | Liveness |
 
 ## Security model
@@ -68,7 +71,9 @@ The routes only talk to the `FeueronGateway`/`FeueronSession` protocols, so test
 
   There is deliberately no global cap on failed logins: an attacker could use it up on purpose and lock everybody out. A flood of logins from very many addresses can still fill the pending slots for as long as it lasts (users who are logged in are not affected); the README recommends a rate limit on `POST /login` in the reverse proxy as a second layer.
 - **Logs**: the uvicorn access log is filtered (`security.DropQueryString`) so query strings, which carry the names searched for, never reach the logs.
-- **Dienstbericht (writes to feueron)**: every value is checked against the choices feueron offered (Abteilung, Dienstart/Thema pair, modules, vehicles, people, places); ids are digits only; free text is NFC-normalised, stripped of control characters and length-limited. Values reach feueron's page only as data arguments of `page.evaluate` (`_FORM_JS`), never built into a script. A one-time token per form stops a double tap or reload from creating the report twice. When feueron's answer is unclear, the user is told to check feueron before sending again. feueron's error text is shown to the user but never logged; logs only say how many parts are missing.
+- **Dienstbericht (writes to feueron)**: every value is checked against the choices feueron offered (Abteilung, Dienstart/Thema pair, modules, vehicles, people, places); ids are digits only; free text is NFC-normalised, stripped of control characters and length-limited. Values reach feueron's page only as data arguments of `page.evaluate` (`_FORM_JS`), never built into a script; a dropdown value the page does not offer stops the step before anything is sent (only the read-only picker searches skip this check). A one-time token per form stops a double tap or reload from creating the report twice. The session keeps the last 5 open and the last 20 used tokens: a used token gets "Bereits gesendet"; a token too old to be known (more forms opened since) brings the form back with a new token, since nothing was sent. When feueron's answer is unclear, the user is told to check feueron before sending again. The result page shows names (people, missing parts) only after checking that feueron's session lives; if feueron does not answer, it shows the report number and that parts are missing, nothing more. feueron's error text is shown to the user but never logged; logs only say how many parts are missing.
+- **Login redirects and drafts**: a page that needs a login sends the user to `/login?weiter=<path>` (the page itself; for htmx requests `HX-Current-URL`; for plain forms the page they belong to, `FORM_PAGES`, since the app sends no Referer). Only the app's own pages are accepted (`login_target`, an allowlist without query strings): no open redirect, and no search terms in URLs. An unsent report form is kept in the browser's `localStorage` (`report.js`), under an anonymous marker of the account (`draft_owner`, a hash of organisation and username). A fresh form posts it to `/dienstbericht/entwurf` only when the marker matches, so on a shared phone another account never sees it. The server keeps no drafts, and a draft is never sent to feueron without the user pressing "Absenden". A draft remembers its form's one-time report token: the progress and result pages name the token of the report they show, and only that draft is removed (once feueron has the report it must not come back as unsent; newer drafts and other accounts' drafts stay). All drafts go on logout and after 12 hours.
+- **Static files** are linked with their content hash (`static_url`, `?v=`), so a phone never keeps running an outdated `report.js` or stylesheet from its cache.
 - **Misc**: OpenAPI and docs endpoints are disabled and the server header is suppressed. API responses are disposed right after parsing, so Playwright doesn't keep personal data in memory for the session's lifetime.
 - **Container**: runs as non-root `pwuser`; the compose file makes the filesystem read-only (except a `/tmp` tmpfs, which is also `HOME` for Chromium), drops all Linux capabilities and sets `no-new-privileges`. The base image is pinned by digest.
 - **OWASP Top 10 (2021) mapping**: A01 auth on every data route; A02 HTTPS-only cookies and HSTS; A03 autoescaping and no SQL; A04 rate limiting and session caps; A05 strict headers, no debug endpoints; A06 `pip-audit` in CI (weekly too), Dependabot, actions pinned to SHAs; A07 throttling per client and per account, session rotation, per-account session cap and timeouts; A08 SRI on vendored JS, image dependencies pinned with hashes; A09 failed logins logged by IP, never with credentials, no query strings in access logs; A10 the app only contacts the configured `FEUERON_BASE_URL`.
@@ -153,18 +158,44 @@ submits (`_submit()` in `client.py`). After each step it checks that feueron lan
 | Ort | `ea-standard-new.do` | `search-selection` | `adressIdLandDbu` (feueron fills the address) |
 | save | `ea-standard-new.do` → Main | `save` | `eaVDat/eaBDat.date/time`, `dbuDienstart`, `dbuThema`, `dbuArt`, `dbuBemerkung` (= Kurzbericht), `db1Ei*` |
 | edit | `ea-standard-Dbu-Main.do` | `ea-edit-start` | |
-| Ausbildung | Main | `selectedAusbildungsmodulId`, then `search-selection` | module, `selectedLerneinheitArt`, `selectedPersonIdAusbilderLerneinheit` |
 | Fahrzeuge | Main → `…-Fzg.do` | `fzg`, `search-selection`, `manns` | `selectionIds`, `fl[i].gefKm` |
-| Personen | `…-Manns.do` | `search-selection` | `selectionIds`, `selectedTaetigkeit=T`, module |
-| Ausbilder / Betreuer (each) | `…-Manns.do?action=select&id=<entry>` | `change`, `ausbilderTaetigkeit`, `save` | `ausbilderTaetigkeit=A` or `B`, `dauerVorNachbereitung` (hh:mm) |
+| Personen (no modules) | `…-Manns.do` | `search-selection` | `selectionIds`, `selectedTaetigkeit=T` |
+| Ausbilder / Betreuer (each, no modules) | `…-Manns.do?action=select&id=<entry>` | `change`, `ausbilderTaetigkeit`, `save` | `ausbilderTaetigkeit=A` or `B`, `dauerVorNachbereitung` (hh:mm) |
+| each module (Einsatzabteilung) | `…-Manns.do` | `search-selection`, then per new entry: `change`, `save` | see below |
 | Abschluss | `…-Abschluss.do` | `ea-edit-end` | `absVerlauf`, `absBemerk`, `verfasser` |
+
+**Ausbildungsmodule** (verified 2026-12-14 in an attended session) are not set on the first page but on each
+person entry: one entry per person and module, each with its own times. Adding people (`search-selection`)
+ignores any module or times sent along, so for each module the app adds every person once more, finds the new
+entries in the Personen grid (JSON from `…-Manns.do?submitName=listdata.data`, fields `id`, `person`,
+`funktion`, `lerneinheiten`, `zeiten`, `dauerVorNachbereitung`) and edits each of them: `zeitHerkunft=frei`,
+`einsVDat`/`einsBDat` (the module's slot; the report's time is split evenly), `selectedPersonAusbildungsmodulId`,
+`selectedPersonLerneinheitArt`, `selectedPersonAusbildungsleiterId` (the first Ausbilder's entry in the same
+module; an Ausbilder's own entry for themselves), `ausbilderTaetigkeit` and the Ausbilder's share of their
+Vor-/Nachbereitungszeit. feueron's own page reloads after `zeitHerkunft`, `ausbilderTaetigkeit` and the module;
+the app first tries the short way (`change` + one `save` with every field), then reads the grid and repeats the
+full sequence for entries that don't show the module, slot, role and time yet. Entries that still fail are
+listed as missing ("Modul 2 von 3: Name"). The first page's Lerneinheit (`selectedAusbildungsmodulId`,
+`selectedPersonIdAusbilderLerneinheit`) is no longer used.
+
+Entering a report takes one page load per step: with modules, about 3 per person and module (5 on the long
+way). It runs as a background task (`ReportJob` in `sessions.py`, one per session) that reports its progress;
+the phone polls `/dienstbericht/fortschritt`, so no request waits longer than a reverse proxy allows.
+The job check is repeated right before the form token is used, with no `await` in between, so two forms
+can't start two jobs. The finished result (it holds names) is shown only after `check_alive`. Ending a
+session (logout, eviction, timeout) cancels a running job and waits at most `JOB_STOP_SECONDS` for it.
+An entry counts as done only when the grid shows "<Modul>: <Art>" exactly (case aside).
 
 Nothing exists in feueron before `save` succeeds (`ReportNotSaved`). After that a failed step ends with a
 `ReportResult` listing the missing parts, and the app tries `ea-edit-end` so the report is not left in edit mode.
 An Ausbilder/Betreuer whose name matches no or several entries ("Nachname, Vorname") is skipped before anything
 is sent (`StepSkipped`); the remaining steps still run and the person is listed as missing.
 An HTTP error answer counts as an unclear outcome (`StepFailed(uncertain=True)`): on `save` the user is told to
-check feueron before sending again. After `save`, browser errors and the end of feueron's session also return
+check feueron before sending again. A refused `save` shows the new-report form again; any other page counts as
+unclear too. Seen live: feueron saved and answered with "Interner Fehler (Servlet/JSP)" (same URL, no form). The app then opens the
+Dienstbuch again (`DBU_START` shows the report used last) and goes on only when that page shows the draft's
+Beginn, Ende, Dienstart and Thema, each compared in full (`shows_report`). `FM_DEBUG_DIR` (development only) keeps a copy of
+every page where a step went wrong. After `save`, browser errors and the end of feueron's session also return
 the report number with the missing parts; if feueron's session ended, the app session ends too, after the
 result was shown. The form token stays valid through validation errors and is checked before validation.
 Choices come from the same pages and from feueron's pickers (`simple-*-search.do`: search form, then JSON from

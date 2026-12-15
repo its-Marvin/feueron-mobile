@@ -12,9 +12,11 @@ import contextlib
 import dataclasses
 import logging
 import time
+from pathlib import Path
 from collections import Counter
-from typing import Any, Protocol
-from urllib.parse import urlencode, urlsplit
+from collections import defaultdict
+from typing import Any, Callable, Protocol
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from playwright.async_api import (
     Browser,
@@ -29,7 +31,10 @@ from playwright.async_api import TimeoutError as PlaywrightTimeout
 from ..config import Settings
 from . import selectors as S
 from .dienstbericht import (
+    ROLE_PARTICIPANT,
+    Entry,
     Member,
+    ModuleSlot,
     ReportDraft,
     ReportOptions,
     ReportResult,
@@ -37,11 +42,15 @@ from .dienstbericht import (
     Topic,
     de_date,
     de_time,
+    entries_from_grid,
     entry_ids_by_label,
+    entry_is_done,
     members_from_json,
     options_from_new_form,
     places_from_json,
     report_number,
+    shows_report,
+    split_duration,
     topics_from_menu,
     vehicles_from_json,
 )
@@ -64,6 +73,9 @@ from .sections import SECTIONS, Section, SectionDef, section_from_json
 
 log = logging.getLogger(__name__)
 
+#: Progress of entering a report: (what happens now, steps done, steps in all).
+Progress = Callable[[str, int, int], None]
+
 
 class FeueronSession(Protocol):
     async def check_alive(self) -> None: ...
@@ -72,7 +84,8 @@ class FeueronSession(Protocol):
     async def report_options(self) -> ReportOptions: ...
     async def report_abteilung(self, abteilung: str) -> tuple[tuple[Topic, ...], tuple[Member, ...]]: ...
     async def report_gruppe(self, gruppe: str) -> tuple[Member, ...]: ...
-    async def create_report(self, draft: ReportDraft) -> ReportResult: ...
+    async def create_report(self, draft: ReportDraft,
+                            progress: Progress | None = None) -> ReportResult: ...
     async def close(self) -> None: ...
 
 
@@ -107,7 +120,7 @@ _SELECT_ORG_JS = """
 # submitName is given, submit it like feueron's own buttons do. Values are passed
 # as data (never built into the script). Returns "ok" or "noform".
 _FORM_JS = """
-([action, fields, submitName]) => {
+([action, fields, submitName, strict]) => {
   const form = Array.from(document.forms)
     .find(f => (f.getAttribute('action') || '').split('?')[0].endsWith(action));
   if (!form) return 'noform';
@@ -121,12 +134,15 @@ _FORM_JS = """
     }
     for (const el of els) {
       if (el.tagName === 'SELECT' && !Array.from(el.options).some(o => o.value === value)) {
-        el.add(new Option(value, value));
+        if (strict && value !== '') { bad.push(name); return; }  // feueron does not offer it
+        el.add(new Option(value, value));  // clearing, or a picker search
       }
       el.value = value;
     }
   };
+  const bad = [];
   for (const [name, value] of Object.entries(fields)) set(name, value);
+  if (bad.length) return 'badvalue:' + bad.join(',');
   if (submitName !== null) {
     set('submitName', submitName);
     HTMLFormElement.prototype.submit.call(form);
@@ -160,6 +176,33 @@ class StepFailed(Exception):
 
 class StepSkipped(StepFailed):
     """A step was left out before anything was sent; the following steps can go on."""
+
+
+class _Tracker:
+    """Counts the steps of entering a report for the progress page."""
+
+    def __init__(self, report: Progress | None, total: int):
+        self._report = report
+        self.total = max(1, total)
+        self.done = 0
+
+    def say(self, text: str) -> None:
+        if self._report:
+            self._report(text, self.done, self.total)
+
+    def step(self, n: int = 1) -> None:
+        self.done = min(self.total, self.done + n)
+        self.say("")
+
+
+@dataclasses.dataclass(frozen=True)
+class _EntryPlan:
+    """What one person entry of one module must get."""
+    id: str
+    name: str
+    role: str  # ROLE_PARTICIPANT, ROLE_TRAINER, ROLE_CARER
+    vorbereitung: str  # "hh:mm" or ""
+    trainer_entry: str  # "Ausgebildet durch": entry id, or ""
 
 
 async def is_logged_out(page: Page) -> bool:
@@ -257,19 +300,52 @@ class PlaywrightFeueronSession:
         return ""
 
     async def _submit(self, action: str, submit_name: str, fields: dict[str, str],
-                      expect: str) -> None:
-        """Fill the page's form like a user and press one of feueron's buttons."""
-        if await self._page.evaluate(_FORM_JS, [action, fields, None]) != "ok":
+                      expect: str, strict: bool = True) -> None:
+        """Fill the page's form like a user and press one of feueron's buttons.
+
+        strict: a dropdown value feueron does not offer stops the step before anything is
+        sent (a wrong value made feueron crash after saving). Only the read-only searches
+        of feueron's pickers are filled without this check."""
+        filled = await self._page.evaluate(_FORM_JS, [action, fields, None, strict])
+        if filled.startswith("badvalue:"):  # nothing was sent
+            log.warning("feueron does not offer the value for %s", filled.split(":", 1)[1])
+            raise StepFailed("feueron bietet einen gewählten Wert nicht an "
+                             f"({filled.split(':', 1)[1]})")
+        if filled != "ok":
             await self._check_page()
             raise StepFailed("Formular nicht gefunden")
         async with self._page.expect_navigation(wait_until="load") as nav:
-            await self._page.evaluate(_FORM_JS, [action, {}, submit_name])
+            await self._page.evaluate(_FORM_JS, [action, {}, submit_name, strict])
         response = await nav.value
         await self._check_page()
         if response is not None and response.status >= 400:
             raise StepFailed(uncertain=True)
         if not self._path().endswith(expect):
+            sent = ""
+            if response is not None and self._settings.debug_dir:
+                first = response.request
+                while first.redirected_from is not None:
+                    first = first.redirected_from
+                sent = first.post_data or ""
+            await self._debug_dump(submit_name, sent)
             raise StepFailed(await self._error_text())
+
+    async def _debug_dump(self, what: str, sent: str = "") -> None:
+        """Development only (FM_DEBUG_DIR): keep a copy of a page where a step went wrong."""
+        if not self._settings.debug_dir:
+            return
+        with contextlib.suppress(Exception):  # never let debugging break the step
+            folder = Path(self._settings.debug_dir)
+            folder.mkdir(parents=True, exist_ok=True)
+            name = time.strftime("%Y%m%d-%H%M%S-") + "".join(c for c in what if c.isalnum())[:30]
+            (folder / (name + ".html")).write_text(
+                f"<!-- {self._page.url} -->\n" + await self._page.content(), encoding="utf-8")
+            await self._page.screenshot(path=str(folder / (name + ".png")), full_page=True)
+            if sent:  # what the app sent, one field per line (the CSRF token left out)
+                lines = [f"{k}={v}" for k, v in parse_qsl(sent, keep_blank_values=True)
+                         if k != "OWASP-CSRFTOKEN"]
+                (folder / (name + ".sent.txt")).write_text("\n".join(lines) + "\n", encoding="utf-8")
+            log.warning("step %s went wrong: page saved in %s", what, folder)
 
     async def _cached(self, key: str, load) -> Any:
         hit = self._cache.get(key)
@@ -293,7 +369,8 @@ class PlaywrightFeueronSession:
     async def _pick(self, path: str, params: dict[str, str], fields: dict[str, str]) -> Any:
         """Run one of feueron's picker searches and return its JSON hits."""
         await self._goto(path, params)
-        await self._submit(path, "do_search", {**fields, "do_search": "Suche starten"}, path)
+        await self._submit(path, "do_search", {**fields, "do_search": "Suche starten"}, path,
+                           strict=False)
         return await self._api(path, S.PICK_LIST_PARAMS)
 
     async def _with_page(self, work) -> Any:
@@ -355,10 +432,11 @@ class PlaywrightFeueronSession:
             return await self._with_page(work)
         return await self._cached("gruppe:" + gruppe, load)
 
-    async def create_report(self, draft: ReportDraft) -> ReportResult:
+    async def create_report(self, draft: ReportDraft,
+                            progress: Progress | None = None) -> ReportResult:
         async with self._lock:
             try:
-                return await self._enter_report(draft)
+                return await self._enter_report(draft, progress)
             except PlaywrightTimeout:
                 raise FeueronUnavailable("feueron did not respond in time") from None
             except PlaywrightError:
@@ -367,7 +445,11 @@ class PlaywrightFeueronSession:
                 with contextlib.suppress(PlaywrightError):
                     await self._page.goto("about:blank")
 
-    async def _enter_report(self, d: ReportDraft) -> ReportResult:
+    async def _enter_report(self, d: ReportDraft, progress: Progress | None = None) -> ReportResult:
+        n = len(d.modules)
+        people = (n * (1 + len(d.persons))) if n else (1 + len(d.staff))
+        track = _Tracker(progress, 4 + people)  # Eröffnung, Bearbeitung, Fahrzeuge, Abschluss
+        track.say("Bericht wird angelegt")
         # 1. Eröffnung: nothing exists in feueron until "save" succeeds.
         try:
             await self._open_new_report()
@@ -383,32 +465,62 @@ class PlaywrightFeueronSession:
                 "dbuDienstart": d.topic.dienstart, "dbuThema": d.topic.thema, "dbuArt": d.art,
                 "dbuBemerkung": d.kurzbericht,  # Kurzbericht also as the Bemerkung on page 1
                 "artEinsatz": "E", "selectedVorlage": "",
+                # No Lerneinheit on the first page (modules go on the person entries), as the
+                # owner demonstrated; feueron presets "Art der Lerneinheit" there.
+                "selectedAusbildungsmodulId": "", "selectedLerneinheitArt": "",
+                "selectedPersonIdAusbilderLerneinheit": "",
             }
             if not d.place_id:
                 fields.update({"db1EiObjName": d.objekt, "db1EiPlz": d.plz, "db1EiOrt": d.ort,
                                "db1EiStrasse": d.strasse, "db1EiHausnr": d.hausnr})
-            await self._submit(S.DBU_NEW, "save", fields, S.DBU_MAIN)
+            try:
+                await self._submit(S.DBU_NEW, "save", fields, S.DBU_MAIN)
+            except StepFailed as exc:
+                # feueron keeps a refused form on its own page. Anywhere else (an error page
+                # after the save, as seen live) the report may exist after all.
+                # A refused save shows the form again. Seen live: feueron saved the report and
+                # answered the save with "Interner Fehler (Servlet/JSP)" (no form, same URL).
+                # Like a user, open the Dienstbuch again: it shows the report used last.
+                if (self._path().endswith(S.DBU_NEW)
+                        and options_from_new_form(await self._page.content()) is not None):
+                    raise
+                await self._goto(S.DBU_START)
+                if not (self._path().endswith(S.DBU_MAIN)
+                        and shows_report(await self._page.content(), d)):
+                    await self._debug_dump("reopen")
+                    raise StepFailed(exc.reason, uncertain=True) from None
+                log.warning("feueron showed an error page after saving; report found again")
         except StepFailed as exc:
-            if exc.uncertain:  # HTTP error on save: the report may exist after all
+            if exc.uncertain:  # HTTP error or strange page after save: the report may exist
                 raise FeueronUnavailable("unclear answer to save") from None
             raise ReportNotSaved(exc.reason) from None
         number = report_number(await self._page.content())
+        track.step()
 
         # 2. The other pages. A failure there leaves a saved report: report what is missing.
+        # A step returns the parts it could not enter (or nothing), and moves the progress on.
         steps: list[tuple[str, Any]] = [("Bearbeitung", self._step_edit_start)]
-        if d.modul:
-            steps.append(("Ausbildungsmodul", lambda: self._step_training(d)))
         steps.append(("Fahrzeuge", lambda: self._step_vehicles(d)))
-        steps.append(("Personen", lambda: self._step_persons(d)))
-        for st in d.staff:
-            steps.append((st.title, lambda st=st: self._step_staff(st)))
+        if d.modules:  # one entry per person and module, each with its own times
+            for i, slot in enumerate(d.modules):
+                steps.append((f"Modul {i + 1} ({slot.label})",
+                              lambda i=i, slot=slot: self._step_module(d, i, slot, track)))
+        else:
+            steps.append(("Personen", lambda: self._step_persons(d)))
+            for st in d.staff:
+                steps.append((st.title, lambda st=st: self._step_staff(st)))
         steps.append(("Abschluss", lambda: self._step_finish(d)))
+        titles = {"Bearbeitung": "Bearbeitung beginnen", "Fahrzeuge": "Fahrzeuge eintragen",
+                  "Personen": "Personen eintragen", "Abschluss": "Abschluss eintragen"}
         # From here on the report exists: every failure must still return its number.
         skipped: list[str] = []
         for i, (title, step) in enumerate(steps):
             ended = False
             try:
-                await step()
+                track.say(titles.get(title, f"{title} eintragen"))
+                skipped += await step() or []
+                if not title.startswith("Modul"):  # a module counts its own steps
+                    track.step()
                 continue
             except StepSkipped:
                 skipped.append(title)
@@ -429,14 +541,6 @@ class PlaywrightFeueronSession:
     async def _step_edit_start(self) -> None:
         await self._submit(S.DBU_MAIN, "ea-edit-start", {}, S.DBU_MAIN)
 
-    async def _step_training(self, d: ReportDraft) -> None:
-        await self._submit(S.DBU_MAIN, "selectedAusbildungsmodulId",
-                           {"selectedAusbildungsmodulId": d.modul}, S.DBU_MAIN)
-        fields = {"selectedLerneinheitArt": d.lerneinheit}
-        if d.trainer:  # "Ausgebildet durch"
-            fields["selectedPersonIdAusbilderLerneinheit"] = d.trainer.id
-        await self._submit(S.DBU_MAIN, "search-selection", fields, S.DBU_MAIN)
-
     async def _step_vehicles(self, d: ReportDraft) -> None:
         await self._submit(S.DBU_MAIN, "fzg", {}, S.DBU_FZG)
         km_fields: dict[str, str] = {}
@@ -456,27 +560,132 @@ class PlaywrightFeueronSession:
         # the vehicles' times default to the report's times
         await self._submit(S.DBU_FZG, "manns", km_fields, S.DBU_MANNS)
 
-    async def _step_persons(self, d: ReportDraft) -> None:
-        # Setting the Lerneinheit's Ausbilder on the first page puts that person on the
-        # list already (seen live): don't add them twice. Entries only carry names, so
-        # this is done only when the name is unambiguous.
-        present = entry_ids_by_label(await self._page.content())
-        labels = Counter(p.entry_label for p in d.persons)
-        t = d.trainer if d.modul else None
-        listed = {t.id} if (t and labels[t.entry_label] == 1
-                            and len(present.get(t.entry_label, [])) == 1) else set()
-        new = [p for p in d.persons if p.id not in listed]
-        if not new:
-            return
+    async def _add_persons(self, d: ReportDraft) -> None:
         await self._submit(S.DBU_MANNS, "search-selection", {
             "selectedTaetigkeit": "T",  # Teilnehmer; Ausbilder/Betreuer are changed afterwards
-            "selectedAusbildungsmodulId": d.modul,
-            "selectedLerneinheitArt": d.lerneinheit or "THEORIE",
-            "selectionIds": ",".join(p.id for p in new),
+            "selectionIds": ",".join(p.id for p in d.persons),
         }, S.DBU_MANNS)
+
+    async def _step_persons(self, d: ReportDraft) -> None:
+        """Reports without modules: every person once, with the report's times."""
+        if not d.persons:
+            return
+        await self._add_persons(d)
         entries = entry_ids_by_label(await self._page.content())
+        labels = Counter(p.entry_label for p in d.persons)
         if any(len(entries.get(label, [])) < n for label, n in labels.items()):
             raise StepFailed("Personen wurden nicht übernommen")
+
+    async def _entries(self) -> list[Entry]:
+        """The report's person entries, from the grid of the Personen page."""
+        rows: list[Entry] = []
+        seen: set[str] = set()
+        for page in range(50):
+            params = dict(S.DBU_MANNS_LIST_PARAMS)
+            if page:  # UNVERIFIED: feueron sent all rows at once so far
+                params.update(pagenum=str(page), recordstartindex=str(page * 10),
+                              recordendindex=str(page * 10 + 10))
+            try:
+                entries, total = entries_from_grid(await self._api(S.DBU_MANNS, params))
+            except (ValueError, AccessDenied, NotFound, FeueronUnavailable):
+                raise StepFailed("Personenliste nicht lesbar") from None
+            fresh = [e for e in entries if e.id not in seen]
+            rows += fresh
+            seen.update(e.id for e in fresh)
+            if len(rows) >= total or not fresh:
+                break
+        return rows
+
+    async def _step_module(self, d: ReportDraft, i: int, slot: ModuleSlot,
+                           track: _Tracker) -> list[str]:
+        """Add every person once more and give the new entries this module and its time slot.
+
+        Returns what could not be entered ("Modul 2: Max Mustermann")."""
+        n = len(d.modules)
+        prefix = f"Modul {i + 1} von {n}" if n > 1 else "Modul"
+        if not d.persons:
+            track.step(1)
+            return []
+        track.say(f"{prefix}: Personen hinzufügen")
+        before = {e.id for e in await self._entries()}
+        await self._add_persons(d)
+        new = [e for e in await self._entries() if e.id not in before]
+        if len(new) != len(d.persons):
+            raise StepFailed("Personen wurden nicht übernommen")
+        track.step()
+
+        # Entries only carry the name: people with the same name can't be told apart.
+        by_label: dict[str, list[Member]] = defaultdict(list)
+        for p in d.persons:
+            by_label[p.entry_label].append(p)
+        problems: list[str] = []
+        trainer = d.trainer
+        trainer_entry = ""
+        if trainer and len(by_label[trainer.entry_label]) == 1:
+            trainer_entry = next((e.id for e in new if e.label == trainer.entry_label), "")
+        plans: list[_EntryPlan] = []
+        for e in new:
+            namesakes = by_label.get(e.label, [])
+            member = namesakes[0] if len(namesakes) == 1 else None
+            staff = d.role_of(member.id) if member else None
+            if member is None:
+                for m in namesakes:  # can't say which entry is theirs: their role stays open
+                    if (st := d.role_of(m.id)) and f"{st.title} ({prefix})" not in problems:
+                        problems.append(f"{st.title} ({prefix})")
+            role = staff.role if staff else ROLE_PARTICIPANT
+            share = split_duration(staff.vorbereitung, n)[i] if staff else ""
+            plans.append(_EntryPlan(e.id, member.name if member else e.label, role, share,
+                                    e.id if role != ROLE_PARTICIPANT and staff else trainer_entry))
+
+        # First the short way (open, save with every field), then check feueron's list
+        # and give the entries that didn't take the long way, step by step as in feueron.
+        for k, plan in enumerate(plans):
+            track.say(f"{prefix}: {plan.name} ({k + 1} von {len(plans)})")
+            with contextlib.suppress(StepFailed):
+                await self._edit_entry(plan, slot, full=False)
+            track.step()
+        todo = self._not_done(plans, slot, await self._entries())
+        for plan in todo:
+            track.say(f"{prefix}: {plan.name} (zweiter Versuch)")
+            with contextlib.suppress(StepFailed):
+                await self._edit_entry(plan, slot, full=True)
+        if todo:
+            todo = self._not_done(todo, slot, await self._entries())
+        problems += [f"{prefix}: {plan.name}" for plan in todo]
+        return problems
+
+    @staticmethod
+    def _not_done(plans: list[_EntryPlan], slot: ModuleSlot, entries: list[Entry]) -> list[_EntryPlan]:
+        by_id = {e.id: e for e in entries}
+        return [p for p in plans
+                if not ((e := by_id.get(p.id)) and entry_is_done(e, slot, p.role, p.vorbereitung))]
+
+    async def _edit_entry(self, plan: _EntryPlan, slot: ModuleSlot, full: bool) -> None:
+        """Open one person entry and save it with its module, times and role.
+
+        `full`: the way feueron's page goes, every change reloading the page first."""
+        await self._goto(S.DBU_MANNS, {"action": "select", "id": plan.id})
+        if not self._path().endswith(S.DBU_MANNS):
+            raise StepFailed()
+        await self._submit(S.DBU_MANNS, "change", {}, S.DBU_MANNS)
+        role = "" if plan.role == ROLE_PARTICIPANT else plan.role
+        if full:
+            await self._submit(S.DBU_MANNS, S.ENTRY_TIME_ORIGIN,
+                               {S.ENTRY_TIME_ORIGIN: S.ENTRY_TIME_OWN}, S.DBU_MANNS)
+            if role:
+                await self._submit(S.DBU_MANNS, S.ENTRY_ROLE, {S.ENTRY_ROLE: role}, S.DBU_MANNS)
+            await self._submit(S.DBU_MANNS, S.ENTRY_MODULE, {S.ENTRY_MODULE: slot.modul}, S.DBU_MANNS)
+        fields = {
+            S.ENTRY_TIME_ORIGIN: S.ENTRY_TIME_OWN,
+            S.ENTRY_FROM_DATE: de_date(slot.beginn), S.ENTRY_FROM_TIME: de_time(slot.beginn),
+            S.ENTRY_TO_DATE: de_date(slot.ende), S.ENTRY_TO_TIME: de_time(slot.ende),
+            S.ENTRY_ROLE: role,
+            S.ENTRY_MODULE: slot.modul, S.ENTRY_LERNEINHEIT: slot.lerneinheit,
+            S.ENTRY_TRAINER: plan.trainer_entry,
+        }
+        if plan.vorbereitung:
+            fields[S.ENTRY_PREPARATION] = plan.vorbereitung
+        await self._submit(S.DBU_MANNS, "save", fields, S.DBU_MANNS)
 
     async def _step_staff(self, st: Staff) -> None:
         """Mark one person entry as Ausbilder or Betreuer, with Vor-/Nachbereitungszeit."""

@@ -1,17 +1,25 @@
 {% extends "base.html" %}
-{% from "macros/report.html" import err, topic_field, persons_section %}
-{% block scripts %}<script src="/static/js/report.js" defer></script>{% endblock %}
+{% from "macros/report.html" import err, topic_field, persons_section, training_section %}
+{% block scripts %}<script src="{{ static_url('js/report.js') }}" defer></script>{% endblock %}
 {% block title %}Dienstbericht – feueron mobil{% endblock %}
 {% block content %}
 <h1 class="page-title">Neuer Dienstbericht</h1>
 
 {% if notice %}
+{% if error %}<p class="alert alert-error" role="alert">{{ error }}</p>{% endif %}
 <p class="alert alert-error" role="alert">{{ notice }}</p>
 {% else %}
 {% if error %}<p class="alert alert-error" role="alert">{{ error }}</p>
 {% elif errors %}<p class="alert alert-error" role="alert">Bitte die markierten Angaben prüfen.</p>{% endif %}
 
-<form method="post" action="/dienstbericht" class="report stack">
+{% if restored %}
+<div class="alert draft-note" role="status">
+  <p>Deine Eingaben von vorhin sind wieder eingetragen.</p>
+  <button type="button" class="btn-secondary" id="entwurf-verwerfen">Verwerfen und neu beginnen</button>
+</div>
+{% endif %}
+<form method="post" action="/dienstbericht" class="report stack" id="bericht"
+      data-draft-owner="{{ draft_owner }}" data-draft="{{ 'restored' if restored else ('fresh' if fresh else '') }}">
   <input type="hidden" name="csrf_token" value="{{ session.csrf_token }}">
   <input type="hidden" name="report_token" value="{{ report_token }}">
 
@@ -84,27 +92,7 @@
     </details>
   </section>
 
-  <section class="card section stack">
-    <h2>Ausbildung</h2>
-    <label>Ausbildungsmodul
-      <select name="modul">
-        <option value="">– keins –</option>
-        {% for m in options.module %}
-        <option value="{{ m.value }}" {% if values.get("modul") == m.value %}selected{% endif %}>{{ m.label }}</option>
-        {% endfor %}
-      </select>
-    </label>
-    {{ err(errors, "modul") }}
-    <label>Art der Lerneinheit
-      <select name="lerneinheit">
-        {% for l in options.lerneinheiten %}
-        <option value="{{ l.value }}" {% if values.get("lerneinheit") == l.value %}selected{% endif %}>{{ l.label }}</option>
-        {% endfor %}
-      </select>
-    </label>
-    {{ err(errors, "lerneinheit") }}
-    <p class="hint">Der erste Ausbilder (unter Personen) wird in feueron als Ausbilder der Lerneinheit eingetragen.</p>
-  </section>
+  {{ training_section(options, abteilung, values, errors) }}
 
   <section class="card section stack">
     <h2>Fahrzeuge</h2>

@@ -3,7 +3,7 @@ from .conftest import SESSION_COOKIE, login
 
 def test_persons_requires_login(client):
     r = client.get("/personen")
-    assert r.status_code == 303 and r.headers["location"] == "/login"
+    assert r.status_code == 303 and r.headers["location"] == "/login?weiter=%2Fpersonen"
 
 
 def test_htmx_request_without_session_gets_hx_redirect(client):
@@ -55,7 +55,7 @@ def test_expired_feueron_session_ends_app_session(client, gateway):
     gateway.next_mode = "expired"
     login(client)
     r = client.get("/personen", params={"q": "max"})
-    assert r.status_code == 303 and r.headers["location"] == "/login?grund=abgelaufen"
+    assert r.status_code == 303 and r.headers["location"] == "/login?grund=abgelaufen&weiter=%2Fpersonen"
     assert gateway.sessions[0].closed
     assert client.app.state.store.__len__() == 0
 
@@ -129,11 +129,11 @@ def test_person_detail_requires_login_and_handles_expiry(client, gateway):
     gateway.next_mode = "expired"
     login(client)
     r = client.get("/personen/1")
-    assert r.headers["location"] == "/login?grund=abgelaufen"
+    assert r.headers["location"] == "/login?grund=abgelaufen&weiter=%2Fpersonen%2F1"
 
 
 def test_person_list_without_query_ends_with_feueron_session(client, gateway):
     login(client)
     gateway.sessions[-1].mode = "expired"
     r = client.get("/personen")
-    assert r.status_code == 303 and r.headers["location"] == "/login?grund=abgelaufen"
+    assert r.status_code == 303 and r.headers["location"] == "/login?grund=abgelaufen&weiter=%2Fpersonen"

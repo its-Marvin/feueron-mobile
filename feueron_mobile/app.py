@@ -4,9 +4,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import datetime as dt
+import functools
+import hashlib
 import logging
 import unicodedata
 from pathlib import Path
+from urllib.parse import urlencode, urlsplit
 
 from fastapi import FastAPI, Form, Request
 from fastapi.exceptions import RequestValidationError
@@ -28,8 +31,11 @@ from .feueron import (
 )
 from .feueron.dienstbericht import (
     EXTRA_ABTEILUNGEN_MAX,
+    MODULE_MINUTES,
+    MODULES_MAX,
     TEXT_MAX,
     ReportOptions,
+    has_modules,
     roles_for,
     sorted_topics,
     staff_gruppe,
@@ -41,12 +47,14 @@ from .security import (
     LoginThrottle,
     SecurityHeadersMiddleware,
     client_key,
+    draft_owner,
     install_access_log_filter,
+    login_target,
     new_token,
     tokens_match,
     username_key,
 )
-from .sessions import AppSession, SessionStore
+from .sessions import AppSession, ReportJob, SessionStore
 
 log = logging.getLogger(__name__)
 
@@ -55,6 +63,18 @@ USERNAME_MAX = 35  # feueron's own maxlength on the login field
 PASSWORD_MAX = 256
 QUERY_MIN, QUERY_MAX = 2, 60
 SHORT_FIELD_MAX = 100
+STALE_FORM = ("Dieses Formular war zu alt und wurde nicht gesendet. Bitte prüfe die Angaben "
+              "und sende es noch einmal.")
+# Plain (non-htmx) forms and the page they are sent from, to lead back there after a login.
+# The browser sends no Referer (Referrer-Policy: no-referrer).
+FORM_PAGES = {"/dienstbericht": "/dienstbericht/neu", "/dienstbericht/entwurf": "/dienstbericht/neu"}
+
+
+@functools.cache
+def static_url(path: str) -> str:
+    """URL of a static file with its content hash, so browsers never run an outdated copy."""
+    digest = hashlib.sha256((BASE_DIR / "static" / path).read_bytes()).hexdigest()[:12]
+    return f"/static/{path}?v={digest}"
 
 
 class NotAuthenticated(Exception):
@@ -112,6 +132,8 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
     app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
     templates = Jinja2Templates(directory=BASE_DIR / "templates")
     templates.env.filters["date_de"] = lambda d: d.strftime("%d.%m.%Y") if isinstance(d, dt.date) else ""
+    templates.env.globals.update(has_modules=has_modules, MODULES_MAX=MODULES_MAX,
+                                 MODULE_MINUTES=MODULE_MINUTES, static_url=static_url)
     app.state.store = store
     app.state.throttle = throttle
     app.state.user_throttle = user_throttle
@@ -131,8 +153,24 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
     def render(request: Request, name: str, status: int = 200, **ctx) -> HTMLResponse:
         return templates.TemplateResponse(request, name, ctx, status_code=status)
 
-    def to_login(request: Request, reason: str | None = None) -> Response:
-        url = "/login" + (f"?grund={reason}" if reason else "")
+    def page_of(request: Request) -> str | None:
+        """The app page a request belongs to, to lead back there after a login."""
+        if request.headers.get("HX-Request"):
+            url = request.headers.get("HX-Current-URL", "")  # the page, not the htmx fragment
+        elif request.method == "GET":
+            return login_target(request.url.path)
+        else:  # a form sent from a page; no Referer arrives (Referrer-Policy: no-referrer)
+            return FORM_PAGES.get(request.url.path)
+        parts = urlsplit(url)
+        if parts.netloc and parts.netloc != request.url.netloc:
+            return None
+        # a form shown after sending it (/dienstbericht, /dienstbericht/entwurf): its page
+        return login_target(FORM_PAGES.get(parts.path, parts.path))
+
+    def to_login(request: Request, reason: str | None = None, back: bool = True) -> Response:
+        params = {k: v for k, v in (("grund", reason), ("weiter", back and page_of(request)))
+                  if v}
+        url = "/login" + (f"?{urlencode(params)}" if params else "")
         if request.headers.get("HX-Request"):
             resp: Response = Response(status_code=401, headers={"HX-Redirect": url})
         else:
@@ -151,6 +189,14 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
     async def _invalid(request: Request, exc: RequestValidationError) -> Response:
         # FastAPI's default answer echoes the rejected input, which may be a password.
         return Response("Ungültige Anfrage", status_code=400, media_type="text/plain")
+
+    @app.exception_handler(405)
+    async def _wrong_method(request: Request, exc: Exception) -> Response:
+        # A form's address opened as a page (reload, old tab, bookmark): go to the page the form
+        # belongs to, which leads through the login when needed, instead of an error page.
+        if request.method in ("GET", "HEAD"):
+            return RedirectResponse(FORM_PAGES.get(request.url.path, "/"), status_code=303)
+        return Response("Nicht erlaubt", status_code=405, media_type="text/plain")
 
     @app.exception_handler(NotAuthenticated)
     async def _not_auth(request: Request, exc: NotAuthenticated) -> Response:
@@ -186,6 +232,7 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
             request, "login.html", status,
             csrf_token=token, error=error, username=username,
             reason=request.query_params.get("grund"),
+            weiter=login_target(request.query_params.get("weiter")),
             organisation=settings.feueron_organisation,
         )
         set_cookie(resp, login_csrf_cookie, token, max_age=3600)
@@ -194,7 +241,8 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
     @app.get("/login")
     async def login_form(request: Request) -> Response:
         if await store.get(request.cookies.get(session_cookie)):
-            return RedirectResponse("/personen", status_code=303)
+            target = login_target(request.query_params.get("weiter")) or "/personen"
+            return RedirectResponse(target, status_code=303)
         return login_page(request)
 
     @app.post("/login")
@@ -269,7 +317,9 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         finally:
             logins_running.release(key)
 
-        resp = RedirectResponse("/personen", status_code=303)
+        # back to the page that needed the login (it travels in the form's URL)
+        target = login_target(request.query_params.get("weiter")) or "/personen"
+        resp = RedirectResponse(target, status_code=303)
         set_cookie(resp, session_cookie, session.id)  # session cookie: no max_age
         delete_cookie(resp, login_csrf_cookie)
         return resp
@@ -281,7 +331,7 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
             if not session.check_csrf(csrf_token):
                 return Response("Ungültige Anfrage", status_code=400)
             await store.destroy(session.id)
-        return to_login(request, "abgemeldet")
+        return to_login(request, "abgemeldet", back=False)
 
     async def run_search(session: AppSession, q: str) -> dict:
         ctx: dict = {"q": q, "persons": [], "notice": None}
@@ -366,7 +416,8 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         base = {"session": session, "options": None, "topics": (), "members": (), "errors": {},
                 "extra_groups": [], "staff_group": None, "roles": (), "abteilung": "",
                 "values": {}, "chosen": {"fahrzeug": set(), "person": set()}, "notice": None,
-                "error": None}
+                "error": None, "restored": False, "fresh": False,
+                "draft_owner": draft_owner(settings.feueron_organisation, session.username)}
         ctx.pop("all_members", None)
         if not ctx.get("report_token"):
             ctx["report_token"] = session.new_report_token()
@@ -388,7 +439,8 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         options = ctx["options"]
         values = {"datum": dt.date.today().isoformat(), "verfasser": options.verfasser,
                   "abteilung": ctx["abteilung"]}
-        return report_page(request, session, values=values, **ctx)
+        # fresh: report.js may fill in a draft this user left on the device
+        return report_page(request, session, values=values, fresh=True, **ctx)
 
     @app.get("/dienstbericht/abteilung")
     async def report_abteilung(request: Request, abteilung: str = "") -> Response:
@@ -428,28 +480,62 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         return render(request, "partials/report_more_people.html", session=session, errors={},
                       values={}, chosen={"person": set()}, group=group, roles=ctx["roles"])
 
+    class ReportForm:
+        """A sent report form, every value cut to its limit."""
+
+        def __init__(self, form) -> None:
+            self._form = form
+            self.values = {k: self.get(k) for k in form.keys()
+                           if k not in ("csrf_token", "report_token")}
+            self.chosen = {"fahrzeug": set(self.getlist("fahrzeug")),
+                           "person": set(self.getlist("person"))}
+            self.extra = [v[:SHORT_FIELD_MAX] for v in form.getlist("weitere_abteilung")
+                          if isinstance(v, str)][:EXTRA_ABTEILUNGEN_MAX]
+
+        def get(self, name: str) -> str:
+            value = self._form.get(name)
+            return value[: TEXT_MAX * 2] if isinstance(value, str) else ""
+
+        def getlist(self, name: str) -> list[str]:
+            return [v[:20] for v in self._form.getlist(name) if isinstance(v, str)][:500]
+
+    @app.post("/dienstbericht/entwurf")
+    async def report_restore(request: Request) -> Response:
+        """The form again with a draft kept on the device (report.js sends it after a login).
+
+        Nothing is checked or sent to feueron here: the values only go back into the form."""
+        session = await current_session(request)
+        sent = ReportForm(await request.form())
+        if not session.check_csrf(sent.get("csrf_token")):
+            return Response("Ungültige Anfrage", status_code=400)
+        try:
+            ctx = await report_context(session, sent.get("abteilung"), sent.extra)
+        except (AccessDenied, FeueronUnavailable) as exc:
+            notice, status = report_notice(exc)
+            return report_page(request, session, status, notice=notice)
+        return report_page(request, session, values=sent.values, chosen=sent.chosen,
+                           restored=True, **ctx)
+
+    def already_sent(request: Request, session: AppSession, token: str) -> HTMLResponse:
+        # sent_token: the phone removes this form's draft (the report went to feueron)
+        return render(request, "report_done.html", 409, session=session, result=None,
+                      draft=None, sent_token=token)
+
     @app.post("/dienstbericht")
     async def report_submit(request: Request) -> Response:
         session = await current_session(request)
-        form = await request.form()
-
-        def get(name: str) -> str:
-            value = form.get(name)
-            return value[: TEXT_MAX * 2] if isinstance(value, str) else ""
-
-        def getlist(name: str) -> list[str]:
-            return [v[:20] for v in form.getlist(name) if isinstance(v, str)][:500]
+        sent = ReportForm(await request.form())
+        get, getlist = sent.get, sent.getlist
 
         if not session.check_csrf(get("csrf_token")):
             return Response("Ungültige Anfrage", status_code=400)
         token = get("report_token")
-        if not session.has_report_token(token):  # sent before, or an old form
-            return render(request, "report_done.html", 409, session=session, result=None,
-                          draft=None)
-        values = {k: get(k) for k in form.keys() if k not in ("csrf_token", "report_token")}
-        chosen = {"fahrzeug": set(getlist("fahrzeug")), "person": set(getlist("person"))}
-        extra = [v[:SHORT_FIELD_MAX] for v in form.getlist("weitere_abteilung")
-                 if isinstance(v, str)][:EXTRA_ABTEILUNGEN_MAX]
+        if not session.has_report_token(token) and session.report_token_was_used(token):
+            return already_sent(request, session, token)  # double tap, reload, back button
+        if session.report_job and not session.report_job.finished:
+            # one report at a time; this form keeps its token for later
+            return RedirectResponse("/dienstbericht/fortschritt", status_code=303)
+        values, chosen, extra = sent.values, sent.chosen, sent.extra
         try:
             ctx = await report_context(session, get("abteilung"), extra)
         except (AccessDenied, FeueronUnavailable) as exc:
@@ -457,35 +543,111 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
             return report_page(request, session, status, notice=notice)
         draft, errors = validate_draft(get, getlist, ctx["options"], ctx["topics"],
                                        ctx["all_members"])
+        if not session.has_report_token(token):
+            # never sent, but too old (more forms were opened since) or from another session:
+            # the form again with a new token; the draft on the phone stays
+            if session.report_token_was_used(token):
+                return already_sent(request, session, token)
+            return report_page(request, session, 409, values=values, chosen=chosen,
+                               error=STALE_FORM, **ctx)
         if draft is None:
             # the token was not used: the corrected form keeps it
             return report_page(request, session, 422, values=values, chosen=chosen,
                                errors=errors, report_token=token, **ctx)
+        if session.report_job and not session.report_job.finished:
+            # checked again: another form may have started a job while this one was loading.
+            # From here to assigning the job there is no await.
+            return RedirectResponse("/dienstbericht/fortschritt", status_code=303)
         if not session.use_report_token(token):
-            return render(request, "report_done.html", 409, session=session, result=None,
-                          draft=None)
+            if session.report_token_was_used(token):  # sent from another tab meanwhile
+                return already_sent(request, session, token)
+            return report_page(request, session, 409, values=values, chosen=chosen,
+                               error=STALE_FORM, **ctx)
+        # Entering takes a page load per step, minutes for many people and modules:
+        # longer than a reverse proxy waits for one answer. It runs in the background
+        # and the phone follows it on the progress page.
+        job = ReportJob(draft=draft, form={"values": values, "chosen": chosen,
+                                           "abteilung": get("abteilung"), "extra": extra},
+                        token=token)
+        job.task = asyncio.create_task(enter_report(session, job))
+        session.report_job = job
+        return RedirectResponse("/dienstbericht/fortschritt", status_code=303)
+
+    async def enter_report(session: AppSession, job: ReportJob) -> None:
         try:
-            result = await session.feueron.create_report(draft)
+            job.result = await session.feueron.create_report(job.draft, job.progress)
+            log.info("Dienstbericht entered (%d part(s) missing)", len(job.result.missing))
         except ReportNotSaved as exc:
             reason = f" feueron meldet: {exc.reason}" if exc.reason else ""
-            return report_page(request, session, 502, values=values, chosen=chosen,
-                               error="feueron hat den Bericht nicht gespeichert." + reason, **ctx)
+            job.error = "feueron hat den Bericht nicht gespeichert." + reason
         except FeueronUnavailable:
-            return report_page(
-                request, session, 502, values=values, chosen=chosen, **ctx,
-                error="feueron hat nicht wie erwartet geantwortet. Bitte in feueron nachsehen, "
-                      "ob der Bericht angelegt wurde, bevor du ihn noch einmal sendest.")
+            job.error = ("feueron hat nicht wie erwartet geantwortet. Bitte in feueron nachsehen, "
+                         "ob der Bericht angelegt wurde, bevor du ihn noch einmal sendest.")
         except AccessDenied as exc:
-            notice, status = report_notice(exc)
-            return report_page(request, session, status, notice=notice)
-        log.info("Dienstbericht entered (%d part(s) missing)", len(result.missing))
-        if result.session_ended:
-            # feueron's session ended on the way: end the app session too, but show the result
+            job.notice = report_notice(exc)[0]
+        except SessionExpired:
+            job.expired = True
+        except Exception as exc:  # noqa: BLE001 - the job must always finish
+            # only the type: a traceback could carry form values (names of people)
+            log.error("entering a report failed: %s", type(exc).__name__)
+            job.error = ("Beim Eintragen ist ein Fehler aufgetreten. Bitte in feueron nachsehen, "
+                         "ob der Bericht angelegt wurde, bevor du ihn noch einmal sendest.")
+        finally:
+            job.finished = True
+
+    @app.get("/dienstbericht/fortschritt")
+    async def report_progress(request: Request) -> Response:
+        """While a report is entered: its progress (htmx polls it). Afterwards: the outcome."""
+        session = await current_session(request)
+        job = session.report_job
+        htmx = bool(request.headers.get("HX-Request"))
+        if job is None:
+            if htmx:
+                return Response(headers={"HX-Redirect": "/dienstbericht/neu"})
+            return RedirectResponse("/dienstbericht/neu", status_code=303)
+        if not job.finished:
+            return render(request, "partials/report_progress.html" if htmx else "report_progress.html",
+                          session=session, job=job)
+        if htmx:  # done: load the whole page with the outcome
+            return Response(headers={"HX-Redirect": "/dienstbericht/fortschritt"})
+        if job.expired:
+            # nothing (or nothing certain) was saved, and feueron's session is over
             await store.destroy(session.id)
-            resp = render(request, "report_done.html", session=None, result=result, draft=draft,
-                          session_ended=True)
+            resp = render(request, "report_done.html", session=None, result=None, draft=None,
+                          expired=True, session_ended=True)
             delete_cookie(resp, session_cookie)
             return resp
-        return render(request, "report_done.html", session=session, result=result, draft=draft)
+        if job.result is not None:
+            if job.result.session_ended:
+                # feueron's session ended on the way: end the app session too, but show the result
+                await store.destroy(session.id)
+                resp = render(request, "report_done.html", session=None, result=job.result,
+                              draft=job.draft, session_ended=True, sent_token=job.token)
+                delete_cookie(resp, session_cookie)
+                return resp
+            # the result holds names: show it only while feueron's session lives
+            # (SessionExpired ends the app session like everywhere else)
+            try:
+                await session.feueron.check_alive()
+            except FeueronUnavailable:
+                # the report is in feueron; only the details wait until feueron answers again
+                return render(request, "report_done.html", 503, session=session,
+                              result=job.result, draft=job.draft, unreachable=True,
+                              sent_token=job.token)
+            return render(request, "report_done.html", session=session, result=job.result,
+                          draft=job.draft, sent_token=job.token)
+        # not saved, unclear or not allowed: the form again, with what was entered
+        form = job.form
+        try:
+            ctx = await report_context(session, form["abteilung"], form["extra"])
+        except (AccessDenied, FeueronUnavailable) as exc:
+            notice, status = report_notice(exc)
+            # keep the outcome of the save visible (e.g. "check feueron before sending again")
+            return report_page(request, session, status, notice=notice,
+                               error=job.error or job.notice or None)
+        if job.notice:
+            return report_page(request, session, 403, notice=job.notice)
+        return report_page(request, session, 502, values=form["values"], chosen=form["chosen"],
+                           error=job.error, **ctx)
 
     return app

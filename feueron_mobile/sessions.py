@@ -12,7 +12,7 @@ import logging
 import secrets
 import time
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import Any, Callable
 
 from .config import Settings
 from .feueron import FeueronSession
@@ -21,6 +21,37 @@ from .security import username_key
 log = logging.getLogger(__name__)
 
 REPORT_TOKENS_KEPT = 5
+USED_TOKENS_KEPT = 20
+#: How long ending a session waits for a cancelled report job to stop.
+JOB_STOP_SECONDS = 10.0
+
+
+@dataclass
+class ReportJob:
+    """A report being entered into feueron in the background (it can take minutes).
+
+    The phone polls the progress page; the outcome stays here until the next report."""
+    draft: Any  # ReportDraft
+    form: dict  # what is needed to show the form again: values, chosen, abteilung, extra
+    text: str = "Bericht wird angelegt"
+    done: int = 0
+    total: int = 1
+    finished: bool = False
+    result: Any = None  # ReportResult
+    error: str = ""  # nothing (or unclear) was saved: the form comes back with this message
+    notice: str = ""  # not allowed: the form comes back with this notice
+    expired: bool = False  # feueron's session ended before the report was saved
+    token: str = ""  # the form's one-time report token (its draft on the phone is removed by it)
+    task: asyncio.Task | None = field(default=None, repr=False)
+
+    def progress(self, text: str, done: int, total: int) -> None:
+        if text:
+            self.text = text
+        self.done, self.total = done, max(1, total)
+
+    @property
+    def percent(self) -> int:
+        return round(100 * self.done / self.total)
 
 
 @dataclass
@@ -35,6 +66,10 @@ class AppSession:
     #: one-time tokens of open Dienstbericht forms: a report is entered only once,
     #: even when the form is sent twice (double tap, reload, back button)
     report_tokens: list[str] = field(default_factory=list)
+    #: tokens of forms sent already (to tell a form sent twice from one too old to know)
+    used_report_tokens: list[str] = field(default_factory=list)
+    #: the report entered last (or being entered now) from this session
+    report_job: ReportJob | None = None
 
     def check_csrf(self, token: str | None) -> bool:
         return bool(token) and hmac.compare_digest(self.csrf_token.encode(), token.encode())
@@ -49,11 +84,17 @@ class AppSession:
         return bool(token) and any(hmac.compare_digest(k.encode(), token.encode())
                                    for k in self.report_tokens)
 
+    def report_token_was_used(self, token: str | None) -> bool:
+        """True for the token of a form that was sent (and so not for one merely too old)."""
+        return bool(token) and any(hmac.compare_digest(k.encode(), token.encode())
+                                   for k in self.used_report_tokens)
+
     def use_report_token(self, token: str | None) -> bool:
         """True (once) for a token issued by new_report_token()."""
         for known in self.report_tokens:
             if token and hmac.compare_digest(known.encode(), token.encode()):
                 self.report_tokens.remove(known)
+                self.used_report_tokens = [*self.used_report_tokens, known][-USED_TOKENS_KEPT:]
                 return True
         return False
 
@@ -135,6 +176,14 @@ class SessionStore:
         session = self._sessions.pop(sid, None)
         if session is None:
             return
+        task = session.report_job.task if session.report_job else None
+        if task is not None and not task.done():
+            # A report still being entered would hold the feueron page (and close() with it)
+            # for minutes. Stop it: the session's user can no longer see its outcome anyway.
+            # What was saved so far stays in feueron, like after any failed step.
+            task.cancel()
+            await asyncio.wait({task}, timeout=JOB_STOP_SECONDS)
+            log.warning("report entry stopped because its session ended")
         try:
             await session.feueron.close()
         except Exception:  # noqa: BLE001 - closing must never break logout

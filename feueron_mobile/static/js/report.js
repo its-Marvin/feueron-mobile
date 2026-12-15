@@ -1,5 +1,7 @@
-// Dienstbericht form: remember the Verfasser on this device, and keep the
-// "Person aus anderer Abteilung" picker from loading an Abteilung twice.
+// Dienstbericht form: remember the Verfasser on this device, keep the
+// "Person aus anderer Abteilung" picker from loading an Abteilung twice,
+// offer further Ausbildungsmodule as the report's duration allows, and keep
+// an unsent form on the device so it survives a new login (same user only).
 (function () {
   "use strict";
   var KEY = "feueron-mobil.verfasser";
@@ -13,6 +15,8 @@
     var store = storage();
     if (!field || !store) return;
     var saved = store.getItem(KEY);
+    var form0 = field.form;
+    if (form0 && form0.getAttribute("data-draft") === "restored") saved = null;  // the draft wins
     if (saved) field.value = saved.slice(0, field.maxLength > 0 ? field.maxLength : 50);
     var form = field.form;
     if (form) {
@@ -35,6 +39,176 @@
     picker.value = "";
   }
 
+  // Ausbildungsmodule: one per full 45 minutes of the report (the server checks it too).
+  function minutesOfReport() {
+    var begin = document.querySelector("input[name='beginn']");
+    var end = document.querySelector("input[name='ende']");
+    var parse = function (el) {
+      var m = el && /^(\d{1,2}):(\d{2})/.exec(el.value);
+      return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+    };
+    var a = parse(begin), b = parse(end);
+    if (a === null || b === null) return null;
+    return b > a ? b - a : b + 1440 - a;  // after midnight: the end is on the next day
+  }
+
+  function moduleRows() {
+    var list = document.getElementById("module-liste");
+    return list ? Array.prototype.slice.call(list.querySelectorAll("li.module")) : [];
+  }
+
+  function updateModules() {
+    var list = document.getElementById("module-liste");
+    var button = document.getElementById("modul-dazu");
+    var note = document.getElementById("modul-grenze");
+    if (!list || !button) return;
+    var rows = moduleRows();
+    var per = Number(list.getAttribute("data-minutes")) || 45;
+    var minutes = minutesOfReport();
+    var allowed = minutes === null ? 1 : Math.max(1, Math.min(rows.length, Math.floor(minutes / per)));
+    var shown = rows.filter(function (r) { return !r.hidden; }).length;
+    button.disabled = shown >= allowed;
+    if (!note) return;
+    if (minutes === null) {
+      note.textContent = "Mit Beginn und Ende zeigt sich, wie viele Module möglich sind.";
+    } else {
+      var h = Math.floor(minutes / 60), m = minutes % 60;
+      var text = "Bei " + h + ":" + (m < 10 ? "0" : "") + m + " Std. " +
+        (allowed === 1 ? "ist 1 Modul" : "sind bis zu " + allowed + " Module") + " möglich.";
+      if (shown > allowed) text += " Bitte überzählige Module auf „– keins –“ setzen.";
+      note.textContent = text;
+    }
+  }
+
+  function addModule() {
+    var next = moduleRows().filter(function (r) { return r.hidden; })[0];
+    if (!next) return;
+    next.hidden = false;
+    var select = next.querySelector("select");
+    if (select) select.focus();
+    updateModules();
+  }
+
+  // --- Draft: the unsent form, kept on this device for one account ---------------
+  // Stored per owner (an anonymous marker of the account the page was made for). After
+  // a new login the fresh form asks the server to fill it in again (/dienstbericht/entwurf).
+  var DRAFT = "feueron-mobil.entwurf.";
+  var DRAFT_MS = 12 * 3600 * 1000;
+  var NOT_KEPT = { csrf_token: true, report_token: true };
+  var saveTimer = null;
+
+  function draftForm() { return document.getElementById("bericht"); }
+
+  function draftKey(form) {
+    var owner = form && form.getAttribute("data-draft-owner");
+    return owner && /^[0-9a-f]{32}$/.test(owner) ? DRAFT + owner : null;
+  }
+
+  function readDraft(store, key) {
+    try {
+      var d = JSON.parse(store.getItem(key) || "null");
+      return d && typeof d.saved === "number" && Array.isArray(d.entries) ? d : null;
+    } catch (e) { return null; }
+  }
+
+  function draftKeys(store) {
+    var keys = [];
+    for (var i = 0; i < store.length; i++) {
+      var k = store.key(i);
+      if (k && k.indexOf(DRAFT) === 0) keys.push(k);
+    }
+    return keys;
+  }
+
+  function saveDraft() {
+    var form = draftForm(), store = storage(), key = draftKey(form);
+    if (!form || !store || !key) return;
+    var entries = [];
+    new FormData(form).forEach(function (value, name) {
+      if (!NOT_KEPT[name] && typeof value === "string") entries.push([name, value]);
+    });
+    // the form's one-time token: once feueron has this report, its draft goes (and only it)
+    var token = form.elements.namedItem("report_token");
+    try {
+      store.setItem(key, JSON.stringify({ saved: Date.now(), entries: entries,
+                                          token: token ? token.value : "" }));
+    } catch (e) { /* storage full or blocked: the form still works */ }
+  }
+
+  function saveSoon(e) {
+    var form = draftForm();
+    if (!form || (e && e.target && e.target.form !== form)) return;
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(saveDraft, 400);
+  }
+
+  function setupDraft() {
+    var store = storage();
+    if (!store) return;
+    draftKeys(store).forEach(function (k) {  // old drafts of any account go
+      var d = readDraft(store, k);
+      if (!d || !(Date.now() - d.saved < DRAFT_MS)) store.removeItem(k);
+    });
+    if (document.querySelector("[data-draft-clear]")) {  // logged out on purpose
+      draftKeys(store).forEach(function (k) { store.removeItem(k); });
+      return;
+    }
+    var sent = document.querySelector("[data-draft-sent]");
+    if (sent) {  // this report is with feueron now: its draft must not come back as unsent
+      var sentToken = sent.getAttribute("data-draft-sent");
+      draftKeys(store).forEach(function (k) {
+        var d = readDraft(store, k);
+        if (d && sentToken && d.token === sentToken) store.removeItem(k);
+      });
+    }
+    var form = draftForm(), key = draftKey(form);
+    if (!form || !key) return;
+    form.addEventListener("submit", saveDraft);  // kept until the report is in feueron
+    if (form.getAttribute("data-draft") !== "fresh") saveDraft();  // shown with values: keep them
+    var draft = form.getAttribute("data-draft") === "fresh" ? readDraft(store, key) : null;
+    if (!draft || !draft.entries.length) return;
+    // Fill the form in again: the server renders it with the draft's values.
+    var post = document.createElement("form");
+    post.method = "post";
+    post.action = "/dienstbericht/entwurf";
+    post.hidden = true;
+    var add = function (name, value) {
+      var input = document.createElement("input");
+      input.type = "hidden";
+      input.name = name;
+      input.value = value;
+      post.appendChild(input);
+    };
+    add("csrf_token", form.elements.namedItem("csrf_token").value);
+    draft.entries.forEach(function (e) {
+      if (Array.isArray(e) && typeof e[0] === "string" && typeof e[1] === "string" && !NOT_KEPT[e[0]]) {
+        add(e[0], e[1]);
+      }
+    });
+    document.body.appendChild(post);
+    post.submit();
+  }
+
+  function discardDraft() {
+    var store = storage(), key = draftKey(draftForm());
+    if (store && key) store.removeItem(key);
+    window.location.href = "/dienstbericht/neu";
+  }
+
+  document.addEventListener("click", function (e) {
+    if (e.target && e.target.id === "modul-dazu") addModule();
+    if (e.target && e.target.id === "entwurf-verwerfen") discardDraft();
+  });
+  document.addEventListener("change", function (e) {
+    var name = e.target && e.target.name;
+    if (name === "beginn" || name === "ende") updateModules();
+  });
+  document.addEventListener("input", saveSoon);
+  document.addEventListener("change", saveSoon);
+  document.addEventListener("htmx:afterSettle", function () { if (draftForm()) saveSoon(); });
+  document.addEventListener("DOMContentLoaded", setupDraft);
   document.addEventListener("DOMContentLoaded", setupVerfasser);
+  document.addEventListener("DOMContentLoaded", updateModules);
   document.addEventListener("htmx:afterSettle", markLoaded);
+  document.addEventListener("htmx:afterSettle", updateModules);
 })();

@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Anmelden – feueron mobil{% endblock %}
+{% block scripts %}{% if reason == "abgemeldet" %}<script src="{{ static_url('js/report.js') }}" defer></script>{% endif %}{% endblock %}
 {% block content %}
 <section class="card login">
   <h1>Anmelden</h1>
@@ -11,9 +12,10 @@
   <p class="alert" role="status">Deine feueron-Sitzung ist abgelaufen. Bitte erneut anmelden.</p>
   {% elif reason == "abgemeldet" %}
   <p class="alert" role="status">Du wurdest abgemeldet.</p>
+  <div data-draft-clear hidden></div>{# logged out on purpose: no draft stays on the device #}
   {% endif %}
 
-  <form method="post" action="/login" class="stack">
+  <form method="post" action="/login{% if weiter %}?weiter={{ weiter|urlencode }}{% endif %}" class="stack">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label>Benutzername
       <input type="text" name="username" value="{{ username }}" maxlength="35" required

@@ -52,10 +52,23 @@ session cap; no query strings in logs; image dependencies pinned with hashes).
       Abteilungen; several Ausbilder and (JF/KF) Betreuer with Vor-/Nachbereitungszeit; Verfasser remembered
       per device
 
+### Stage 6
+- [x] Ausbildungsmodule per person entry (Einsatzabteilung only): one per full 45 minutes, the time split
+      evenly, every person once per module with its own times; Ausbilder in every module with their
+      Vor-/Nachbereitungszeit split
+- [x] Reports are entered in the background with a progress page (long reports outlast proxy timeouts)
+- [x] Live test: a report with 2 modules was entered in real feueron (2026-12-14)
+- [x] A dropdown value feueron does not offer stops the step before sending (one crashed feueron live)
+- [ ] Watch further module reports: short way vs. long way, timing
+
+### Stage 7
+- [x] After a login the user returns to the page that needed it (direct links, expired sessions)
+- [x] An unsent report form survives a new login of the same account (kept on the device only)
+
 ### Next
-- [ ] Live test of the Dienstbericht against real feueron (watch the first reports in feueron)
+- [x] Live test of the Dienstbericht against real feueron (2026-12-14, Einsatzabteilung)
 - [ ] Verify how feueron shows validation errors in the Dienstbuch (`SEL_DBU_ERRORS` is a guess)
-- [ ] Dienstbericht: per-person times, Fahrzeugführer/Maschinist roles, list/edit own reports
+- [ ] Dienstbericht: Fahrzeugführer/Maschinist roles, list/edit own reports
 - [ ] Verify how `/api/*` answers an expired session (assumed: 401 / redirect / HTML)
 - [ ] Decide on caching of search results per session (speed vs. freshness)
 

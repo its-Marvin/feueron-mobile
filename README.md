@@ -20,15 +20,26 @@ Sie funktioniert auf dem Smartphone genauso wie auf Tablet und Desktop.
   Abgelaufene bleiben dort zwei Jahre sichtbar, danach stehen sie nur noch im Verlauf.
 - **Dienstbericht anlegen**: ein Formular statt fünf feueron-Seiten, für Einsatzabteilung, Jugendfeuerwehr,
   Kinderfeuerwehr und Alters-/Ehrenabteilung. Datum und Uhrzeit, Dienstart – Thema in einer Liste (nur die
-  Paare, die feueron für die Abteilung anbietet), Ort, Ausbildungsmodul, Fahrzeuge mit Kilometern,
+  Paare, die feueron für die Abteilung anbietet), Ort, Ausbildungsmodule (nur Einsatzabteilung), Fahrzeuge mit Kilometern,
   Teilnehmende (auch aus anderen Abteilungen), beliebig viele Ausbilder und in Jugend- und Kinderfeuerwehr
   Betreuer, jeweils mit Vor-/Nachbereitungszeit (dort stehen die Personen der Gruppe „JFW bzw. KFW und
   Betreuer/innen“ immer zur Auswahl; mindestens ein Ausbilder ist dort Pflicht), Kurzbericht, besondere Vorkommnisse und Verfasser. Den
   Verfasser merkt sich das Gerät für den nächsten Bericht.
-  Die App füllt feueron im Hintergrund Seite für Seite aus und zeigt danach die Berichtsnummer. Klappt ein
+  **Ausbildungsmodule** (Einsatzabteilung): ein Modul dauert 45–60 Minuten, daher ist je volle 45 Minuten
+  Dienst ein Modul möglich (2 Std. → 2, 2:30 Std. → 3). Die Dienstzeit wird gleichmäßig auf die Module
+  aufgeteilt; jede Person steht in feueron für jedes Modul einmal mit ihrer Zeit, die Ausbilder bilden in
+  allen Modulen aus (ihre Vor-/Nachbereitungszeit wird verteilt).
+  Die App füllt feueron im Hintergrund Seite für Seite aus – bei vielen Personen und Modulen dauert das
+  einige Minuten; eine Fortschrittsanzeige läuft so lange – und zeigt danach die Berichtsnummer. Klappt ein
   Teil nicht, steht dort, was in feueron noch zu ergänzen ist. Doppelt absenden legt keinen zweiten Bericht an.
+  Läuft die Sitzung ab, während du den Bericht ausfüllst, geht nichts verloren: das Gerät hebt die Eingaben
+  auf, und nach der erneuten Anmeldung **mit demselben Benutzer** stehen sie wieder im Formular („Verwerfen“
+  beginnt neu). Nach dem Absenden, beim Abmelden und nach 12 Stunden werden sie gelöscht.
   Alles Übrige (Ebene örtlich, Kategorie Dienstveranstaltung, nicht kostenpflichtig, …) bleibt auf feuerons
   Vorgaben.
+
+Wer einen Link direkt öffnet (z. B. auf den Dienstbericht) oder abgemeldet wurde, landet nach der
+Anmeldung wieder auf dieser Seite statt in der Personensuche.
 
 ## Wie funktioniert das?
 
@@ -131,6 +142,7 @@ FEUERON_ORGANISATION="Musterstadt, FF" .venv/bin/python -m feueron_mobile
 | `FM_LOGIN_MAX_ATTEMPTS` / `FM_LOGIN_WINDOW_SECONDS` | `5` / `900` | Fehlversuche pro IP (IPv6: pro /64-Netz) und Zeitfenster |
 | `FM_LOGIN_MAX_ATTEMPTS_PER_USER` | `10` | Fehlversuche pro Benutzername im selben Zeitfenster, über alle IPs |
 | `FM_BROWSER_TIMEOUT_MS` | `20000` | Zeitlimit für einzelne Aktionen in feueron |
+| `FM_DEBUG_DIR` | – | Nur für die Entwicklung: Ordner, in dem feueron-Seiten gespeichert werden, auf denen ein Schritt schiefging. Sie enthalten personenbezogene Daten: nicht im Betrieb setzen, danach löschen |
 
 Vorlagen: [docker/.env.example](docker/.env.example) für Docker, [.env.example](.env.example) ohne Docker.
 

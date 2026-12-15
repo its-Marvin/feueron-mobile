@@ -36,6 +36,7 @@ STAMMDATEN = {
 }
 
 GOOD_USER, GOOD_PASS = "max", "geheim"
+OTHER_USER = "erika"  # a second account (same password)
 
 
 class FakeSession:
@@ -48,11 +49,18 @@ class FakeSession:
         self.closed = False
         self.queries: list[str] = []
         self.reports: list = []  # drafts passed to create_report
-        self.report_outcome = "ok"  # ok | missing | not_saved | unavailable | ended
+        self.report_outcome = "ok"  # ok | missing | not_saved | unavailable | ended | expired | denied
+        self.report_delay = False  # True: create_report waits for report_release
+        self.report_release = asyncio.Event()
+        self.report_cancelled = False
+        self.options_unavailable = False  # True: loading the report choices fails
+        self.on_report_abteilung = None  # called while the choices load (to stage races)
 
     async def check_alive(self) -> None:
         if self.mode == "expired":
             raise SessionExpired()
+        if self.mode == "unreachable":
+            raise FeueronUnavailable("down")
 
     async def search_persons(self, query: str):
         self.queries.append(query)
@@ -76,6 +84,8 @@ class FakeSession:
                                    sections=tuple(x for x in sections if x.entries))
 
     async def report_options(self):
+        if self.options_unavailable:
+            raise FeueronUnavailable()
         if self.mode == "expired":
             raise SessionExpired()
         if self.mode == "denied":
@@ -83,13 +93,27 @@ class FakeSession:
         return REPORT_OPTIONS
 
     async def report_abteilung(self, abteilung: str):
+        if self.on_report_abteilung:
+            self.on_report_abteilung()
         return REPORT_TOPICS.get(abteilung, ()), REPORT_MEMBERS.get(abteilung, ())
 
     async def report_gruppe(self, gruppe: str):
         return REPORT_GRUPPEN.get(gruppe, ())
 
-    async def create_report(self, draft):
+    async def create_report(self, draft, progress=None):
         self.reports.append(draft)
+        if progress:
+            progress("Bericht wird angelegt", 0, 3)
+        if self.report_delay:  # lets tests see the progress page
+            try:
+                await self.report_release.wait()
+            except asyncio.CancelledError:
+                self.report_cancelled = True
+                raise
+        if self.report_outcome == "expired":
+            raise SessionExpired()
+        if self.report_outcome == "denied":
+            raise AccessDenied()
         if self.report_outcome == "not_saved":
             raise ReportNotSaved("Beginn fehlt")
         if self.report_outcome == "unavailable":
@@ -126,7 +150,7 @@ class FakeGateway:
             await asyncio.sleep(self.delay)
         if self.unavailable:
             raise FeueronUnavailable("feueron could not be reached")
-        if (username, password) != (GOOD_USER, GOOD_PASS):
+        if username.casefold() not in (GOOD_USER, OTHER_USER) or password != GOOD_PASS:
             raise LoginFailed("Benutzername oder Passwort falsch")
         s = FakeSession(self.next_persons, self.next_mode)
         self.sessions.append(s)
