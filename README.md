@@ -32,8 +32,14 @@ Sie funktioniert auf dem Smartphone genauso wie auf Tablet und Desktop.
   Die App füllt feueron im Hintergrund Seite für Seite aus – bei vielen Personen und Modulen dauert das
   einige Minuten; eine Fortschrittsanzeige läuft so lange – und zeigt danach die Berichtsnummer. Klappt ein
   Teil nicht, steht dort, was in feueron noch zu ergänzen ist. Doppelt absenden legt keinen zweiten Bericht an.
+  Läuft die Sitzung ab, während du den Bericht ausfüllst, geht nichts verloren: das Gerät hebt die Eingaben
+  auf, und nach der erneuten Anmeldung **mit demselben Benutzer** stehen sie wieder im Formular („Verwerfen“
+  beginnt neu). Nach dem Absenden, beim Abmelden und nach 12 Stunden werden sie gelöscht.
   Alles Übrige (Ebene örtlich, Kategorie Dienstveranstaltung, nicht kostenpflichtig, …) bleibt auf feuerons
   Vorgaben.
+
+Wer einen Link direkt öffnet (z. B. auf den Dienstbericht) oder abgemeldet wurde, landet nach der
+Anmeldung wieder auf dieser Seite statt in der Personensuche.
 
 ## Wie funktioniert das?
 

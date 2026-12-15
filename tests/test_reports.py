@@ -31,7 +31,7 @@ def send(client, data):
 
 
 def test_report_pages_need_login(client):
-    assert client.get("/dienstbericht/neu").headers["location"] == "/login"
+    assert client.get("/dienstbericht/neu").headers["location"] == "/login?weiter=%2Fdienstbericht%2Fneu"
     assert client.post("/dienstbericht", data={}).headers["location"] == "/login"
 
 
@@ -166,7 +166,7 @@ def test_expired_feueron_session_ends_app_session(client, gateway):
     gateway.next_mode = "expired"
     login(client)
     resp = client.get("/dienstbericht/neu")
-    assert resp.headers["location"] == "/login?grund=abgelaufen"
+    assert resp.headers["location"] == "/login?grund=abgelaufen&weiter=%2Fdienstbericht%2Fneu"
 
 
 def test_people_of_another_abteilung(client, gateway):

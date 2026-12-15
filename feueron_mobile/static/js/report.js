@@ -1,6 +1,7 @@
 // Dienstbericht form: remember the Verfasser on this device, keep the
-// "Person aus anderer Abteilung" picker from loading an Abteilung twice, and
-// offer further Ausbildungsmodule as the report's duration allows.
+// "Person aus anderer Abteilung" picker from loading an Abteilung twice,
+// offer further Ausbildungsmodule as the report's duration allows, and keep
+// an unsent form on the device so it survives a new login (same user only).
 (function () {
   "use strict";
   var KEY = "feueron-mobil.verfasser";
@@ -14,6 +15,8 @@
     var store = storage();
     if (!field || !store) return;
     var saved = store.getItem(KEY);
+    var form0 = field.form;
+    if (form0 && form0.getAttribute("data-draft") === "restored") saved = null;  // the draft wins
     if (saved) field.value = saved.slice(0, field.maxLength > 0 ? field.maxLength : 50);
     var form = field.form;
     if (form) {
@@ -86,13 +89,112 @@
     updateModules();
   }
 
+  // --- Draft: the unsent form, kept on this device for one account ---------------
+  // Stored per owner (an anonymous marker of the account the page was made for). After
+  // a new login the fresh form asks the server to fill it in again (/dienstbericht/entwurf).
+  var DRAFT = "feueron-mobil.entwurf.";
+  var DRAFT_MS = 12 * 3600 * 1000;
+  var NOT_KEPT = { csrf_token: true, report_token: true };
+  var saveTimer = null;
+
+  function draftForm() { return document.getElementById("bericht"); }
+
+  function draftKey(form) {
+    var owner = form && form.getAttribute("data-draft-owner");
+    return owner && /^[0-9a-f]{32}$/.test(owner) ? DRAFT + owner : null;
+  }
+
+  function readDraft(store, key) {
+    try {
+      var d = JSON.parse(store.getItem(key) || "null");
+      return d && typeof d.saved === "number" && Array.isArray(d.entries) ? d : null;
+    } catch (e) { return null; }
+  }
+
+  function draftKeys(store) {
+    var keys = [];
+    for (var i = 0; i < store.length; i++) {
+      var k = store.key(i);
+      if (k && k.indexOf(DRAFT) === 0) keys.push(k);
+    }
+    return keys;
+  }
+
+  function saveDraft() {
+    var form = draftForm(), store = storage(), key = draftKey(form);
+    if (!form || !store || !key) return;
+    var entries = [];
+    new FormData(form).forEach(function (value, name) {
+      if (!NOT_KEPT[name] && typeof value === "string") entries.push([name, value]);
+    });
+    try {
+      store.setItem(key, JSON.stringify({ saved: Date.now(), entries: entries }));
+    } catch (e) { /* storage full or blocked: the form still works */ }
+  }
+
+  function saveSoon(e) {
+    var form = draftForm();
+    if (!form || (e && e.target && e.target.form !== form)) return;
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(saveDraft, 400);
+  }
+
+  function setupDraft() {
+    var store = storage();
+    if (!store) return;
+    draftKeys(store).forEach(function (k) {  // old drafts of any account go
+      var d = readDraft(store, k);
+      if (!d || !(Date.now() - d.saved < DRAFT_MS)) store.removeItem(k);
+    });
+    if (document.querySelector("[data-draft-clear]")) {  // sent, or logged out on purpose
+      draftKeys(store).forEach(function (k) { store.removeItem(k); });
+      return;
+    }
+    var form = draftForm(), key = draftKey(form);
+    if (!form || !key) return;
+    form.addEventListener("submit", saveDraft);  // kept until the report is in feueron
+    var draft = form.getAttribute("data-draft") === "fresh" ? readDraft(store, key) : null;
+    if (!draft || !draft.entries.length) return;
+    // Fill the form in again: the server renders it with the draft's values.
+    var post = document.createElement("form");
+    post.method = "post";
+    post.action = "/dienstbericht/entwurf";
+    post.hidden = true;
+    var add = function (name, value) {
+      var input = document.createElement("input");
+      input.type = "hidden";
+      input.name = name;
+      input.value = value;
+      post.appendChild(input);
+    };
+    add("csrf_token", form.elements.namedItem("csrf_token").value);
+    draft.entries.forEach(function (e) {
+      if (Array.isArray(e) && typeof e[0] === "string" && typeof e[1] === "string" && !NOT_KEPT[e[0]]) {
+        add(e[0], e[1]);
+      }
+    });
+    document.body.appendChild(post);
+    post.submit();
+  }
+
+  function discardDraft() {
+    var store = storage(), key = draftKey(draftForm());
+    if (store && key) store.removeItem(key);
+    window.location.href = "/dienstbericht/neu";
+  }
+
   document.addEventListener("click", function (e) {
     if (e.target && e.target.id === "modul-dazu") addModule();
+    if (e.target && e.target.id === "entwurf-verwerfen") discardDraft();
   });
   document.addEventListener("change", function (e) {
     var name = e.target && e.target.name;
     if (name === "beginn" || name === "ende") updateModules();
   });
+  document.addEventListener("input", saveSoon);
+  document.addEventListener("change", saveSoon);
+  document.addEventListener("htmx:afterSettle", function () { if (draftForm()) saveSoon(); });
+  document.addEventListener("DOMContentLoaded", setupDraft);
   document.addEventListener("DOMContentLoaded", setupVerfasser);
   document.addEventListener("DOMContentLoaded", updateModules);
   document.addEventListener("htmx:afterSettle", markLoaded);

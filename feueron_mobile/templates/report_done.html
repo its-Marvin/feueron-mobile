@@ -1,15 +1,18 @@
 {% extends "base.html" %}
 {% block title %}Dienstbericht – feueron mobil{% endblock %}
+{% block scripts %}<script src="/static/js/report.js" defer></script>{% endblock %}
 {% block content %}
 {% if expired %}
 <h1 class="page-title">Sitzung abgelaufen</h1>
 <p class="alert alert-error" role="alert">Deine feueron-Sitzung ist abgelaufen, bevor der Bericht fertig
   eingetragen war. Bitte in feueron nachsehen, ob er angelegt wurde, bevor du ihn noch einmal sendest.</p>
 {% elif result is none %}
+<div data-draft-clear hidden></div>
 <h1 class="page-title">Bereits gesendet</h1>
 <p class="alert" role="status">Dieses Formular wurde schon abgeschickt. Damit der Bericht nicht doppelt
   in feueron steht, wurde es nicht noch einmal gesendet.</p>
 {% else %}
+<div data-draft-clear hidden></div>{# sent: the draft kept on the device is done #}
 <h1 class="page-title">Dienstbericht angelegt</h1>
 <section class="card section">
   <p class="done">Bericht <strong>{{ result.number or "(ohne Nummer)" }}</strong> steht jetzt in feueron.</p>

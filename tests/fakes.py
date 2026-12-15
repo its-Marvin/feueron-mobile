@@ -36,6 +36,7 @@ STAMMDATEN = {
 }
 
 GOOD_USER, GOOD_PASS = "max", "geheim"
+OTHER_USER = "erika"  # a second account (same password)
 
 
 class FakeSession:
@@ -147,7 +148,7 @@ class FakeGateway:
             await asyncio.sleep(self.delay)
         if self.unavailable:
             raise FeueronUnavailable("feueron could not be reached")
-        if (username, password) != (GOOD_USER, GOOD_PASS):
+        if username.casefold() not in (GOOD_USER, OTHER_USER) or password != GOOD_PASS:
             raise LoginFailed("Benutzername oder Passwort falsch")
         s = FakeSession(self.next_persons, self.next_mode)
         self.sessions.append(s)

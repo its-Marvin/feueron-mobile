@@ -40,7 +40,7 @@ The routes only talk to the `FeueronGateway`/`FeueronSession` protocols, so test
 | Method | Path | Notes |
 | --- | --- | --- |
 | GET | `/` | Redirects to `/personen` or `/login` |
-| GET/POST | `/login` | Double-submit CSRF cookie; throttled per IP |
+| GET/POST | `/login?weiter=` | Double-submit CSRF cookie; throttled per IP. `weiter`: the page to go back to after the login (only the app's own pages, `security.login_target`) |
 | POST | `/logout` | Session CSRF token; also logs out of feueron |
 | GET | `/personen?q=` | Full page (works without JS) |
 | GET | `/personen/suche?q=` | htmx partial; unauthenticated → `401` + `HX-Redirect` |
@@ -49,6 +49,7 @@ The routes only talk to the `FeueronGateway`/`FeueronSession` protocols, so test
 | GET | `/dienstbericht/abteilung?abteilung=` | htmx partial: Dienstart/Thema and people of one Abteilung (people via `hx-swap-oob`) |
 | GET | `/dienstbericht/weitere?abteilung=&weitere=` | htmx partial: people of another Abteilung to add (appended; carries a hidden `weitere_abteilung`) |
 | POST | `/dienstbericht` | Session CSRF token + one-time form token; starts entering the report into feueron in the background, redirects to the progress page |
+| POST | `/dienstbericht/entwurf` | Session CSRF token; the form again, filled in with a draft kept on the device (sent by `report.js` after a new login). Sends nothing to feueron |
 | GET | `/dienstbericht/fortschritt` | Progress while the report is entered (htmx polls it every 2 s, `HX-Redirect` when done); afterwards the outcome, or the form again with the error |
 | GET | `/healthz` | Liveness |
 
@@ -70,6 +71,7 @@ The routes only talk to the `FeueronGateway`/`FeueronSession` protocols, so test
   There is deliberately no global cap on failed logins: an attacker could use it up on purpose and lock everybody out. A flood of logins from very many addresses can still fill the pending slots for as long as it lasts (users who are logged in are not affected); the README recommends a rate limit on `POST /login` in the reverse proxy as a second layer.
 - **Logs**: the uvicorn access log is filtered (`security.DropQueryString`) so query strings, which carry the names searched for, never reach the logs.
 - **Dienstbericht (writes to feueron)**: every value is checked against the choices feueron offered (Abteilung, Dienstart/Thema pair, modules, vehicles, people, places); ids are digits only; free text is NFC-normalised, stripped of control characters and length-limited. Values reach feueron's page only as data arguments of `page.evaluate` (`_FORM_JS`), never built into a script; a dropdown value the page does not offer stops the step before anything is sent (only the read-only picker searches skip this check). A one-time token per form stops a double tap or reload from creating the report twice. When feueron's answer is unclear, the user is told to check feueron before sending again. feueron's error text is shown to the user but never logged; logs only say how many parts are missing.
+- **Login redirects and drafts**: a page that needs a login sends the user to `/login?weiter=<path>` (the page itself; for htmx requests `HX-Current-URL`, for forms the same-origin `Referer`). Only the app's own pages are accepted (`login_target`, an allowlist without query strings): no open redirect, and no search terms in URLs. An unsent report form is kept in the browser's `localStorage` (`report.js`), under an anonymous marker of the account (`draft_owner`, a hash of organisation and username). A fresh form posts it to `/dienstbericht/entwurf` only when the marker matches, so on a shared phone another account never sees it. The server keeps no drafts, and a draft is never sent to feueron without the user pressing "Absenden". Drafts are removed after a report was sent, on logout and after 12 hours.
 - **Misc**: OpenAPI and docs endpoints are disabled and the server header is suppressed. API responses are disposed right after parsing, so Playwright doesn't keep personal data in memory for the session's lifetime.
 - **Container**: runs as non-root `pwuser`; the compose file makes the filesystem read-only (except a `/tmp` tmpfs, which is also `HOME` for Chromium), drops all Linux capabilities and sets `no-new-privileges`. The base image is pinned by digest.
 - **OWASP Top 10 (2021) mapping**: A01 auth on every data route; A02 HTTPS-only cookies and HSTS; A03 autoescaping and no SQL; A04 rate limiting and session caps; A05 strict headers, no debug endpoints; A06 `pip-audit` in CI (weekly too), Dependabot, actions pinned to SHAs; A07 throttling per client and per account, session rotation, per-account session cap and timeouts; A08 SRI on vendored JS, image dependencies pinned with hashes; A09 failed logins logged by IP, never with credentials, no query strings in access logs; A10 the app only contacts the configured `FEUERON_BASE_URL`.

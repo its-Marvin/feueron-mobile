@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import hmac
 import ipaddress
 import logging
+import re
 import secrets
 import time
 from collections import defaultdict, deque
@@ -183,6 +185,27 @@ def client_key(host: str | None) -> str:
 def username_key(username: str) -> str:
     """Key for per-account limits; case does not make another account."""
     return " ".join(username.split()).casefold()
+
+
+#: Pages a login may lead back to. Only the app's own pages, without query strings:
+#: no open redirect, and no search terms (names) in the login URL.
+_LOGIN_TARGETS = re.compile(r"/(?:personen(?:/\d{1,12})?|dienstbericht/(?:neu|fortschritt))")
+
+
+def login_target(path: str | None) -> str | None:
+    """`path` if a login may lead back to it, else None."""
+    if path and len(path) <= 40 and _LOGIN_TARGETS.fullmatch(path):
+        return path
+    return None
+
+
+def draft_owner(organisation: str, username: str) -> str:
+    """Marks a form draft kept on the device: it is filled in again only for the same account.
+
+    Not a secret (the device holds the draft anyway); it keeps one user's draft out of
+    another user's form on a shared phone and doesn't show the username in plain text."""
+    raw = f"feueron-mobile draft\0{organisation}\0{username_key(username)}"
+    return hashlib.sha256(raw.encode()).hexdigest()[:32]
 
 
 class DropQueryString(logging.Filter):

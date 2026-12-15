@@ -67,6 +67,12 @@ Requirements from the owner: **no Java**, tests and README required. Security is
   role A); Art der Lerneinheit is chosen per module; their Vor-/Nachbereitungszeit is split evenly.
 - Reports are entered as a background job with a progress page (one job per session).
 
+## Decisions (2026-12-15, login and drafts)
+
+- After a login the user goes back to the page that needed it (`?weiter=`, allowlist `login_target`).
+- An unsent report form is kept on the device (`localStorage`), never on the server, and comes back only
+  for the same account (`draft_owner` marker). Cleared after sending, on logout and after 12 hours.
+
 ## Rules that must not break
 
 - Never store, log or echo feueron credentials. Never commit `.discovery/` (personal data).

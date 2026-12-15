@@ -61,6 +61,10 @@ session cap; no query strings in logs; image dependencies pinned with hashes).
 - [x] A dropdown value feueron does not offer stops the step before sending (one crashed feueron live)
 - [ ] Watch further module reports: short way vs. long way, timing
 
+### Stage 7
+- [x] After a login the user returns to the page that needed it (direct links, expired sessions)
+- [x] An unsent report form survives a new login of the same account (kept on the device only)
+
 ### Next
 - [x] Live test of the Dienstbericht against real feueron (2026-12-14, Einsatzabteilung)
 - [ ] Verify how feueron shows validation errors in the Dienstbuch (`SEL_DBU_ERRORS` is a guess)

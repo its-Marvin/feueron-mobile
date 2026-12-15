@@ -236,3 +236,7 @@ textarea { resize: vertical; line-height: 1.4; }
 /* --- progress while a report is entered ------------------------------------- */
 .progress-card progress { width: 100%; height: 1rem; accent-color: var(--red); }
 .progress-card .status { font-weight: 600; margin: 0; }
+
+/* Dienstbericht: the form was filled in again from a draft on this device */
+.draft-note { margin-bottom: 1rem; display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; justify-content: space-between; }
+.draft-note p { margin: 0; }
