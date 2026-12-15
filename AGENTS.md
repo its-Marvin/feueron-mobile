@@ -73,6 +73,23 @@ Requirements from the owner: **no Java**, tests and README required. Security is
 - An unsent report form is kept on the device (`localStorage`), never on the server, and comes back only
   for the same account (`draft_owner` marker). Cleared after sending, on logout and after 12 hours.
 
+## Decisions (2026-12-15, Tauglichkeiten)
+
+- One general Tauglichkeit per report ("Tauglichkeit für alle", in the Ausbildung section, all report
+  Abteilungen). The choices are configured (`FM_TAUGLICHKEITEN`, feueron id + label), not in code.
+  The owner's list: 2182, 53, 921, 48.
+- Everyone in the report gets it (Teilnehmer, Ausbilder, Betreuer), once per person: with modules on the first
+  module's entry.
+- A person holds only one Tauglichkeit: the general one together with a person's own one is a validation error.
+- Tauglichkeiten of single people (`PERSON_TAUGLICHKEITEN`, in code; Einsatzabteilung only) are extra values of
+  the Rolle dropdown: "AGT Übung" (25), "G26.3" (1761), "AGT Strecke" (42), "Einweisungsfahrt" (1035,
+  moved from the general list by the owner). Such a person is Teilnehmer.
+  In feueron an Ausbilder could hold one too; the app does not need that (owner).
+- AGT Übung and AGT Strecke take the time under breathing apparatus (the field the Ausbilder's
+  Vor-/Nachbereitungszeit uses, in minutes) and get an entry on the report's Atemschutz page
+  (Tätigkeit "Einsatzübung unter Atemschutz" / "jährliche Belastungsübung (AS-ÜS)"). G26.3 and
+  Einweisungsfahrt are the Tauglichkeit only.
+
 ## Rules that must not break
 
 - Never store, log or echo feueron credentials. Never commit `.discovery/` (personal data).

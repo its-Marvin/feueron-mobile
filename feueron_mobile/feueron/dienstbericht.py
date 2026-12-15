@@ -14,11 +14,12 @@ import datetime as dt
 import html
 import re
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import Any, Callable, Iterable
 
-from .selectors import DBU_NR_TEXT
+from .selectors import AS_BELASTUNG, AS_UEBUNG, DBU_NR_TEXT
 
 TEXT_MAX = 4000
 SHORT_MAX = 100
@@ -56,12 +57,34 @@ MODULE_ABTEILUNGEN = ("Einsatzabteilung",)
 MODULE_MINUTES = 45
 #: Rows the form offers at most, whatever the duration (a long day of training).
 MODULES_MAX = 8
+#: Abteilungen whose people can get a Tauglichkeit of their own (matched like REPORT_ABTEILUNGEN).
+PERSON_TAUGLICHKEIT_ABTEILUNGEN = ("Einsatzabteilung",)
 
 
 @dataclass(frozen=True)
 class Choice:
     value: str
     label: str
+
+
+@dataclass(frozen=True)
+class TauglichkeitKind:
+    """A Tauglichkeit chosen per person in the Rolle dropdown. Such a person is Teilnehmer."""
+    code: str  # value in the Rolle dropdown
+    label: str  # short name, as the form shows it
+    tauglichkeit: str  # feueron's id of the "Erlangte Tauglichkeit"
+    #: Tätigkeit of the person's entry on the report's Atemschutz page, with the time under
+    #: breathing apparatus; "" = no Atemschutz entry (no time)
+    atemschutz: str = ""
+
+
+#: As the owner chose them (2026-12-15).
+PERSON_TAUGLICHKEITEN = (
+    TauglichkeitKind("AGT_UEBUNG", "AGT Übung", "25", AS_UEBUNG),  # Einsatzübung unter Atemschutz
+    TauglichkeitKind("G26_3", "G26.3", "1761"),  # Eignungsuntersuchung von Atemschutzgeräteträgern
+    TauglichkeitKind("AGT_STRECKE", "AGT Strecke", "42", AS_BELASTUNG),  # jährliche Belastungsübung
+    TauglichkeitKind("EINWEISUNGSFAHRT", "Einweisungsfahrt", "1035"),
+)
 
 
 @dataclass(frozen=True)
@@ -126,9 +149,17 @@ def split_duration(hhmm: str, n: int) -> list[str]:
     return [f"{p // 60:02d}:{p % 60:02d}" if p else "" for p in parts]
 
 
+def has_person_tauglichkeiten(abteilung: str) -> bool:
+    """Only the Einsatzabteilung offers AGT Übung, G26.3 and AGT Strecke."""
+    return abteilung.startswith(PERSON_TAUGLICHKEIT_ABTEILUNGEN)
+
+
 def roles_for(abteilung: str) -> tuple[Choice, ...]:
+    """The Rolle dropdown: the roles, then the Tauglichkeiten of single people."""
     codes = [ROLE_PARTICIPANT, ROLE_TRAINER] + ([ROLE_CARER] if is_youth(abteilung) else [])
-    return tuple(Choice(c, ROLE_LABELS[c]) for c in codes)
+    kinds = PERSON_TAUGLICHKEITEN if has_person_tauglichkeiten(abteilung) else ()
+    return (tuple(Choice(c, ROLE_LABELS[c]) for c in codes)
+            + tuple(Choice(k.code, k.label) for k in kinds))
 
 
 @dataclass(frozen=True)
@@ -189,6 +220,18 @@ class Staff:
 
 
 @dataclass(frozen=True)
+class PersonTauglichkeit:
+    """A Teilnehmer with a Tauglichkeit of their own (AGT Übung, ...)."""
+    member: Member
+    kind: TauglichkeitKind
+    minutes: str = ""  # time under breathing apparatus, only with kind.atemschutz
+
+    @property
+    def title(self) -> str:
+        return f"{self.kind.label} {self.member.name}"
+
+
+@dataclass(frozen=True)
 class ModuleSlot:
     """One Ausbildungsmodul of a report, with its share of the report's time."""
     modul: str  # feueron's id of the Ausbildungsmodul
@@ -227,6 +270,10 @@ class ReportDraft:
     kurzbericht: str = ""
     vorkommnisse: str = ""
     verfasser: str = ""
+    #: "Erlangte Tauglichkeit" for everyone in the report (value = feueron's id), or None
+    tauglichkeit: Choice | None = None
+    #: Teilnehmer with a Tauglichkeit of their own; none of them when `tauglichkeit` is set
+    person_tauglichkeiten: tuple[PersonTauglichkeit, ...] = ()
 
     @property
     def trainer(self) -> Member | None:
@@ -305,6 +352,16 @@ def parse_duration(raw: str) -> str | None:
     return "" if minutes == 0 else f"{minutes // 60:02d}:{minutes % 60:02d}"
 
 
+def parse_minutes(raw: str) -> str:
+    """Time under breathing apparatus as feueron takes it (whole minutes, "20");
+    "" when empty or invalid. Accepts what parse_duration accepts ("20" = 20 minutes)."""
+    hhmm = parse_duration(raw)
+    if not hhmm:
+        return ""
+    h, m = hhmm.split(":")
+    return str(int(h) * 60 + int(m))
+
+
 def validate_draft(
     get: Callable[[str], str],
     getlist: Callable[[str], list[str]],
@@ -312,8 +369,12 @@ def validate_draft(
     topics: Iterable[Topic],
     members: Iterable[Member],
     today: dt.date | None = None,
+    tauglichkeiten: Iterable[Choice] = (),
 ) -> tuple[ReportDraft | None, dict[str, str]]:
-    """Check the submitted form against what feueron offers. Returns (draft, errors)."""
+    """Check the submitted form against what feueron offers. Returns (draft, errors).
+
+    `tauglichkeiten`: the configured choices for "Tauglichkeit für alle". A person gets one
+    Tauglichkeit only: that one, or one of their own (PERSON_TAUGLICHKEITEN)."""
     today = today or dt.date.today()
     errors: dict[str, str] = {}
 
@@ -392,10 +453,18 @@ def validate_draft(
     if len(vehicles) > VEHICLES_MAX:
         errors["fahrzeug"] = "Zu viele Fahrzeuge."
 
+    tauglichkeit = None
+    if raw := get("tauglichkeit"):
+        tauglichkeit = next((c for c in tauglichkeiten if c.value == raw), None)
+        if tauglichkeit is None:
+            errors["tauglichkeit"] = "Ungültige Tauglichkeit."
+
     member_by_id = {m.id: m for m in members}
     allowed_roles = {c.value for c in roles_for(abteilung)}
+    kinds = {k.code: k for k in PERSON_TAUGLICHKEITEN}
     persons: list[Member] = []
     staff: list[Staff] = []
+    own: list[PersonTauglichkeit] = []
     for pid in dict.fromkeys(getlist("person")):
         member = member_by_id.get(pid)
         if member is None:
@@ -405,6 +474,19 @@ def validate_draft(
         role = get(f"rolle_{pid}") or ROLE_PARTICIPANT
         if role not in allowed_roles:
             errors[f"rolle_{pid}"] = "Ungültige Rolle."
+            continue
+        if kind := kinds.get(role):  # a Teilnehmer with a Tauglichkeit of their own
+            if tauglichkeit is not None:
+                errors[f"rolle_{pid}"] = ("Nur eine Tauglichkeit pro Person: die „Tauglichkeit "
+                                          "für alle“ ist schon gewählt.")
+                continue
+            minutes = ""
+            if kind.atemschutz:
+                minutes = parse_minutes(get(f"vn_{pid}"))
+                if not minutes:
+                    errors[f"vn_{pid}"] = "Zeit unter Atemschutz angeben, z. B. 20 (Minuten) oder 0:20."
+                    continue
+            own.append(PersonTauglichkeit(member, kind, minutes))
             continue
         if role == ROLE_PARTICIPANT:
             continue
@@ -436,6 +518,7 @@ def validate_draft(
         kurzbericht=clean_text(get("kurzbericht"), TEXT_MAX, multiline=True),
         vorkommnisse=clean_text(get("vorkommnisse"), TEXT_MAX, multiline=True),
         verfasser=clean_text(get("verfasser"), VERFASSER_MAX),
+        tauglichkeit=tauglichkeit, person_tauglichkeiten=tuple(own),
     ), {}
 
 
@@ -612,6 +695,12 @@ class Entry:
     lerneinheiten: str = ""  # "<Modul>: <Art>", empty without a Lerneinheit
     zeiten: str = ""  # "dd.mm.yyyy hh:mm - dd.mm.yyyy hh:mm", or "wie Bericht..."
     vorbereitung: str = ""  # "hh:mm"
+    tauglichkeit: str = ""  # "Erlangte Tauglichkeit", as feueron names it
+    unter_as: str = ""  # "Ja" when the entry is on the Atemschutz page
+
+    @property
+    def number(self) -> int:
+        return int(self.id)
 
 
 def entries_from_grid(data: Any) -> tuple[list[Entry], int]:
@@ -627,15 +716,56 @@ def entries_from_grid(data: Any) -> tuple[list[Entry], int]:
             funktion=str(row.get("funktion") or ""),
             lerneinheiten=" ".join(str(row.get("lerneinheiten") or "").split()),
             zeiten=" ".join(str(row.get("zeiten") or "").split()),
-            vorbereitung=str(row.get("dauerVorNachbereitung") or "")))
+            vorbereitung=str(row.get("dauerVorNachbereitung") or ""),
+            tauglichkeit=" ".join(str(row.get("erlangteTauglichkeit") or "").split()),
+            unter_as=str(row.get("unterAs") or "")))
     total = data.get("totalrows")
     return out, int(total) if str(total).isdigit() else len(out)
+
+
+@dataclass(frozen=True)
+class AsEntry:
+    """An entry of the report's Atemschutz page."""
+    id: str
+    label: str  # "Nachname, Vorname"
+    minutes: str = ""
+    taetigkeit: str = ""
+
+
+def as_entries_from_grid(data: Any) -> tuple[list[AsEntry], int]:
+    """Entries of one page of the Atemschutz grid and the grid's total number of rows."""
+    if not isinstance(data, dict) or not isinstance(data.get("rows"), list):
+        raise ValueError("unexpected grid data")
+    out = [AsEntry(id=str(row["id"]), label=" ".join(str(row.get("person") or "").split()),
+                   minutes=str(row.get("einsUaMin") or "").strip(),
+                   taetigkeit=" ".join(str(row.get("tatigkeit") or "").split()))
+           for row in data["rows"]
+           if isinstance(row, dict) and str(row.get("id", "")).isdigit()]
+    total = data.get("totalrows")
+    return out, int(total) if str(total).isdigit() else len(out)
+
+
+def first_entries(entries: Iterable[Entry], persons: Iterable[Member]) -> list[Entry]:
+    """One entry per person: the oldest (with modules, the first module's).
+
+    Entries only carry the name: for people with the same name, as many entries as there
+    are such people."""
+    wanted = Counter(p.entry_label for p in persons)
+    out: list[Entry] = []
+    for e in sorted(entries, key=lambda e: e.number):
+        if wanted[e.label] > 0:
+            wanted[e.label] -= 1
+            out.append(e)
+    return out
 
 
 def grid_times(beginn: dt.datetime, ende: dt.datetime) -> str:
     """How the grid shows an entry's own times."""
     return f"{de_date(beginn)} {de_time(beginn)} - {de_date(ende)} {de_time(ende)}"
 
+
+#: How the grids show a ticked box (e.g. "unterAs").
+GRID_YES = "Ja"
 
 #: How the grid names the roles (feueron's Ausbildertätigkeit), "" = Teilnehmer.
 GRID_FUNKTION = {ROLE_PARTICIPANT: "Teilnehmer", ROLE_TRAINER: "Ausbilder", ROLE_CARER: "Betreuer"}

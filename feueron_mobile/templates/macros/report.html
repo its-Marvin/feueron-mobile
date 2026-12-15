@@ -32,8 +32,9 @@
       {% endfor %}
     </select>
     <input type="text" name="vn_{{ m.id }}" class="vn" maxlength="5" placeholder="h:mm"
-           value="{{ values.get('vn_' ~ m.id, '') }}" aria-label="Vor-/Nachbereitungszeit von {{ m.name }}"
-           title="Vor-/Nachbereitungszeit (h:mm)">
+           value="{{ values.get('vn_' ~ m.id, '') }}"
+           aria-label="Vor-/Nachbereitungszeit oder Zeit unter Atemschutz von {{ m.name }}"
+           title="Vor-/Nachbereitungszeit (h:mm); bei AGT Übung und AGT Strecke die Zeit unter Atemschutz">
   </div>
   {{ err(errors, "rolle_" ~ m.id) }}{{ err(errors, "vn_" ~ m.id) }}
 </li>
@@ -57,7 +58,13 @@
 {% macro persons_section(members, abteilung, options, staff_group, extra_groups, roles, values, chosen, errors, oob=False) %}
 <section class="card section stack" id="personen" {% if oob %}hx-swap-oob="true"{% endif %}>
   <h2>Personen <span class="count">{{ members|length }}</span></h2>
-  <p class="hint">Haken für alle, die dabei waren. Bei Ausbildern{% if roles|length > 2 %} und Betreuern{% endif %} die Rolle ändern und die Vor-/Nachbereitungszeit (h:mm) eintragen.{% if roles|length > 2 %} Mindestens ein Ausbilder ist nötig.{% endif %}</p>
+  {% set with_carers = roles|selectattr("value", "equalto", "B")|list %}
+  <p class="hint">Haken für alle, die dabei waren. Bei Ausbildern{% if with_carers %} und Betreuern{% endif %} die Rolle ändern und die Vor-/Nachbereitungszeit (h:mm) eintragen.{% if with_carers %} Mindestens ein Ausbilder ist nötig.{% endif %}</p>
+  {% if roles|selectattr("value", "equalto", "AGT_UEBUNG")|list %}
+  <p class="hint">AGT Übung, G26.3, AGT Strecke und Einweisungsfahrt: die Person ist Teilnehmer und erhält diese
+    Tauglichkeit. Bei AGT Übung und AGT Strecke die Zeit unter Atemschutz eintragen (Minuten oder h:mm).
+    Wer eine davon erhält, kann keine „Tauglichkeit für alle“ bekommen.</p>
+  {% endif %}
   {% if members %}
   <ul class="people">
     {% for m in members %}{{ person_row(m, roles, values, chosen, errors) }}{% endfor %}
@@ -88,9 +95,11 @@
    report; report.js shows the next row and keeps the count within the duration. #}
 {% macro training_section(options, abteilung, values, errors, oob=False) %}
 <div id="ausbildung" {% if oob %}hx-swap-oob="true"{% endif %}>
-{% if has_modules(abteilung) and options and options.module %}
+{% set with_modules = has_modules(abteilung) and options and options.module %}
+{% if with_modules or TAUGLICHKEITEN %}
 <section class="card section stack">
   <h2>Ausbildung</h2>
+  {% if with_modules %}
   <ol class="modules" id="module-liste" data-minutes="{{ MODULE_MINUTES }}">
     {% for i in range(1, MODULES_MAX + 1) %}
     {% set key = "modul_" ~ i %}
@@ -123,6 +132,20 @@
     für jedes Modul mit ihrer Zeit eingetragen.</p>
   <p class="hint">Die Ausbilder (unter Personen) bilden in allen Modulen aus; der erste wird als
     „Ausgebildet durch“ eingetragen. Ihre Vor-/Nachbereitungszeit wird auf die Module verteilt.</p>
+  {% endif %}
+  {% if TAUGLICHKEITEN %}
+  <label>Tauglichkeit für alle
+    <select name="tauglichkeit">
+      <option value="">– keine –</option>
+      {% for t in TAUGLICHKEITEN %}
+      <option value="{{ t.value }}" {% if values.get("tauglichkeit") == t.value %}selected{% endif %}>{{ t.label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  {{ err(errors, "tauglichkeit") }}
+  <p class="hint">Alle Personen des Berichts (auch Ausbilder und Betreuer) erhalten sie als
+    „Erlangte Tauglichkeit“, einmal pro Person.</p>
+  {% endif %}
 </section>
 {% endif %}
 </div>

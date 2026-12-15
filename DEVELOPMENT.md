@@ -178,6 +178,31 @@ full sequence for entries that don't show the module, slot, role and time yet. E
 listed as missing ("Modul 2 von 3: Name"). The first page's Lerneinheit (`selectedAusbildungsmodulId`,
 `selectedPersonIdAusbilderLerneinheit`) is no longer used.
 
+**Tauglichkeit für alle** (verified 2026-12-15 in an attended session): the Personen page's bulk change
+"Erlangte Tauglichkeit": `doit` with `selectedFunction=erlangteTauglichkeiten`,
+`selectedMenuTauglichkeitIdListEdit=<id>`, `tauglichkeitVoraussetzungenStatusListEdit=ERFUELLT` and the ticked
+entries in `recordListModel.selectedItems`. The grid then lists it as `erlangteTauglichkeit` (feueron's label).
+An entry holds one Tauglichkeit. The app picks one entry per person (the oldest: with modules, the first
+module's), reads feueron's label from the page's dropdown, sends the bulk change, and checks in the grid that each
+entry shows the Tauglichkeit and that nothing else of the entry changed (the bulk form also carries Tätigkeit,
+Modul and other fields; that they are ignored for this function is not verified for Ausbilder entries). Which
+Tauglichkeiten the form offers is configured (`FM_TAUGLICHKEITEN`, id and label): feueron's list exists only on
+the Personen page of a saved report, not before the form is shown. An id feueron does not offer skips the part
+(listed as missing; the rest of the report goes on).
+
+**Tauglichkeit of one person** (AGT Übung, G26.3, AGT Strecke, Einweisungsfahrt; verified 2026-12-15 in an attended session
+for AGT Übung): extra values in the person's Rolle dropdown (`PERSON_TAUGLICHKEITEN`, Einsatzabteilung only);
+such a person is Teilnehmer, and the time field holds the minutes under breathing apparatus. On the person's
+first entry: `change`, choose `selectedMenuTauglichkeitIdSingleEdit` (feueron reloads), `save` with
+`tauglichkeitVoraussetzungenStatusSingleEdit=ERFUELLT`. For AGT Übung and AGT Strecke the entry is opened again
+and saved with `unterAs=true`; feueron then lists it on the report's Atemschutz page (`ea-standard-Dbu-As.do`,
+`as` from the Personen page, `manns` back) without Tätigkeit and minutes. There the app opens that entry and
+saves `einsUaMin`, `tatigkeit` ("Einsatzübung unter Atemschutz" / "jährliche Belastungsübung (AS-ÜS)") and
+`tauglichkeitVoraussetzungenStatus=ERFUELLT`; date and time come preset. Both grids are checked afterwards
+(Personen: `erlangteTauglichkeit`, `unterAs` = "Ja", nothing else changed; Atemschutz: `einsUaMin`, `tatigkeit`).
+People with the same name are skipped (entries only carry the name). G26.3 and Einweisungsfahrt have no Atemschutz entry. AGT Strecke's
+Tätigkeit was chosen in the session, not saved; it follows AGT Übung as the owner described.
+
 Entering a report takes one page load per step: with modules, about 3 per person and module (5 on the long
 way). It runs as a background task (`ReportJob` in `sessions.py`, one per session) that reports its progress;
 the phone polls `/dienstbericht/fortschritt`, so no request waits longer than a reverse proxy allows.

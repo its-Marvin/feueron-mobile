@@ -2,7 +2,11 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
+
+TAUGLICHKEIT_LABEL_MAX = 100
+_TAUGLICHKEIT = re.compile(r"\s*(\d{1,9})\s*:\s*(.+?)\s*")
 
 
 def _bool(name: str, default: bool) -> bool:
@@ -15,6 +19,24 @@ def _bool(name: str, default: bool) -> bool:
 def _int(name: str, default: int) -> int:
     raw = os.environ.get(name)
     return default if raw is None or raw.strip() == "" else int(raw)
+
+
+def parse_tauglichkeiten(raw: str) -> tuple[tuple[str, str], ...]:
+    """FM_TAUGLICHKEITEN: "<id>:<label>;<id>:<label>" -> ((id, label), ...).
+
+    The ids are feueron's (its "Erlangte Tauglichkeit" list); the labels are what the form
+    shows. A mistake stops the start: a wrong list would send wrong data to feueron."""
+    out: list[tuple[str, str]] = []
+    for part in raw.split(";"):
+        if not part.strip():
+            continue
+        m = _TAUGLICHKEIT.fullmatch(part)
+        if not m or len(m.group(2)) > TAUGLICHKEIT_LABEL_MAX or any(c < " " for c in m.group(2)):
+            raise ValueError(f"FM_TAUGLICHKEITEN: expected <id>:<label>, got {part.strip()!r}")
+        if any(m.group(1) == known for known, _ in out):
+            raise ValueError(f"FM_TAUGLICHKEITEN: id {m.group(1)} appears twice")
+        out.append((m.group(1), m.group(2)))
+    return tuple(out)
 
 
 @dataclass(frozen=True)
@@ -52,6 +74,9 @@ class Settings:
     #: The pages contain personal data: use a git-ignored folder (.discovery/) and delete it after.
     debug_dir: str = ""
 
+    #: Tauglichkeiten a report can give everyone in it: ((feueron id, label), ...).
+    tauglichkeiten: tuple[tuple[str, str], ...] = ()
+
     @classmethod
     def from_env(cls) -> "Settings":
         return cls(
@@ -70,4 +95,5 @@ class Settings:
                                              cls.login_max_attempts_per_user),
             login_window_seconds=_int("FM_LOGIN_WINDOW_SECONDS", cls.login_window_seconds),
             debug_dir=os.environ.get("FM_DEBUG_DIR", "").strip(),
+            tauglichkeiten=parse_tauglichkeiten(os.environ.get("FM_TAUGLICHKEITEN", "")),
         )

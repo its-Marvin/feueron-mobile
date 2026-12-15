@@ -8,17 +8,23 @@ from feueron_mobile.feueron.dienstbericht import (
     TEXT_MAX,
     Choice,
     Entry,
+    Member,
     ModuleSlot,
     Topic,
+    PERSON_TAUGLICHKEITEN,
+    PersonTauglichkeit,
+    as_entries_from_grid,
     clean_text,
     entries_from_grid,
     entry_ids_by_label,
     entry_is_done,
+    first_entries,
     grid_times,
     max_modules,
     members_from_json,
     options_from_new_form,
     parse_duration,
+    parse_minutes,
     places_from_json,
     report_number,
     shows_report,
@@ -37,6 +43,9 @@ TODAY = dt.date(2026, 12, 13)
 ABT = "Einsatzabteilung FF"
 
 
+TAUGLICHKEITEN = (Choice("53", "UVV"), Choice("1035", "Einweisungsfahrt"))
+
+
 def _validate(**form):
     base = {"abteilung": ABT, "datum": "2026-12-13", "beginn": "19:00", "ende": "21:30",
             "thema": REPORT_TOPICS[ABT][0].key}
@@ -49,7 +58,8 @@ def _validate(**form):
 
     abt = base["abteilung"] if base["abteilung"] in REPORT_TOPICS else ABT
     return validate_draft(get, lambda n: lists.get(n, []), REPORT_OPTIONS,
-                          REPORT_TOPICS[abt], REPORT_MEMBERS[abt], today=TODAY)
+                          REPORT_TOPICS[abt], REPORT_MEMBERS[abt], today=TODAY,
+                          tauglichkeiten=TAUGLICHKEITEN)
 
 
 def test_valid_minimal_report():
@@ -140,7 +150,9 @@ def test_only_report_abteilungen_are_offered():
         "Kinderfeuerwehr", "Altersabteilung, Ehrenabteilung", "Einsatzabteilung FF", "Jugendfeuerwehr"]
     assert options.default_abteilung == "Kinderfeuerwehr"
     assert [r.value for r in roles_for("Kinderfeuerwehr")] == ["T", "A", "B"]
-    assert [r.value for r in roles_for("Einsatzabteilung FF")] == ["T", "A"]
+    assert [r.value for r in roles_for("Einsatzabteilung FF")] == [
+        "T", "A", "AGT_UEBUNG", "G26_3", "AGT_STRECKE", "EINWEISUNGSFAHRT"]  # Tauglichkeiten of single people
+    assert [r.value for r in roles_for("Altersabteilung, Ehrenabteilung")] == ["T", "A"]
     _, errors = _validate(abteilung="Musikzug")
     assert "abteilung" in errors
 
@@ -383,3 +395,96 @@ def test_report_page_is_recognised_by_its_first_page():
         span.format("Thema:", value.format("Modulare Grundlagenausbildung"))))
     assert shows_report(feueron, draft)
     assert not shows_report(feueron.replace("21:00", "21:15"), draft)
+
+
+def test_tauglichkeit_must_be_a_configured_one():
+    draft, errors = _validate(tauglichkeit="1035")
+    assert errors == {} and draft.tauglichkeit == Choice("1035", "Einweisungsfahrt")
+    assert _validate()[0].tauglichkeit is None
+    for bad in ("25", "53;", "x"):  # not configured (even if feueron knows it)
+        draft, errors = _validate(tauglichkeit=bad)
+        assert draft is None and "tauglichkeit" in errors
+
+
+def test_grid_lists_the_tauglichkeit():
+    entries, _ = entries_from_grid({"rows": [
+        {"id": "7", "person": "Mustermann, Max", "erlangteTauglichkeit": " Unterweisung  UVV "},
+        {"id": "8", "person": "Musterfrau, Erika"}]})
+    assert [e.tauglichkeit for e in entries] == ["Unterweisung UVV", ""]
+
+
+def test_first_entries_take_one_per_person_the_oldest():
+    max_, erika, erika2 = (Member("11", "Max", "Mustermann"), Member("12", "Erika", "Musterfrau"),
+                           Member("13", "Erika", "Musterfrau"))
+    entries = [Entry(i, label) for i, label in (
+        ("2011", "Mustermann, Max"), ("1011", "Mustermann, Max"), ("1012", "Musterfrau, Erika"),
+        ("2012", "Musterfrau, Erika"), ("1013", "Musterfrau, Erika"), ("999", "Anders, Otto"))]
+    assert [e.id for e in first_entries(entries, [max_, erika])] == ["1011", "1012"]
+    # namesakes: as many entries as people of that name
+    assert [e.id for e in first_entries(entries, [erika, erika2])] == ["1012", "1013"]
+    assert first_entries(entries, []) == []
+
+
+AGT, G26, STRECKE, EINWEISUNG = PERSON_TAUGLICHKEITEN
+
+
+def test_person_tauglichkeiten_make_teilnehmer_with_their_time():
+    draft, errors = _validate(person=["11", "12"], rolle_11="AGT_UEBUNG", vn_11="0:20",
+                              rolle_12="G26_3", vn_12="5:00")
+    assert errors == {}
+    max_, erika = REPORT_MEMBERS[ABT]
+    assert draft.person_tauglichkeiten == (PersonTauglichkeit(max_, AGT, "20"),
+                                           PersonTauglichkeit(erika, G26, ""))  # no time for G26.3
+    assert draft.staff == () and draft.persons == (max_, erika)  # both are Teilnehmer
+    assert (AGT.tauglichkeit, G26.tauglichkeit, STRECKE.tauglichkeit) == ("25", "1761", "42")
+    assert STRECKE.atemschutz == "jährliche Belastungsübung (AS-ÜS)" and not G26.atemschutz
+    assert (EINWEISUNG.tauglichkeit, EINWEISUNG.atemschutz) == ("1035", "")
+    draft, errors = _validate(person=["11"], rolle_11="AGT_STRECKE", vn_11="45")
+    assert draft.person_tauglichkeiten[0].minutes == "45"
+
+
+@pytest.mark.parametrize("raw", ["", "0", "0:00", "abc", "25:00"])
+def test_agt_needs_a_time_under_breathing_apparatus(raw):
+    draft, errors = _validate(person=["11"], rolle_11="AGT_UEBUNG", vn_11=raw)
+    assert draft is None and errors == {
+        "vn_11": "Zeit unter Atemschutz angeben, z. B. 20 (Minuten) oder 0:20."}
+
+
+def test_one_tauglichkeit_per_person():
+    draft, errors = _validate(tauglichkeit="53", person=["11", "12"], rolle_11="G26_3",
+                              rolle_12="A")
+    assert draft is None and set(errors) == {"rolle_11"}
+    assert "Nur eine Tauglichkeit pro Person" in errors["rolle_11"]
+
+
+def test_person_tauglichkeiten_only_in_the_einsatzabteilung():
+    _, errors = _validate(abteilung="Jugendfeuerwehr", person=["21", "22"], rolle_22="A",
+                          rolle_21="G26_3")
+    assert errors["rolle_21"] == "Ungültige Rolle." and "rolle_22" not in errors
+
+
+@pytest.mark.parametrize("raw,expected", [("20", "20"), ("0:20", "20"), ("1:05", "65"),
+                                          ("1,5", "90"), ("", ""), ("0", ""), ("x", "")])
+def test_parse_minutes(raw, expected):
+    assert parse_minutes(raw) == expected
+
+
+def test_grids_show_atemschutz():
+    entries, _ = entries_from_grid({"rows": [{"id": "7", "person": "M, M", "unterAs": "Ja"}]})
+    assert entries[0].unter_as == "Ja"
+    rows, total = as_entries_from_grid({"totalrows": 2, "rows": [
+        {"id": "585353", "person": "Mustermann,  Max", "einsUaMin": "20",
+         "tatigkeit": "Einsatzübung unter Atemschutz"},
+        {"id": "585354", "person": "Musterfrau, Erika"}, {"id": "x"}]})
+    assert total == 2
+    assert [(r.id, r.label, r.minutes, r.taetigkeit) for r in rows] == [
+        ("585353", "Mustermann, Max", "20", "Einsatzübung unter Atemschutz"),
+        ("585354", "Musterfrau, Erika", "", "")]
+    with pytest.raises(ValueError):
+        as_entries_from_grid([])
+
+
+def test_einweisungsfahrt_is_given_to_single_people_without_a_time():
+    draft, errors = _validate(person=["11"], rolle_11="EINWEISUNGSFAHRT", vn_11="")
+    assert errors == {}
+    assert draft.person_tauglichkeiten == (PersonTauglichkeit(REPORT_MEMBERS[ABT][0], EINWEISUNG, ""),)

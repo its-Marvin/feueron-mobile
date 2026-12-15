@@ -29,6 +29,16 @@ Sie funktioniert auf dem Smartphone genauso wie auf Tablet und Desktop.
   Dienst ein Modul möglich (2 Std. → 2, 2:30 Std. → 3). Die Dienstzeit wird gleichmäßig auf die Module
   aufgeteilt; jede Person steht in feueron für jedes Modul einmal mit ihrer Zeit, die Ausbilder bilden in
   allen Modulen aus (ihre Vor-/Nachbereitungszeit wird verteilt).
+  **Tauglichkeit für alle**: eine im Betrieb festgelegte Auswahl (z. B. Unterweisung UVV, Unterweisung Atemschutz;
+  `FM_TAUGLICHKEITEN`) steht im Abschnitt Ausbildung. Alle Personen des Berichts, auch Ausbilder und
+  Betreuer, erhalten sie in feueron als „Erlangte Tauglichkeit“, einmal pro Person (bei Modulen am Eintrag
+  des ersten Moduls).
+  **Tauglichkeit für einzelne Personen** (nur Einsatzabteilung): im Rollen-Feld einer Person stehen zusätzlich
+  „AGT Übung“ (Einsatzübung unter Atemschutz), „G26.3“ (Eignungsuntersuchung), „AGT Strecke“ (jährliche
+  Belastungsübung) und „Einweisungsfahrt“. Die Person ist dann Teilnehmer und erhält diese Tauglichkeit; bei AGT Übung und AGT Strecke
+  wird die Zeit unter Atemschutz (Minuten oder h:mm) eingetragen und landet in feueron auf der
+  Atemschutz-Seite des Berichts. Jede Person erhält nur eine Tauglichkeit: zusammen mit einer „Tauglichkeit
+  für alle“ geht das nicht.
   Die App füllt feueron im Hintergrund Seite für Seite aus – bei vielen Personen und Modulen dauert das
   einige Minuten; eine Fortschrittsanzeige läuft so lange – und zeigt danach die Berichtsnummer. Klappt ein
   Teil nicht, steht dort, was in feueron noch zu ergänzen ist. Doppelt absenden legt keinen zweiten Bericht an.
@@ -142,6 +152,7 @@ FEUERON_ORGANISATION="Musterstadt, FF" .venv/bin/python -m feueron_mobile
 | `FM_LOGIN_MAX_ATTEMPTS` / `FM_LOGIN_WINDOW_SECONDS` | `5` / `900` | Fehlversuche pro IP (IPv6: pro /64-Netz) und Zeitfenster |
 | `FM_LOGIN_MAX_ATTEMPTS_PER_USER` | `10` | Fehlversuche pro Benutzername im selben Zeitfenster, über alle IPs |
 | `FM_BROWSER_TIMEOUT_MS` | `20000` | Zeitlimit für einzelne Aktionen in feueron |
+| `FM_TAUGLICHKEITEN` | – | Tauglichkeiten, die ein Dienstbericht allen Personen geben kann: `Nummer:Bezeichnung`, getrennt durch `;`, z. B. `53:Unterweisung UVV Feuerwehren;48:Unterweisung Atemschutz`. Die Nummer ist die von feueron (Liste „Erlangte Tauglichkeit“ auf der Personen-Seite eines Berichts), die Bezeichnung zeigt das Formular. Ein Fehler in der Liste verhindert den Start |
 | `FM_DEBUG_DIR` | – | Nur für die Entwicklung: Ordner, in dem feueron-Seiten gespeichert werden, auf denen ein Schritt schiefging. Sie enthalten personenbezogene Daten: nicht im Betrieb setzen, danach löschen |
 
 Vorlagen: [docker/.env.example](docker/.env.example) für Docker, [.env.example](.env.example) ohne Docker.

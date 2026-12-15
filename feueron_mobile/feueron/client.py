@@ -12,9 +12,8 @@ import contextlib
 import dataclasses
 import logging
 import time
+from collections import Counter, defaultdict
 from pathlib import Path
-from collections import Counter
-from collections import defaultdict
 from typing import Any, Callable, Protocol
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
@@ -31,22 +30,28 @@ from playwright.async_api import TimeoutError as PlaywrightTimeout
 from ..config import Settings
 from . import selectors as S
 from .dienstbericht import (
+    GRID_YES,
     ROLE_PARTICIPANT,
+    AsEntry,
     Entry,
     Member,
     ModuleSlot,
+    PersonTauglichkeit,
     ReportDraft,
     ReportOptions,
     ReportResult,
     Staff,
     Topic,
+    as_entries_from_grid,
     de_date,
     de_time,
     entries_from_grid,
     entry_ids_by_label,
     entry_is_done,
+    first_entries,
     members_from_json,
     options_from_new_form,
+    parse_form,
     places_from_json,
     report_number,
     shows_report,
@@ -448,6 +453,9 @@ class PlaywrightFeueronSession:
     async def _enter_report(self, d: ReportDraft, progress: Progress | None = None) -> ReportResult:
         n = len(d.modules)
         people = (n * (1 + len(d.persons))) if n else (1 + len(d.staff))
+        people += 1 if d.tauglichkeit and d.persons else 0
+        with_as = any(pt.kind.atemschutz for pt in d.person_tauglichkeiten)
+        people += len(d.person_tauglichkeiten) + (1 if with_as else 0)
         track = _Tracker(progress, 4 + people)  # Eröffnung, Bearbeitung, Fahrzeuge, Abschluss
         track.say("Bericht wird angelegt")
         # 1. Eröffnung: nothing exists in feueron until "save" succeeds.
@@ -509,6 +517,14 @@ class PlaywrightFeueronSession:
             steps.append(("Personen", lambda: self._step_persons(d)))
             for st in d.staff:
                 steps.append((st.title, lambda st=st: self._step_staff(st)))
+        if d.tauglichkeit and d.persons:
+            steps.append((f"Tauglichkeit ({d.tauglichkeit.label})",
+                          lambda: self._step_tauglichkeit(d)))
+        under_as: list[PersonTauglichkeit] = []  # people whose entry reached the Atemschutz page
+        for pt in d.person_tauglichkeiten:
+            steps.append((pt.title, lambda pt=pt: self._step_person_tauglichkeit(d, pt, under_as)))
+        if with_as:
+            steps.append(("Atemschutz", lambda: self._step_atemschutz(under_as)))
         steps.append(("Abschluss", lambda: self._step_finish(d)))
         titles = {"Bearbeitung": "Bearbeitung beginnen", "Fahrzeuge": "Fahrzeuge eintragen",
                   "Personen": "Personen eintragen", "Abschluss": "Abschluss eintragen"}
@@ -578,17 +594,27 @@ class PlaywrightFeueronSession:
 
     async def _entries(self) -> list[Entry]:
         """The report's person entries, from the grid of the Personen page."""
-        rows: list[Entry] = []
+        return await self._grid(S.DBU_MANNS, S.DBU_MANNS_LIST_PARAMS, entries_from_grid,
+                                "Personenliste")
+
+    async def _as_entries(self) -> list[AsEntry]:
+        """The entries of the report's Atemschutz page."""
+        return await self._grid(S.DBU_AS, S.DBU_AS_LIST_PARAMS, as_entries_from_grid,
+                                "Atemschutzliste")
+
+    async def _grid(self, path: str, list_params: dict[str, str], parse, what: str) -> list[Any]:
+        """All rows of one of the report's grids (rows have an `id`)."""
+        rows: list[Any] = []
         seen: set[str] = set()
         for page in range(50):
-            params = dict(S.DBU_MANNS_LIST_PARAMS)
+            params = dict(list_params)
             if page:  # UNVERIFIED: feueron sent all rows at once so far
                 params.update(pagenum=str(page), recordstartindex=str(page * 10),
                               recordendindex=str(page * 10 + 10))
             try:
-                entries, total = entries_from_grid(await self._api(S.DBU_MANNS, params))
+                entries, total = parse(await self._api(path, params))
             except (ValueError, AccessDenied, NotFound, FeueronUnavailable):
-                raise StepFailed("Personenliste nicht lesbar") from None
+                raise StepFailed(f"{what} nicht lesbar") from None
             fresh = [e for e in entries if e.id not in seen]
             rows += fresh
             seen.update(e.id for e in fresh)
@@ -686,6 +712,121 @@ class PlaywrightFeueronSession:
         if plan.vorbereitung:
             fields[S.ENTRY_PREPARATION] = plan.vorbereitung
         await self._submit(S.DBU_MANNS, "save", fields, S.DBU_MANNS)
+
+    async def _step_tauglichkeit(self, d: ReportDraft) -> list[str]:
+        """Give everyone in the report the general Tauglichkeit, on one entry per person
+        (with modules: the first module's), with feueron's bulk change.
+
+        Returns the people it did not reach ("Tauglichkeit: Mustermann, Max")."""
+        if d.tauglichkeit is None:
+            return []
+        feueron_label = await self._tauglichkeit_label(d.tauglichkeit.value)
+        before = first_entries(await self._entries(), d.persons)
+        if not before:
+            raise StepSkipped("Personen nicht gefunden")
+        await self._submit(S.DBU_MANNS, S.BULK_SUBMIT, {
+            S.BULK_FUNCTION: S.BULK_TAUGLICHKEIT_FUNCTION,
+            S.BULK_TAUGLICHKEIT: d.tauglichkeit.value,
+            S.BULK_TAUGLICHKEIT_STATUS: S.BULK_TAUGLICHKEIT_DONE,
+            S.BULK_ENTRIES: ",".join(e.id for e in before),
+        }, S.DBU_MANNS)
+        after = {e.id: e for e in await self._entries()}
+        problems = []
+        for e in before:
+            now = after.get(e.id)
+            # it must carry the Tauglichkeit, and nothing else of the entry may have changed
+            if (now is None or now.tauglichkeit.casefold() != feueron_label.casefold()
+                    or dataclasses.replace(now, tauglichkeit=e.tauglichkeit) != e):
+                problems.append(f"Tauglichkeit: {e.label}")
+        if len(before) < len(d.persons):
+            problems.append("Tauglichkeit: nicht alle Personen gefunden")
+        return problems
+
+    async def _tauglichkeit_label(self, tauglichkeit_id: str) -> str:
+        """feueron's name of a Tauglichkeit, read on the Personen page (the page stays open).
+
+        StepSkipped when feueron does not offer it (an id not, or no longer, in its list)."""
+        await self._goto(S.DBU_MANNS)
+        if not self._path().endswith(S.DBU_MANNS):
+            raise StepFailed()
+        offered = {value: " ".join(label.split()) for value, label, _ in
+                   parse_form(await self._page.content()).selects.get(S.BULK_TAUGLICHKEIT, [])}
+        label = offered.get(tauglichkeit_id, "")
+        if not label:
+            log.warning("Tauglichkeit %s is not offered by feueron", tauglichkeit_id)
+            raise StepSkipped("feueron bietet diese Tauglichkeit nicht an")
+        return label
+
+    async def _open_entry(self, path: str, entry_id: str) -> None:
+        """Select one entry of a report page's grid and open it for editing."""
+        await self._goto(path, {"action": "select", "id": entry_id})
+        if not self._path().endswith(path):
+            raise StepFailed()
+        await self._submit(path, "change", {}, path)
+
+    async def _step_person_tauglichkeit(self, d: ReportDraft, pt: PersonTauglichkeit,
+                                        under_as: list[PersonTauglichkeit]) -> list[str]:
+        """Give one Teilnehmer their own Tauglichkeit, on their first entry, as the owner
+        showed it: choose it (feueron reloads), save; with Atemschutz open the entry again
+        and save it "unter Atemschutz". Adds the person to `under_as` when that took."""
+        if sum(1 for p in d.persons if p.entry_label == pt.member.entry_label) != 1:
+            raise StepSkipped("Person nicht eindeutig")  # entries only carry the name
+        feueron_label = await self._tauglichkeit_label(pt.kind.tauglichkeit)
+        mine = first_entries(await self._entries(), [pt.member])
+        if not mine:
+            raise StepSkipped("Person nicht gefunden")
+        before = mine[0]
+        with contextlib.suppress(StepFailed):  # the check below decides
+            await self._open_entry(S.DBU_MANNS, before.id)
+            await self._submit(S.DBU_MANNS, S.ENTRY_TAUGLICHKEIT,
+                               {S.ENTRY_TAUGLICHKEIT: pt.kind.tauglichkeit}, S.DBU_MANNS)
+            await self._submit(S.DBU_MANNS, "save",
+                               {S.ENTRY_TAUGLICHKEIT_STATUS: S.BULK_TAUGLICHKEIT_DONE}, S.DBU_MANNS)
+            if pt.kind.atemschutz:
+                await self._open_entry(S.DBU_MANNS, before.id)
+                await self._submit(S.DBU_MANNS, "save", {S.ENTRY_UNDER_AS: "true"}, S.DBU_MANNS)
+        now = next((e for e in await self._entries() if e.id == before.id), None)
+        await self._goto(S.DBU_MANNS)  # leave a form feueron may still hold open
+        # it must carry the Tauglichkeit (and be under Atemschutz), and nothing else may change
+        if (now is None or now.tauglichkeit.casefold() != feueron_label.casefold()
+                or (pt.kind.atemschutz and now.unter_as != GRID_YES)
+                or dataclasses.replace(now, tauglichkeit=before.tauglichkeit,
+                                       unter_as=before.unter_as) != before):
+            return [pt.title]
+        if pt.kind.atemschutz:
+            under_as.append(pt)
+        return []
+
+    async def _step_atemschutz(self, under_as: list[PersonTauglichkeit]) -> list[str]:
+        """On the Atemschutz page, give the entries feueron made for `under_as` their
+        Tätigkeit and time. Returns the people that did not get them."""
+        if not under_as:  # the people's own steps already list who is missing
+            return []
+        await self._goto(S.DBU_MANNS)
+        await self._submit(S.DBU_MANNS, "as", {}, S.DBU_AS)
+        rows = await self._as_entries()
+        problems: list[str] = []
+        todo: list[tuple[PersonTauglichkeit, AsEntry]] = []
+        for pt in under_as:
+            free = [r for r in rows if r.label == pt.member.entry_label and not r.taetigkeit]
+            if len(free) == 1:
+                todo.append((pt, free[0]))
+            else:
+                problems.append(f"Atemschutz: {pt.member.name}")
+        for pt, row in todo:
+            with contextlib.suppress(StepFailed):  # the check below decides
+                await self._open_entry(S.DBU_AS, row.id)
+                await self._submit(S.DBU_AS, "save", {
+                    S.AS_MINUTES: pt.minutes, S.AS_TAETIGKEIT: pt.kind.atemschutz,
+                    S.AS_STATUS: S.BULK_TAUGLICHKEIT_DONE}, S.DBU_AS)
+        after = {r.id: r for r in await self._as_entries()}
+        for pt, row in todo:
+            r = after.get(row.id)
+            if r is None or r.minutes != pt.minutes or r.taetigkeit != pt.kind.atemschutz:
+                problems.append(f"Atemschutz: {pt.member.name}")
+        await self._goto(S.DBU_AS)  # leave a form feueron may still hold open
+        await self._submit(S.DBU_AS, "manns", {}, S.DBU_MANNS)  # Abschluss starts there
+        return problems
 
     async def _step_staff(self, st: Staff) -> None:
         """Mark one person entry as Ausbilder or Betreuer, with Vor-/Nachbereitungszeit."""
