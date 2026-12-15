@@ -162,7 +162,8 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         parts = urlsplit(url)
         if parts.netloc and parts.netloc != request.url.netloc:
             return None
-        return login_target(parts.path)
+        # a form shown after sending it (/dienstbericht, /dienstbericht/entwurf): its page
+        return login_target(FORM_PAGES.get(parts.path, parts.path))
 
     def to_login(request: Request, reason: str | None = None, back: bool = True) -> Response:
         params = {k: v for k, v in (("grund", reason), ("weiter", back and page_of(request)))
@@ -516,7 +517,7 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         token = get("report_token")
         if not session.has_report_token(token):  # sent before, or an old form
             return render(request, "report_done.html", 409, session=session, result=None,
-                          draft=None)
+                          draft=None, sent_token=token)
         if session.report_job and not session.report_job.finished:
             # one report at a time; this form keeps its token for later
             return RedirectResponse("/dienstbericht/fortschritt", status_code=303)
@@ -538,12 +539,13 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
             return RedirectResponse("/dienstbericht/fortschritt", status_code=303)
         if not session.use_report_token(token):
             return render(request, "report_done.html", 409, session=session, result=None,
-                          draft=None)
+                          draft=None, sent_token=token)
         # Entering takes a page load per step, minutes for many people and modules:
         # longer than a reverse proxy waits for one answer. It runs in the background
         # and the phone follows it on the progress page.
         job = ReportJob(draft=draft, form={"values": values, "chosen": chosen,
-                                           "abteilung": get("abteilung"), "extra": extra})
+                                           "abteilung": get("abteilung"), "extra": extra},
+                        token=token)
         job.task = asyncio.create_task(enter_report(session, job))
         session.report_job = job
         return RedirectResponse("/dienstbericht/fortschritt", status_code=303)
@@ -597,14 +599,20 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
                 # feueron's session ended on the way: end the app session too, but show the result
                 await store.destroy(session.id)
                 resp = render(request, "report_done.html", session=None, result=job.result,
-                              draft=job.draft, session_ended=True)
+                              draft=job.draft, session_ended=True, sent_token=job.token)
                 delete_cookie(resp, session_cookie)
                 return resp
             # the result holds names: show it only while feueron's session lives
             # (SessionExpired ends the app session like everywhere else)
-            await session.feueron.check_alive()
+            try:
+                await session.feueron.check_alive()
+            except FeueronUnavailable:
+                # the report is in feueron; only the details wait until feueron answers again
+                return render(request, "report_done.html", 503, session=session,
+                              result=job.result, draft=job.draft, unreachable=True,
+                              sent_token=job.token)
             return render(request, "report_done.html", session=session, result=job.result,
-                          draft=job.draft)
+                          draft=job.draft, sent_token=job.token)
         # not saved, unclear or not allowed: the form again, with what was entered
         form = job.form
         try:

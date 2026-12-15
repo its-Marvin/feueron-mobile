@@ -106,6 +106,7 @@ def test_logout_does_not_lead_back_and_clears_drafts(client):
     assert resp.headers["location"] == "/login?grund=abgemeldet"
     page = client.get(resp.headers["location"])
     assert "data-draft-clear" in page.text and "/static/js/report.js?v=" in page.text
+    assert "data-draft-sent" not in page.text
     assert "data-draft-clear" not in client.get("/login").text
 
 
@@ -156,4 +157,27 @@ def test_sent_report_clears_the_draft(client):
     login(client)
     _, data = _form(client)
     page = send(client, data)
-    assert "Dienstbericht angelegt" in page.text and "data-draft-clear" in page.text
+    assert "Dienstbericht angelegt" in page.text and "data-draft-clear" not in page.text
+    # only the draft of this form goes: newer drafts and other accounts' drafts stay
+    assert f'data-draft-sent="{data["report_token"]}"' in page.text
+    assert send(client, data).status_code == 409  # "Bereits gesendet" names it too
+    assert f'data-draft-sent="{data["report_token"]}"' in client.post("/dienstbericht", data=data).text
+
+
+def test_progress_page_removes_the_sent_draft(client, gateway):
+    from .test_reports import _form
+    login(client)
+    gateway.sessions[0].report_delay = True  # still being entered
+    _, data = _form(client)
+    client.post("/dienstbericht", data=data)
+    page = client.get("/dienstbericht/fortschritt")
+    assert "Bericht wird eingetragen" in page.text
+    assert f'data-draft-sent="{data["report_token"]}"' in page.text and "report.js?v=" in page.text
+    client.portal.call(gateway.sessions[0].report_release.set)
+
+
+@pytest.mark.parametrize("shown_at", ["/dienstbericht", "/dienstbericht/entwurf"])
+def test_htmx_from_a_form_shown_after_sending_leads_back(client, shown_at):
+    resp = client.get("/dienstbericht/abteilung?abteilung=x", headers={
+        "HX-Request": "true", "HX-Current-URL": f"https://testserver{shown_at}"})
+    assert resp.headers["HX-Redirect"] == "/login?weiter=%2Fdienstbericht%2Fneu"

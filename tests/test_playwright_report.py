@@ -69,6 +69,13 @@ class W:
         cls.gruppe_filter = ""
 
 
+def _read_row(label: str, *values: str) -> str:
+    """A field of feueron's report page in read mode (layout as recorded)."""
+    cells = "".join(f'<span class="requiredSpan">&nbsp;</span><span class="editSpan"> {v}</span>'
+                    for v in values)
+    return f'<div class="editDiv"><span class="labelSpan">\t{label}</span>{cells}</div>'
+
+
 def _form(action: str, inner: str) -> str:
     return (f'<html><head><title>FeuerON</title></head><body>'
             f'<form name="f" method="post" action="/feueron/{action}">'
@@ -150,10 +157,11 @@ class FakeDienstbuch(FakeFeueron):
             return self._html(_form("ea-standard-Dbu-Main.do",
                 '<span>Berichtsnummer:</span><span><div>\n 2026</div></span>&nbsp;</td>'
                 '<td> - </td><td><div>\n 7</div></td>'
-                f'<td>Beginn:</td><td>{f.get("eaVDat.date")} {f.get("eaVDat.time")}</td>'
-                f'<td>Ende:</td><td>{f.get("eaBDat.date")} {f.get("eaBDat.time")}</td>'
-                f'<td>Dienstart:</td><td>{f.get("dbuDienstart")}</td>'
-                f'<td>Thema:</td><td>{f.get("dbuThema")}</td>'))
+                + "".join(_read_row(label, *values) for label, values in (
+                    ("Beginn:", (f.get("eaVDat.date"), f.get("eaVDat.time"))),
+                    ("Ende:", (f.get("eaBDat.date"), f.get("eaBDat.time"))),
+                    ("Dienstart:", (f.get("dbuDienstart"),)),
+                    ("Thema:", (f.get("dbuThema"),))))))
         if name == "ea-standard-Dbu-Fzg.do":
             rows = "".join(f'<tr><td>{i + 1}. {VEHICLES[v]}</td><td><input name="fl[{i}].gefKm"></td></tr>'
                            for i, v in enumerate(reversed(W.vehicles)))

@@ -40,6 +40,7 @@ class ReportJob:
     error: str = ""  # nothing (or unclear) was saved: the form comes back with this message
     notice: str = ""  # not allowed: the form comes back with this notice
     expired: bool = False  # feueron's session ended before the report was saved
+    token: str = ""  # the form's one-time report token (its draft on the phone is removed by it)
     task: asyncio.Task | None = field(default=None, repr=False)
 
     def progress(self, text: str, done: int, total: int) -> None:

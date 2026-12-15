@@ -661,15 +661,40 @@ def _page_text(page_html: str) -> str:
     return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", text)).split())
 
 
+def _text_blocks(page_html: str) -> list[str]:
+    """The page's text, one entry per element (whitespace normalised, empty ones dropped)."""
+    text = re.sub(r"<script\b.*?</script>|<style\b.*?</style>", "<>", page_html, flags=re.S | re.I)
+    blocks = (" ".join(html.unescape(part).split()) for part in re.split(r"<[^>]*>", text))
+    return [b for b in blocks if b]
+
+
+def _shows_value(blocks: list[str], label: str, value: str) -> bool:
+    """True when an element reading `label` is followed by elements reading exactly `value`
+    (one element, or several such as date and time)."""
+    value = " ".join(value.split())
+    for i, block in enumerate(blocks):
+        if block != label:
+            continue
+        seen = ""
+        for following in blocks[i + 1:]:
+            seen = f"{seen} {following}" if seen else following
+            if seen == value:
+                return True
+            if not value.startswith(seen + " "):
+                break
+    return False
+
+
 def shows_report(page_html: str, draft: "ReportDraft") -> bool:
     """True when feueron's report page (read mode) shows this draft's times, Dienstart and Thema.
 
-    Used to find the report again after feueron crashed on the page that follows its save."""
-    text = "".join(_page_text(page_html).split())  # labels and values are separate cells
-    return all("".join(part.split()) in text for part in (
-        f"Beginn: {de_date(draft.beginn)} {de_time(draft.beginn)}",
-        f"Ende: {de_date(draft.ende)} {de_time(draft.ende)}",
-        f"Dienstart: {draft.topic.dienstart}", f"Thema: {draft.topic.thema}"))
+    Used to find the report again after feueron crashed on the page that follows its save.
+    Every value must match completely: a report whose Thema only starts the same is another one."""
+    blocks = _text_blocks(page_html)
+    return all(_shows_value(blocks, label, value) for label, value in (
+        ("Beginn:", f"{de_date(draft.beginn)} {de_time(draft.beginn)}"),
+        ("Ende:", f"{de_date(draft.ende)} {de_time(draft.ende)}"),
+        ("Dienstart:", draft.topic.dienstart), ("Thema:", draft.topic.thema)))
 
 
 def report_number(page_html: str) -> str:

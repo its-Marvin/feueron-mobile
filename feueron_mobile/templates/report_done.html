@@ -2,20 +2,23 @@
 {% block title %}Dienstbericht – feueron mobil{% endblock %}
 {% block scripts %}<script src="{{ static_url('js/report.js') }}" defer></script>{% endblock %}
 {% block content %}
+{% if sent_token %}<div data-draft-sent="{{ sent_token }}" hidden></div>{% endif %}{# the draft of this form is done #}
 {% if expired %}
 <h1 class="page-title">Sitzung abgelaufen</h1>
 <p class="alert alert-error" role="alert">Deine feueron-Sitzung ist abgelaufen, bevor der Bericht fertig
   eingetragen war. Bitte in feueron nachsehen, ob er angelegt wurde, bevor du ihn noch einmal sendest.</p>
 {% elif result is none %}
-<div data-draft-clear hidden></div>
 <h1 class="page-title">Bereits gesendet</h1>
 <p class="alert" role="status">Dieses Formular wurde schon abgeschickt. Damit der Bericht nicht doppelt
   in feueron steht, wurde es nicht noch einmal gesendet.</p>
 {% else %}
-<div data-draft-clear hidden></div>{# sent: the draft kept on the device is done #}
 <h1 class="page-title">Dienstbericht angelegt</h1>
 <section class="card section">
   <p class="done">Bericht <strong>{{ result.number or "(ohne Nummer)" }}</strong> steht jetzt in feueron.</p>
+  {% if unreachable %}
+  <p class="alert" role="status">feueron antwortet gerade nicht, deshalb fehlen hier die Einzelheiten.
+    Der Bericht ist angelegt; bitte nicht noch einmal senden.</p>
+  {% else %}
   <dl class="facts">
     <dt>Dienst</dt><dd>{{ draft.topic.dienstart }} – {{ draft.topic.thema }}</dd>
     <dt>Zeit</dt><dd>{{ draft.beginn.strftime("%d.%m.%Y %H:%M") }} – {{ draft.ende.strftime("%H:%M") }}</dd>
@@ -25,6 +28,7 @@
     {% for m in draft.modules %}<dt>{% if draft.modules|length > 1 %}{{ loop.index }}. {% endif %}Modul</dt><dd>{{ m.label }} · {{ m.lerneinheit|capitalize }} · {{ m.beginn.strftime("%H:%M") }}–{{ m.ende.strftime("%H:%M") }}</dd>{% endfor %}
     {% for st in draft.staff %}<dt>{{ "Ausbilder" if st.role == "A" else "Betreuer" }}</dt><dd>{{ st.member.name }}{% if st.vorbereitung %} · Vor-/Nachbereitung {{ st.vorbereitung }}{% endif %}</dd>{% endfor %}
   </dl>
+  {% endif %}
 </section>
 {% if result.missing %}
 <section class="alert alert-error" role="alert">

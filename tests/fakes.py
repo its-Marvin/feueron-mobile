@@ -59,6 +59,8 @@ class FakeSession:
     async def check_alive(self) -> None:
         if self.mode == "expired":
             raise SessionExpired()
+        if self.mode == "unreachable":
+            raise FeueronUnavailable("down")
 
     async def search_persons(self, query: str):
         self.queries.append(query)

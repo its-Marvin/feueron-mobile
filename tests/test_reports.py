@@ -400,6 +400,18 @@ def test_result_needs_a_live_feueron_session(client, gateway):
     assert client.get("/dienstbericht/fortschritt").headers["location"].startswith("/login")
 
 
+def test_saved_report_is_shown_when_feueron_is_briefly_unreachable(client, gateway):
+    login(client)
+    _, data = _form(client)
+    assert "2026-42" in send(client, data).text
+    gateway.sessions[0].mode = "unreachable"
+    page = client.get("/dienstbericht/fortschritt")
+    assert page.status_code == 503 and "2026-42" in page.text
+    assert "nicht noch einmal senden" in page.text
+    assert REPORT_TOPICS[ABT][1].thema not in page.text  # details only with a live session
+    assert f'data-draft-sent="{data["report_token"]}"' in page.text
+
+
 def test_unclear_save_warning_survives_feueron_being_unreachable(client, gateway):
     login(client)
     fake = gateway.sessions[0]

@@ -1,6 +1,8 @@
 {% extends "base.html" %}
 {% block title %}Dienstbericht – feueron mobil{% endblock %}
+{% block scripts %}<script src="{{ static_url('js/report.js') }}" defer></script>{% endblock %}
 {% block content %}
+<div data-draft-sent="{{ job.token }}" hidden></div>{# the report is with feueron now #}
 <h1 class="page-title">Bericht wird eingetragen</h1>
 {% include "partials/report_progress.html" %}
 <p class="hint">feueron braucht für jeden Schritt einen Seitenaufruf; bei vielen Personen und Modulen

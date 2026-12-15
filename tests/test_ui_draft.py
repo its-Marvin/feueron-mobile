@@ -135,6 +135,39 @@ def test_form_sent_after_the_session_ended_comes_back_after_login(app_url):
     asyncio.run(run())
 
 
+def test_sent_report_removes_only_its_own_draft(app_url):
+    async def run():
+        async with async_playwright() as p:
+            browser = await p.chromium.launch()
+            page = await browser.new_page()
+            await page.goto(app_url + "/dienstbericht/neu")
+            await _login(page, GOOD_USER)
+            # another account's draft on the same phone
+            await page.evaluate("""localStorage.setItem('feueron-mobil.entwurf.' + 'f'.repeat(32),
+                JSON.stringify({saved: Date.now(), entries: [["kurzbericht", "fremd"]], token: "x"}))""")
+            await page.fill("input[name=datum]", "2026-12-13")
+            await page.fill("input[name=beginn]", "19:00")
+            await page.fill("input[name=ende]", "21:00")
+            await page.select_option("select[name=thema]", index=1)
+            await page.fill("textarea[name=kurzbericht]", "Knoten geübt")
+            await page.click("#bericht button[type=submit]")
+            await page.wait_for_selector("text=Dienstbericht angelegt")
+            await page.wait_for_timeout(200)
+            drafts = "Object.keys(localStorage).filter(k => k.includes('.entwurf.'))"
+            assert await page.evaluate(drafts) == ["feueron-mobil.entwurf." + "f" * 32]
+            # the form comes empty again; going back to the result later keeps a new draft
+            await page.goto(app_url + "/dienstbericht/neu")
+            assert await page.input_value("textarea[name=kurzbericht]") == ""
+            await page.fill("textarea[name=kurzbericht]", "Nächster Bericht")
+            await page.wait_for_timeout(700)
+            await page.goto(app_url + "/dienstbericht/fortschritt")
+            await page.wait_for_timeout(200)
+            assert len(await page.evaluate(drafts)) == 2
+            await browser.close()
+
+    asyncio.run(run())
+
+
 def test_logout_removes_drafts_from_the_device(app_url):
     async def run():
         async with async_playwright() as p:

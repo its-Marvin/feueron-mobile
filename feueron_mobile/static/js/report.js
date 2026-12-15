@@ -127,8 +127,11 @@
     new FormData(form).forEach(function (value, name) {
       if (!NOT_KEPT[name] && typeof value === "string") entries.push([name, value]);
     });
+    // the form's one-time token: once feueron has this report, its draft goes (and only it)
+    var token = form.elements.namedItem("report_token");
     try {
-      store.setItem(key, JSON.stringify({ saved: Date.now(), entries: entries }));
+      store.setItem(key, JSON.stringify({ saved: Date.now(), entries: entries,
+                                          token: token ? token.value : "" }));
     } catch (e) { /* storage full or blocked: the form still works */ }
   }
 
@@ -146,13 +149,22 @@
       var d = readDraft(store, k);
       if (!d || !(Date.now() - d.saved < DRAFT_MS)) store.removeItem(k);
     });
-    if (document.querySelector("[data-draft-clear]")) {  // sent, or logged out on purpose
+    if (document.querySelector("[data-draft-clear]")) {  // logged out on purpose
       draftKeys(store).forEach(function (k) { store.removeItem(k); });
       return;
+    }
+    var sent = document.querySelector("[data-draft-sent]");
+    if (sent) {  // this report is with feueron now: its draft must not come back as unsent
+      var sentToken = sent.getAttribute("data-draft-sent");
+      draftKeys(store).forEach(function (k) {
+        var d = readDraft(store, k);
+        if (d && sentToken && d.token === sentToken) store.removeItem(k);
+      });
     }
     var form = draftForm(), key = draftKey(form);
     if (!form || !key) return;
     form.addEventListener("submit", saveDraft);  // kept until the report is in feueron
+    if (form.getAttribute("data-draft") !== "fresh") saveDraft();  // shown with values: keep them
     var draft = form.getAttribute("data-draft") === "fresh" ? readDraft(store, key) : null;
     if (!draft || !draft.entries.length) return;
     // Fill the form in again: the server renders it with the draft's values.

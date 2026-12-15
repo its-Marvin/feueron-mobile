@@ -369,3 +369,17 @@ def test_report_page_is_recognised_by_its_first_page():
     assert not shows_report(page.replace("21:00", "21:30"), draft)
     assert not shows_report(page.replace("Dienstabend", "Übungsdienst"), draft)
     assert not shows_report("<h2>Interner Fehler (Servlet/JSP)</h2>", draft)
+    # a Thema that only starts the same is another report
+    assert not shows_report(page.replace("Grundlagenausbildung<", "Grundlagenausbildung Zusatz<"),
+                            draft)
+    # as feueron lays it out: label, required mark, date and time in separate spans
+    span = ('<div class="editDiv"><span class="labelSpan">{}</span>'
+            '<span class="requiredSpan">&nbsp;</span>{}</div>')
+    value = '<span class="editSpan"> {}</span>'
+    feueron = "".join((
+        span.format("Beginn:", value.format("14.12.2026") + span.format("", "") + value.format("19:00")),
+        span.format("Ende:", value.format("14.12.2026") + value.format("21:00")),
+        span.format("Dienstart:", value.format("Dienstabend")),
+        span.format("Thema:", value.format("Modulare Grundlagenausbildung"))))
+    assert shows_report(feueron, draft)
+    assert not shows_report(feueron.replace("21:00", "21:15"), draft)
