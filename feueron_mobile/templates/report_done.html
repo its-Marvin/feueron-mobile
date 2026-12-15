@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Dienstbericht – feueron mobil{% endblock %}
-{% block scripts %}<script src="/static/js/report.js" defer></script>{% endblock %}
+{% block scripts %}<script src="{{ static_url('js/report.js') }}" defer></script>{% endblock %}
 {% block content %}
 {% if expired %}
 <h1 class="page-title">Sitzung abgelaufen</h1>

@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "macros/report.html" import err, topic_field, persons_section, training_section %}
-{% block scripts %}<script src="/static/js/report.js" defer></script>{% endblock %}
+{% block scripts %}<script src="{{ static_url('js/report.js') }}" defer></script>{% endblock %}
 {% block title %}Dienstbericht – feueron mobil{% endblock %}
 {% block content %}
 <h1 class="page-title">Neuer Dienstbericht</h1>

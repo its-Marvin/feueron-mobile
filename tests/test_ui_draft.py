@@ -65,7 +65,7 @@ def test_unsent_form_comes_back_after_login_for_the_same_account_only(app_url):
             await page.wait_for_timeout(700)  # the draft is saved shortly after typing
 
             # the session ends (timeout); the next request leads to the login
-            # (sending the form instead: see test_sent_form_leads_back_to_its_page)
+            # (sending the form instead: see test_form_sent_after_the_session_ended_...)
             await context.clear_cookies()
             await page.reload()
             assert "/login" in page.url and "weiter=" in page.url
@@ -94,6 +94,42 @@ def test_unsent_form_comes_back_after_login_for_the_same_account_only(app_url):
             assert page.url.endswith("/dienstbericht/neu")
             assert await page.input_value("textarea[name=kurzbericht]") == ""
             assert errors == []
+            await browser.close()
+
+    asyncio.run(run())
+
+
+def test_form_sent_after_the_session_ended_comes_back_after_login(app_url):
+    """As on the phone: filled in, the session ran out, "Bericht anlegen" pressed."""
+    async def run():
+        async with async_playwright() as p:
+            browser = await p.chromium.launch()
+            context = await browser.new_context()
+            page = await context.new_page()
+            await page.goto(app_url + "/login")
+            await _login(page, GOOD_USER)
+            await page.goto(app_url + "/dienstbericht/neu")
+            await page.fill("textarea[name=kurzbericht]", "Schlauch gerollt")
+            await page.check("input[name=person][value='12']")
+            await context.clear_cookies()
+            # the required fields don't matter here; sending saves the draft at once
+            await page.evaluate("document.getElementById('bericht').noValidate = true")
+            await page.click("#bericht button[type=submit]")
+            await page.wait_for_load_state()
+            assert "/login" in page.url and "weiter=%2Fdienstbericht%2Fneu" in page.url
+            await _login(page, GOOD_USER)
+            await page.wait_for_selector("#entwurf-verwerfen")
+            assert await page.input_value("textarea[name=kurzbericht]") == "Schlauch gerollt"
+            assert await page.is_checked("input[name=person][value='12']")
+
+            # landing elsewhere first and opening the form later also brings it back
+            await context.clear_cookies()
+            await page.goto(app_url + "/login")
+            await _login(page, GOOD_USER)
+            assert page.url.endswith("/personen")
+            await page.goto(app_url + "/dienstbericht/neu")
+            await page.wait_for_selector("#entwurf-verwerfen")
+            assert await page.input_value("textarea[name=kurzbericht]") == "Schlauch gerollt"
             await browser.close()
 
     asyncio.run(run())

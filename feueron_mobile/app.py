@@ -4,6 +4,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import datetime as dt
+import functools
+import hashlib
 import logging
 import unicodedata
 from pathlib import Path
@@ -61,6 +63,16 @@ USERNAME_MAX = 35  # feueron's own maxlength on the login field
 PASSWORD_MAX = 256
 QUERY_MIN, QUERY_MAX = 2, 60
 SHORT_FIELD_MAX = 100
+# Plain (non-htmx) forms and the page they are sent from, to lead back there after a login.
+# The browser sends no Referer (Referrer-Policy: no-referrer).
+FORM_PAGES = {"/dienstbericht": "/dienstbericht/neu", "/dienstbericht/entwurf": "/dienstbericht/neu"}
+
+
+@functools.cache
+def static_url(path: str) -> str:
+    """URL of a static file with its content hash, so browsers never run an outdated copy."""
+    digest = hashlib.sha256((BASE_DIR / "static" / path).read_bytes()).hexdigest()[:12]
+    return f"/static/{path}?v={digest}"
 
 
 class NotAuthenticated(Exception):
@@ -119,7 +131,7 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
     templates = Jinja2Templates(directory=BASE_DIR / "templates")
     templates.env.filters["date_de"] = lambda d: d.strftime("%d.%m.%Y") if isinstance(d, dt.date) else ""
     templates.env.globals.update(has_modules=has_modules, MODULES_MAX=MODULES_MAX,
-                                 MODULE_MINUTES=MODULE_MINUTES)
+                                 MODULE_MINUTES=MODULE_MINUTES, static_url=static_url)
     app.state.store = store
     app.state.throttle = throttle
     app.state.user_throttle = user_throttle
@@ -145,8 +157,8 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
             url = request.headers.get("HX-Current-URL", "")  # the page, not the htmx fragment
         elif request.method == "GET":
             return login_target(request.url.path)
-        else:  # a form sent from a page (e.g. the Dienstbericht)
-            url = request.headers.get("Referer", "")
+        else:  # a form sent from a page; no Referer arrives (Referrer-Policy: no-referrer)
+            return FORM_PAGES.get(request.url.path)
         parts = urlsplit(url)
         if parts.netloc and parts.netloc != request.url.netloc:
             return None

@@ -9,16 +9,16 @@
   <meta name="htmx-config" content='{"includeIndicatorStyles":false,"allowEval":false,"allowScriptTags":false,"selfRequestsOnly":true,"historyCacheSize":0}'>
   <title>{% block title %}feueron mobil{% endblock %}</title>
   <link rel="manifest" href="/manifest.webmanifest">
-  <link rel="icon" href="/static/icons/icon.svg" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="/static/icons/icon.svg">
-  <link rel="stylesheet" href="/static/css/app.css">
-  <script src="/static/js/htmx.min.js" integrity="sha384-HGfztofotfshcF7+8n44JQL2oJmowVChPTg48S+jvZoztPfvwD79OC/LTtG6dMp+" defer></script>
+  <link rel="icon" href="{{ static_url('icons/icon.svg') }}" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="{{ static_url('icons/icon.svg') }}">
+  <link rel="stylesheet" href="{{ static_url('css/app.css') }}">
+  <script src="{{ static_url('js/htmx.min.js') }}" integrity="sha384-HGfztofotfshcF7+8n44JQL2oJmowVChPTg48S+jvZoztPfvwD79OC/LTtG6dMp+" defer></script>
   {% block scripts %}{% endblock %}
 </head>
 <body>
   <header class="topbar">
     <a class="brand" href="/">
-      <img src="/static/icons/icon.svg" alt="" width="28" height="28">
+      <img src="{{ static_url('icons/icon.svg') }}" alt="" width="28" height="28">
       <span>feueron <em>mobil</em></span>
     </a>
     {% if session %}

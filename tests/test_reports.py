@@ -32,7 +32,7 @@ def send(client, data):
 
 def test_report_pages_need_login(client):
     assert client.get("/dienstbericht/neu").headers["location"] == "/login?weiter=%2Fdienstbericht%2Fneu"
-    assert client.post("/dienstbericht", data={}).headers["location"] == "/login"
+    assert client.post("/dienstbericht", data={}).headers["location"] == "/login?weiter=%2Fdienstbericht%2Fneu"
 
 
 def test_form_shows_choices_from_feueron(client):
@@ -49,7 +49,7 @@ def test_form_shows_choices_from_feueron(client):
     assert "Musikzug" in more and "Einsatzabteilung FF" not in more
     assert re.search(r'<option value="A"\s*>Ausbilder</option>', html)
     assert not re.search(r'<option value="B"\s*>Betreuer', html)  # no Betreuer outside JF/KF
-    assert 'src="/static/js/report.js"' in html
+    assert 'src="/static/js/report.js?v=' in html
     assert "MD_HLF - 14-44-1" in html and "Feuerwehrhaus Musterdorf" in html
     assert "Mustermann, Max" in html and "Jung, Lena" not in html
     assert 'value="Max Mustermann"' in html  # Verfasser preset with the feueron user

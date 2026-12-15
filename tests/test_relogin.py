@@ -78,10 +78,18 @@ def test_htmx_request_leads_back_to_its_page(client):
     assert resp.headers["HX-Redirect"] == "/login"
 
 
-def test_sent_form_leads_back_to_its_page(client):
-    resp = client.post("/dienstbericht", data={"kurzbericht": "x"},
-                       headers={"Referer": "https://testserver/dienstbericht/neu"})
+@pytest.mark.parametrize("path", ["/dienstbericht", "/dienstbericht/entwurf"])
+def test_sent_form_leads_back_to_its_page(client, path):
+    # no Referer: the app itself sends Referrer-Policy: no-referrer
+    resp = client.post(path, data={"kurzbericht": "x"})
     assert _weiter(resp.headers["location"]) == "%2Fdienstbericht%2Fneu"
+
+
+def test_static_files_carry_their_content_hash(client):
+    page = client.get("/login").text
+    url = re.search(r'href="(/static/css/app\.css\?v=[0-9a-f]{12})"', page).group(1)
+    assert client.get(url).status_code == 200
+    assert "/static/js/htmx.min.js?v=" in page
 
 
 def test_expired_feueron_session_leads_back(client, gateway):
@@ -97,7 +105,7 @@ def test_logout_does_not_lead_back_and_clears_drafts(client):
                        headers={"Referer": "https://testserver/dienstbericht/neu"})
     assert resp.headers["location"] == "/login?grund=abgemeldet"
     page = client.get(resp.headers["location"])
-    assert "data-draft-clear" in page.text and "/static/js/report.js" in page.text
+    assert "data-draft-clear" in page.text and "/static/js/report.js?v=" in page.text
     assert "data-draft-clear" not in client.get("/login").text
 
 

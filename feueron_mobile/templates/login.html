@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Anmelden – feueron mobil{% endblock %}
-{% block scripts %}{% if reason == "abgemeldet" %}<script src="/static/js/report.js" defer></script>{% endif %}{% endblock %}
+{% block scripts %}{% if reason == "abgemeldet" %}<script src="{{ static_url('js/report.js') }}" defer></script>{% endif %}{% endblock %}
 {% block content %}
 <section class="card login">
   <h1>Anmelden</h1>
