@@ -181,3 +181,23 @@ def test_htmx_from_a_form_shown_after_sending_leads_back(client, shown_at):
     resp = client.get("/dienstbericht/abteilung?abteilung=x", headers={
         "HX-Request": "true", "HX-Current-URL": f"https://testserver{shown_at}"})
     assert resp.headers["HX-Redirect"] == "/login?weiter=%2Fdienstbericht%2Fneu"
+
+
+@pytest.mark.parametrize(("path", "page"), [("/dienstbericht", "/dienstbericht/neu"),
+                                            ("/dienstbericht/entwurf", "/dienstbericht/neu"),
+                                            ("/logout", "/")])
+def test_form_address_opened_as_a_page_leads_to_its_page(client, path, page):
+    # e.g. reloading the form after a validation error, or an old tab
+    resp = client.get(path)
+    assert resp.status_code == 303 and resp.headers["location"] == page
+    resp = client.get(path, follow_redirects=True)
+    assert resp.status_code == 200 and "/login" in str(resp.url)
+    if page != "/":
+        assert "weiter=%2Fdienstbericht%2Fneu" in str(resp.url)
+    login(client)
+    assert client.get(path, follow_redirects=True).status_code == 200
+
+
+def test_other_methods_stay_not_allowed(client):
+    resp = client.put("/dienstbericht")
+    assert resp.status_code == 405 and "location" not in resp.headers

@@ -255,6 +255,36 @@ def test_used_token_is_rejected_before_validation(client, gateway):
     assert resp.status_code == 409 and 'name="report_token"' not in resp.text
 
 
+def test_too_old_form_comes_back_instead_of_already_sent(client, gateway):
+    """Its token was dropped (more forms opened since): nothing was sent, the draft stays."""
+    from feueron_mobile.sessions import REPORT_TOKENS_KEPT
+    login(client)
+    _, data = _form(client)
+    for _ in range(REPORT_TOKENS_KEPT):
+        _form(client)
+    data["kurzbericht"] = "Knoten geübt"
+    resp = send(client, data)
+    assert resp.status_code == 409 and gateway.sessions[0].reports == []
+    assert "zu alt" in resp.text and "Knoten geübt" in resp.text
+    assert "data-draft-sent" not in resp.text
+    new_token = re.search(r'name="report_token" value="([^"]+)"', resp.text).group(1)
+    assert new_token != data["report_token"]
+    assert send(client, dict(data, report_token=new_token)).status_code == 200  # now it goes
+    assert len(gateway.sessions[0].reports) == 1
+
+
+def test_unreachable_feueron_hides_the_missing_parts_too(client, gateway):
+    login(client)
+    fake = gateway.sessions[0]
+    fake.report_outcome = "missing"
+    _, data = _form(client)
+    assert "Personen" in send(client, data).text
+    fake.mode = "unreachable"
+    page = client.get("/dienstbericht/fortschritt")
+    assert page.status_code == 503 and "Nicht alles konnte eingetragen werden" in page.text
+    assert "<li>Personen</li>" not in page.text and "<li>Abschluss</li>" not in page.text
+
+
 def test_report_choices_check_that_feueron_session_lives(client, gateway):
     login(client)
     assert client.get("/dienstbericht/neu").status_code == 200  # choices now cached

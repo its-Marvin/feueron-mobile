@@ -21,6 +21,7 @@ from .security import username_key
 log = logging.getLogger(__name__)
 
 REPORT_TOKENS_KEPT = 5
+USED_TOKENS_KEPT = 20
 #: How long ending a session waits for a cancelled report job to stop.
 JOB_STOP_SECONDS = 10.0
 
@@ -65,6 +66,8 @@ class AppSession:
     #: one-time tokens of open Dienstbericht forms: a report is entered only once,
     #: even when the form is sent twice (double tap, reload, back button)
     report_tokens: list[str] = field(default_factory=list)
+    #: tokens of forms sent already (to tell a form sent twice from one too old to know)
+    used_report_tokens: list[str] = field(default_factory=list)
     #: the report entered last (or being entered now) from this session
     report_job: ReportJob | None = None
 
@@ -81,11 +84,17 @@ class AppSession:
         return bool(token) and any(hmac.compare_digest(k.encode(), token.encode())
                                    for k in self.report_tokens)
 
+    def report_token_was_used(self, token: str | None) -> bool:
+        """True for the token of a form that was sent (and so not for one merely too old)."""
+        return bool(token) and any(hmac.compare_digest(k.encode(), token.encode())
+                                   for k in self.used_report_tokens)
+
     def use_report_token(self, token: str | None) -> bool:
         """True (once) for a token issued by new_report_token()."""
         for known in self.report_tokens:
             if token and hmac.compare_digest(known.encode(), token.encode()):
                 self.report_tokens.remove(known)
+                self.used_report_tokens = [*self.used_report_tokens, known][-USED_TOKENS_KEPT:]
                 return True
         return False
 

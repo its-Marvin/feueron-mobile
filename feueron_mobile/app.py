@@ -63,6 +63,8 @@ USERNAME_MAX = 35  # feueron's own maxlength on the login field
 PASSWORD_MAX = 256
 QUERY_MIN, QUERY_MAX = 2, 60
 SHORT_FIELD_MAX = 100
+STALE_FORM = ("Dieses Formular war zu alt und wurde nicht gesendet. Bitte prüfe die Angaben "
+              "und sende es noch einmal.")
 # Plain (non-htmx) forms and the page they are sent from, to lead back there after a login.
 # The browser sends no Referer (Referrer-Policy: no-referrer).
 FORM_PAGES = {"/dienstbericht": "/dienstbericht/neu", "/dienstbericht/entwurf": "/dienstbericht/neu"}
@@ -187,6 +189,14 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
     async def _invalid(request: Request, exc: RequestValidationError) -> Response:
         # FastAPI's default answer echoes the rejected input, which may be a password.
         return Response("Ungültige Anfrage", status_code=400, media_type="text/plain")
+
+    @app.exception_handler(405)
+    async def _wrong_method(request: Request, exc: Exception) -> Response:
+        # A form's address opened as a page (reload, old tab, bookmark): go to the page the form
+        # belongs to, which leads through the login when needed, instead of an error page.
+        if request.method in ("GET", "HEAD"):
+            return RedirectResponse(FORM_PAGES.get(request.url.path, "/"), status_code=303)
+        return Response("Nicht erlaubt", status_code=405, media_type="text/plain")
 
     @app.exception_handler(NotAuthenticated)
     async def _not_auth(request: Request, exc: NotAuthenticated) -> Response:
@@ -506,6 +516,11 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         return report_page(request, session, values=sent.values, chosen=sent.chosen,
                            restored=True, **ctx)
 
+    def already_sent(request: Request, session: AppSession, token: str) -> HTMLResponse:
+        # sent_token: the phone removes this form's draft (the report went to feueron)
+        return render(request, "report_done.html", 409, session=session, result=None,
+                      draft=None, sent_token=token)
+
     @app.post("/dienstbericht")
     async def report_submit(request: Request) -> Response:
         session = await current_session(request)
@@ -515,9 +530,8 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         if not session.check_csrf(get("csrf_token")):
             return Response("Ungültige Anfrage", status_code=400)
         token = get("report_token")
-        if not session.has_report_token(token):  # sent before, or an old form
-            return render(request, "report_done.html", 409, session=session, result=None,
-                          draft=None, sent_token=token)
+        if not session.has_report_token(token) and session.report_token_was_used(token):
+            return already_sent(request, session, token)  # double tap, reload, back button
         if session.report_job and not session.report_job.finished:
             # one report at a time; this form keeps its token for later
             return RedirectResponse("/dienstbericht/fortschritt", status_code=303)
@@ -529,6 +543,13 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
             return report_page(request, session, status, notice=notice)
         draft, errors = validate_draft(get, getlist, ctx["options"], ctx["topics"],
                                        ctx["all_members"])
+        if not session.has_report_token(token):
+            # never sent, but too old (more forms were opened since) or from another session:
+            # the form again with a new token; the draft on the phone stays
+            if session.report_token_was_used(token):
+                return already_sent(request, session, token)
+            return report_page(request, session, 409, values=values, chosen=chosen,
+                               error=STALE_FORM, **ctx)
         if draft is None:
             # the token was not used: the corrected form keeps it
             return report_page(request, session, 422, values=values, chosen=chosen,
@@ -538,8 +559,10 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
             # From here to assigning the job there is no await.
             return RedirectResponse("/dienstbericht/fortschritt", status_code=303)
         if not session.use_report_token(token):
-            return render(request, "report_done.html", 409, session=session, result=None,
-                          draft=None, sent_token=token)
+            if session.report_token_was_used(token):  # sent from another tab meanwhile
+                return already_sent(request, session, token)
+            return report_page(request, session, 409, values=values, chosen=chosen,
+                               error=STALE_FORM, **ctx)
         # Entering takes a page load per step, minutes for many people and modules:
         # longer than a reverse proxy waits for one answer. It runs in the background
         # and the phone follows it on the progress page.

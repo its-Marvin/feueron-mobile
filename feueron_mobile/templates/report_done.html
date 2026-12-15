@@ -30,7 +30,10 @@
   </dl>
   {% endif %}
 </section>
-{% if result.missing %}
+{% if result.missing and unreachable %}
+<p class="alert alert-error" role="alert"><strong>Nicht alles konnte eingetragen werden.</strong>
+  Welche Teile fehlen, zeigt diese Seite, sobald feueron wieder antwortet (Seite neu laden).</p>
+{% elif result.missing %}
 <section class="alert alert-error" role="alert">
   <p><strong>Nicht alles konnte eingetragen werden.</strong> Bitte in feueron ergänzen:</p>
   <ul>{% for part in result.missing %}<li>{{ part }}</li>{% endfor %}</ul>
