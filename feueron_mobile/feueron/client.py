@@ -14,9 +14,9 @@ import logging
 import re
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, TypeVar, cast
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from playwright.async_api import (
@@ -80,6 +80,7 @@ from .persons import (
 from .sections import SECTIONS, Section, SectionDef, section_from_json
 
 log = logging.getLogger(__name__)
+T = TypeVar("T")
 
 #: Progress of entering a report: (what happens now, steps done, steps in all).
 Progress = Callable[[str, int, int], None]
@@ -166,10 +167,14 @@ _VEHICLE_ROWS_JS = """
   .map(i => [i.name, (i.closest('tr') || i).innerText.replace(/\\s+/g, ' ').trim()])
 """
 
+#: How long a login that looks failed may still move on to feueron's start page (by script).
+LOGIN_SETTLE_MS = 1500
+
 #: How long the choices of the report form are reused (feueron is slow to ask).
 REPORT_CACHE_SECONDS = 600
-#: How long a person's page is reused within one session (back and forth from the search
+#: How long a person's sections are reused within one session (back and forth from the search
 #: list), and for how many people. Personal data: kept briefly, and gone with the session.
+#: Shown again only after feueron confirmed that its session still lives.
 PERSON_CACHE_SECONDS = 60
 PERSON_CACHE_MAX = 20
 
@@ -258,15 +263,18 @@ class PlaywrightFeueronSession:
         ))
         return merge_and_filter(query, [r for r in results if isinstance(r, list)])
 
-    async def _person_cached(self, kind: str, person_id: str, load: Callable[[], Any],
-                             keep: Callable[[Any], bool] = lambda value: True) -> Any:
+    async def _person_cached(self, kind: str, person_id: str, load: Callable[[], Awaitable[T]],
+                             keep: Callable[[T], bool] = lambda value: True) -> T:
         key = (kind, person_id)
         now = time.monotonic()
         for k in [k for k, (at, _) in self._person_cache.items() if now - at >= PERSON_CACHE_SECONDS]:
             del self._person_cache[k]
         hit = self._person_cache.get(key)
         if hit:
-            return hit[1]
+            # Nothing is shown from the cache once feueron's session has ended (SessionExpired
+            # ends the app session too): one request instead of the twelve it saves.
+            await self.check_alive()
+            return cast(T, hit[1])
         value = await load()
         if keep(value):
             self._person_cache.pop(key, None)
@@ -276,17 +284,14 @@ class PlaywrightFeueronSession:
         return value
 
     async def get_person(self, person_id: str) -> PersonDetail:
-        """The person's master data (one request); the sections come separately."""
+        """The person's master data (one request, never cached: it is also the check that
+        feueron's session lives); the sections come separately."""
         if not person_id.isdigit():  # never put user input into an API path unchecked
             raise NotFound()
-
-        async def load() -> PersonDetail:
-            master = await self._api(S.API_PERSON_STAMMDATEN.format(id=person_id))
-            if not isinstance(master, dict):
-                raise FeueronUnavailable("unexpected answer for person")
-            return detail_from_json(master)
-
-        return await self._person_cached("person", person_id, load)
+        master = await self._api(S.API_PERSON_STAMMDATEN.format(id=person_id))
+        if not isinstance(master, dict):
+            raise FeueronUnavailable("unexpected answer for person")
+        return detail_from_json(master)
 
     async def get_person_sections(self, person_id: str) -> PersonSections:
         """The person's list sections, a request each, a few at a time. Kept only when all came."""
@@ -1010,10 +1015,19 @@ class PlaywrightFeueronGateway:
 
             await page.fill(S.SEL_USER, username)
             await page.fill(S.SEL_PASS, password)
-            # The page after the login polls in the background and never goes quiet. What is
-            # checked next (address, password field, title, the error box) is in its HTML.
+            # The page after the login polls in the background and never goes quiet, so no
+            # "networkidle". Wait for the outcome instead: a page without the login form is
+            # a success at once.
             async with page.expect_navigation(wait_until="domcontentloaded"):
                 await page.click(S.SEL_LOGIN_BTN)
+            if await is_logged_out(page):
+                # Looks like the form again. Before calling it a failure: let the page load,
+                # and give a page that moves on by script (location.href, meta refresh) a
+                # moment to do so. Only failed logins wait here.
+                with contextlib.suppress(PlaywrightTimeout):
+                    await page.wait_for_load_state("load", timeout=LOGIN_SETTLE_MS)
+                    await page.wait_for_url(lambda url: S.LOGIN_PATH not in url, timeout=LOGIN_SETTLE_MS)
+                    await page.wait_for_load_state("domcontentloaded")
 
             if await is_logged_out(page):
                 message = ""

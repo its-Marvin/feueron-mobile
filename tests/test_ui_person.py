@@ -58,3 +58,30 @@ def test_sections_that_failed_can_be_loaded_again(served):
             await browser.close()
 
     asyncio.run(run())
+
+
+def test_without_javascript_the_sections_are_one_tap_away(served):
+    """Without JS the lazy part never loads: the <noscript> link opens the page with it.
+    (Playwright's text= locator skips <noscript>, hence the CSS locator.)"""
+    url, _ = served
+
+    async def run():
+        async with async_playwright() as p:
+            browser = await p.chromium.launch()
+            page = await (await browser.new_context(java_script_enabled=False)).new_page()
+            await page.goto(url + "/personen/1?q=max")
+            await page.fill("input[name=username]", GOOD_USER)
+            await page.fill("input[name=password]", GOOD_PASS)
+            await page.click("button[type=submit]")
+            await page.wait_for_url("**/personen/1")
+            await page.goto(url + "/personen/1?q=max")  # from the search list (the login drops ?q=)
+            assert await page.is_hidden(".loading-sections")  # no endless "wird geladen"
+            link = page.locator("#abschnitte noscript a")
+            assert await link.is_visible() and await link.text_content() == "Weitere Angaben anzeigen"
+            await link.click()
+            await page.wait_for_selector("#abzeichen")
+            assert await page.locator(".jump a[href='#abzeichen']").count() == 1
+            assert await page.get_attribute("a.back", "href") == "/personen?q=max"
+            await browser.close()
+
+    asyncio.run(run())

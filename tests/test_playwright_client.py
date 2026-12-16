@@ -8,7 +8,6 @@ import asyncio
 import json
 import os
 import threading
-import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -47,6 +46,7 @@ class FakeFeueron(BaseHTTPRequestHandler):
     api_html: str | None = None  # answer every API call with this HTML page
     ausweise_fails = True  # one section of person 1 fails (feueron error)
     polling = False  # the start page polls in the background, like feueron's own pages
+    forward = ""  # "script"/"meta": a login is answered on login.do, which moves on by itself
 
     def log_message(self, *args):  # silence
         pass
@@ -93,7 +93,8 @@ class FakeFeueron(BaseHTTPRequestHandler):
             return self._json({}, 403)  # not permitted -> section silently omitted
         if path == "/feueron/api/personen/1/ausweise" and FakeFeueron.ausweise_fails:
             return self._json({}, 500)  # feueron error -> listed as not loaded
-        if path.startswith("/feueron/api/personen/1/"):
+        if path.startswith(("/feueron/api/personen/1/", "/feueron/api/personen/2/",
+                            "/feueron/api/personen/3/")) and not path.endswith("/stammdaten"):
             return self._json([])
         if path == "/feueron/api/personen/3/stammdaten":
             return self._json({}, 403)
@@ -124,6 +125,12 @@ class FakeFeueron(BaseHTTPRequestHandler):
         if form.get("zmsLoginName") == "max" and form.get("zmsLoginPassword") == "geheim" \
                 and form.get("selectedOrganisationIndex") == "1":
             FakeFeueron.logged_in = True
+            if FakeFeueron.forward == "script":
+                return self._html("<html><body><script>setTimeout(() => "
+                                  "location.href = '/feueron/start.do', 300)</script></body></html>")
+            if FakeFeueron.forward == "meta":
+                return self._html('<html><head><meta http-equiv="refresh" content="0; url=/feueron/start.do">'
+                                  "</head><body></body></html>")
             self.send_response(302)
             self.send_header("Location", "/feueron/start.do")
             self.end_headers()
@@ -261,13 +268,13 @@ def test_api_answer_without_data_ends_the_session_only_when_feueron_says_so(fake
 
 
 def test_login_does_not_wait_for_a_page_that_keeps_polling(fake_server):
-    """PERF-1: feueron's start page polls; waiting for the network to go quiet would time out."""
+    """PERF-1: feueron's start page polls. Waiting for the network to go quiet ("networkidle")
+    would run into the browser timeout and fail the login: that it succeeds is the proof."""
     FakeFeueron.polling = True
 
     async def run(gw):
-        started = time.monotonic()
         session = await gw.login("max", "geheim")
-        assert time.monotonic() - started < 3  # the browser timeout is 5 s
+        await session.check_alive()
         await session.close()
 
     try:
@@ -276,37 +283,77 @@ def test_login_does_not_wait_for_a_page_that_keeps_polling(fake_server):
         FakeFeueron.polling = False
 
 
-def test_person_page_is_kept_briefly_per_session(fake_server, monkeypatch):
-    """PERF-2: back and forth from the search list asks feueron only once."""
-    from feueron_mobile.feueron import client
+@pytest.mark.parametrize("how", ["script", "meta"])
+def test_login_answered_by_a_page_that_moves_on_by_itself(fake_server, how):
+    """The answer to the login form could lead to the start page by script, still on login.do."""
+    FakeFeueron.forward = how
 
-    def calls(part):
-        return sum(1 for c in FakeFeueron.api_calls if c.startswith("/feueron/api/personen/1/" + part))
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        await session.check_alive()
+        await session.close()
+
+    try:
+        asyncio.run(_with_gateway(_settings(fake_server), run))
+    finally:
+        FakeFeueron.forward = ""
+
+
+def _calls(person_id, part):
+    return sum(1 for c in FakeFeueron.api_calls if c.startswith(f"/feueron/api/personen/{person_id}/{part}"))
+
+
+def test_person_sections_are_kept_briefly_per_session(fake_server, monkeypatch):
+    """PERF-2: back and forth from the search list asks feueron 2 times instead of 13."""
+    from feueron_mobile.feueron import client
 
     FakeFeueron.api_calls.clear()
 
     async def run(gw):
         session = await gw.login("max", "geheim")
-        a = await session.get_person("1")
-        b = await session.get_person("1")
-        assert a == b and calls("stammdaten") == 1
+        # the master data is never kept: it is also the check that feueron's session lives
+        await session.get_person("1")
+        await session.get_person("1")
+        assert _calls(1, "stammdaten") == 2
         # a section failed: not kept, the next open asks again
         assert (await session.get_person_sections("1")).failed == ("Ausweise",)
         await session.get_person_sections("1")
-        assert calls("abzeichen") == 2
+        assert _calls(1, "abzeichen") == 2
         FakeFeueron.ausweise_fails = False
-        await session.get_person_sections("1")
-        assert not (await session.get_person_sections("1")).failed
-        assert calls("abzeichen") == 3
+        first = await session.get_person_sections("1")
+        alive = FakeFeueron.api_calls.count("/feueron/api/context-info")
+        assert await session.get_person_sections("1") == first and not first.failed
+        assert _calls(1, "abzeichen") == 3  # kept ...
+        assert FakeFeueron.api_calls.count("/feueron/api/context-info") == alive + 1  # ... once alive
         # another session has its own
         other = await gw.login("max", "geheim")
-        await other.get_person("1")
-        assert calls("stammdaten") == 2
+        await other.get_person_sections("1")
+        assert _calls(1, "abzeichen") == 4
         # after the time is up: asked again
         monkeypatch.setattr(client, "PERSON_CACHE_SECONDS", 0)
-        await session.get_person("1")
-        assert calls("stammdaten") == 3
+        await session.get_person_sections("1")
+        assert _calls(1, "abzeichen") == 5
         await other.close()
+        await session.close()
+
+    try:
+        asyncio.run(_with_gateway(_settings(fake_server), run))
+    finally:
+        FakeFeueron.ausweise_fails = True
+
+
+def test_kept_sections_are_not_shown_once_feuerons_session_ended(fake_server):
+    """App session must end when the feueron session ends: a cache hit asks feueron first."""
+    FakeFeueron.ausweise_fails = False
+
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        await session.get_person_sections("1")
+        FakeFeueron.logged_in = False  # feueron's session ends (timeout, logout in feueron)
+        with pytest.raises(SessionExpired):
+            await session.get_person_sections("1")
+        with pytest.raises(SessionExpired):
+            await session.get_person("1")
         await session.close()
 
     try:
@@ -318,25 +365,20 @@ def test_person_page_is_kept_briefly_per_session(fake_server, monkeypatch):
 def test_person_cache_keeps_only_a_few_people(fake_server, monkeypatch):
     from feueron_mobile.feueron import client
     monkeypatch.setattr(client, "PERSON_CACHE_MAX", 2)
+    FakeFeueron.ausweise_fails = False
+    FakeFeueron.api_calls.clear()
 
     async def run(gw):
         session = await gw.login("max", "geheim")
-        for _ in range(2):
-            await session.get_person("1")
-            await session.get_person_sections("1")  # fails partly: not kept
-            with pytest.raises(NotFound):
-                await session.get_person("99")  # errors are never kept
-        assert list(session._person_cache) == [("person", "1")]
-        FakeFeueron.ausweise_fails = False
+        for person_id in ("1", "2", "3"):  # 1 goes when 3 comes in
+            await session.get_person_sections(person_id)
+        await session.get_person_sections("3")
+        await session.get_person_sections("2")
+        assert _calls(3, "abzeichen") == 1 and _calls(2, "abzeichen") == 1  # both still kept
         await session.get_person_sections("1")
+        assert _calls(1, "abzeichen") == 2  # asked again
         with pytest.raises(NotFound):
-            await session.get_person("2")  # stammdaten 404: not kept
-        assert list(session._person_cache) == [("person", "1"), ("sections", "1")]
-        session._person_cache[("person", "5")] = (time.monotonic(), None)
-        assert len(session._person_cache) == 3  # (planted beyond the cap)
-        session._person_cache.pop(("person", "1"))
-        await session.get_person("1")  # in: the oldest two go
-        assert list(session._person_cache) == [("person", "5"), ("person", "1")]
+            await session.get_person_sections("x1")
         await session.close()
 
     try:

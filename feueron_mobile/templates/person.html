@@ -20,7 +20,7 @@
 <nav class="jump" aria-label="Abschnitte">
   {% if person.contacts %}<a href="#kontakt">Kontakt</a>{% endif %}
   <a href="#ueberblick">Überblick</a>
-  <span id="sprung-abschnitte" class="jump-group"></span>{# filled with the sections, once loaded #}
+  <span id="sprung-abschnitte" class="jump-group">{% if sections %}{% for sec in sections.sections %}<a href="#{{ sec.anchor }}">{{ sec.title }}</a>{% endfor %}{% endif %}</span>{# with JS: filled once the sections are loaded #}
   <a href="#persoenlich">Persönliches</a>
 </nav>
 
@@ -51,9 +51,14 @@
   </dl>
 </section>
 
+{% if lazy %}
 <div id="abschnitte" hx-get="/personen/{{ person_id }}/abschnitte" hx-trigger="load" hx-swap="outerHTML">
-  <p class="card section loading-sections muted" role="status">Weitere Angaben werden geladen …</p>
+  <p class="card section loading loading-sections" role="status">Weitere Angaben werden geladen …</p>
+  <noscript><p class="card section"><a class="btn-secondary" href="/personen/{{ person_id }}/abschnitte{% if q %}?q={{ q|urlencode }}{% endif %}">Weitere Angaben anzeigen</a></p></noscript>
 </div>
+{% else %}
+{% include "partials/person_sections_body.html" %}
+{% endif %}
 
 <section class="card section" id="persoenlich">
   <h2>Persönliches</h2>

@@ -149,24 +149,47 @@ def test_person_list_without_query_ends_with_feueron_session(client, gateway):
 def test_person_sections_errors_stay_on_the_page(client, gateway):
     login(client)
     fake = gateway.sessions[0]
-    for mode, text in (("unavailable", "nicht erreichbar"), ("denied", "nicht sehen")):
+    # trying again is offered only where it can help
+    for mode, text, retry in (("unavailable", "nicht erreichbar", True), ("denied", "nicht sehen", False)):
         fake.sections_mode = mode
         r = sections(client)
-        assert r.status_code == 200 and text in r.text and "Erneut laden" in r.text
+        assert r.status_code == 200 and text in r.text and ("Erneut laden" in r.text) is retry
     fake.sections_mode = "partial"
     assert "Nicht geladen (feueron antwortete nicht): Ausweise" in sections(client).text
     fake.sections_mode = ""
     r = sections(client, "999")
-    assert r.status_code == 200 and "gibt es nicht" in r.text
+    assert r.status_code == 200 and "gibt es nicht" in r.text and "Erneut laden" not in r.text
 
 
-def test_person_sections_check_the_id_and_want_htmx(client, gateway):
+def test_person_sections_check_the_id(client, gateway):
     login(client)
     assert sections(client, "1x").status_code == 404
     assert sections(client, "1234567890123").status_code == 404
-    r = client.get("/personen/1/abschnitte")  # opened directly: the page itself
-    assert r.status_code == 303 and r.headers["location"] == "/personen/1"
+    assert client.get("/personen/1x/abschnitte").status_code == 404
     assert gateway.sessions[0].section_loads == 0
+
+
+def test_person_page_without_javascript_offers_the_sections(client, gateway):
+    """Without JS the lazy part never loads: a <noscript> link leads to the page with them."""
+    login(client)
+    t = client.get("/personen/1", params={"q": "max"}).text
+    assert '<noscript><p class="card section"><a class="btn-secondary" ' \
+           'href="/personen/1/abschnitte?q=max">Weitere Angaben anzeigen</a>' in t
+    r = client.get("/personen/1/abschnitte", params={"q": "max"})  # what the link opens
+    assert r.status_code == 200
+    t = r.text
+    assert "Max Mustermann" in t and "Leistungsabzeichen Stufe 2" in t and 'href="/personen?q=max"' in t
+    # the jump links are in the page itself; nothing is loaded afterwards
+    assert '<span id="sprung-abschnitte" class="jump-group"><a href="#' in t
+    assert "hx-swap-oob" not in t and "hx-trigger" not in t and "noscript" not in t
+    # errors: of the person (no sections asked), or of the sections only
+    loads = gateway.sessions[0].section_loads
+    assert client.get("/personen/999/abschnitte").status_code == 404
+    assert gateway.sessions[0].section_loads == loads
+    gateway.sessions[0].sections_mode = "unavailable"
+    r = client.get("/personen/1/abschnitte")
+    assert r.status_code == 200 and "Max Mustermann" in r.text and "nicht erreichbar" in r.text
+    assert 'href="/personen/1/abschnitte" hx-get=' in r.text  # retry works without JS too
 
 
 def test_person_sections_need_a_session_and_end_with_feueron_session(client, gateway):
