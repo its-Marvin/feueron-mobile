@@ -1,9 +1,11 @@
 """Runtime configuration, read once from environment variables."""
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
+from urllib.parse import urlsplit
 
 TAUGLICHKEIT_LABEL_MAX = 100
 _TAUGLICHKEIT = re.compile(r"\s*(\d{1,9})\s*:\s*(\S.*?)\s*")  # the label: not blank
@@ -18,7 +20,12 @@ def _bool(name: str, default: bool) -> bool:
 
 def _int(name: str, default: int) -> int:
     raw = os.environ.get(name)
-    return default if raw is None or raw.strip() == "" else int(raw)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        raise ValueError(f"{name}: expected a whole number, got {raw.strip()!r}") from None
 
 
 def parse_tauglichkeiten(raw: str) -> tuple[tuple[str, str], ...]:
@@ -64,8 +71,13 @@ class Settings:
     #: Send cookies only over HTTPS. Disable only for local development.
     cookie_secure: bool = True
 
-    #: Failed login attempts allowed per client IP (IPv6: per /64) within the window.
+    #: Failed login attempts allowed per client IP (IPv6: per /64) and username within the window.
     login_max_attempts: int = 5
+    #: Failed login attempts allowed per client IP (IPv6: per /64), all usernames together.
+    #: Loose: many members share one address (the station's Wi-Fi, a carrier's NAT).
+    login_max_attempts_per_client: int = 30
+    #: Logins one client IP (IPv6: per /64) may run at the same time.
+    logins_per_client: int = 3
     #: Failed login attempts allowed per username, from all clients together.
     login_max_attempts_per_user: int = 10
     login_window_seconds: int = 900
@@ -77,8 +89,21 @@ class Settings:
     #: Tauglichkeiten a report can give everyone in it: ((feueron id, label), ...).
     tauglichkeiten: tuple[tuple[str, str], ...] = ()
 
+    def __post_init__(self) -> None:
+        """Nonsense values stop the start, naming the environment variable.
+
+        E.g. FM_MAX_SESSIONS_PER_USER=0 would end every other session at each login."""
+        for f in fields(self):
+            value = getattr(self, f.name)
+            if f.name in ENV_NAMES and value < 1:
+                raise ValueError(f"{ENV_NAMES[f.name]}: must be at least 1, got {value}")
+        url = urlsplit(self.feueron_base_url)
+        if url.scheme != "https" and not (url.scheme == "http" and _is_loopback(url.hostname)):
+            # credentials go there: plain http only to a test server on this machine
+            raise ValueError(f"FEUERON_BASE_URL: must start with https://, got {self.feueron_base_url!r}")
+
     @classmethod
-    def from_env(cls) -> "Settings":
+    def from_env(cls) -> Settings:
         return cls(
             feueron_base_url=os.environ.get("FEUERON_BASE_URL", cls.feueron_base_url).rstrip("/"),
             feueron_organisation=os.environ.get("FEUERON_ORGANISATION", "").strip(),
@@ -91,9 +116,37 @@ class Settings:
             max_pending_logins=_int("FM_MAX_PENDING_LOGINS", cls.max_pending_logins),
             cookie_secure=_bool("FM_COOKIE_SECURE", cls.cookie_secure),
             login_max_attempts=_int("FM_LOGIN_MAX_ATTEMPTS", cls.login_max_attempts),
+            login_max_attempts_per_client=_int("FM_LOGIN_MAX_ATTEMPTS_PER_CLIENT",
+                                               cls.login_max_attempts_per_client),
+            logins_per_client=_int("FM_LOGINS_PER_CLIENT", cls.logins_per_client),
             login_max_attempts_per_user=_int("FM_LOGIN_MAX_ATTEMPTS_PER_USER",
                                              cls.login_max_attempts_per_user),
             login_window_seconds=_int("FM_LOGIN_WINDOW_SECONDS", cls.login_window_seconds),
             debug_dir=os.environ.get("FM_DEBUG_DIR", "").strip(),
             tauglichkeiten=parse_tauglichkeiten(os.environ.get("FM_TAUGLICHKEITEN", "")),
         )
+
+
+#: Environment variable of each number setting, for error messages. All must be at least 1.
+ENV_NAMES = {
+    "browser_timeout_ms": "FM_BROWSER_TIMEOUT_MS",
+    "session_idle_minutes": "FM_SESSION_IDLE_MINUTES",
+    "session_max_hours": "FM_SESSION_MAX_HOURS",
+    "max_sessions": "FM_MAX_SESSIONS",
+    "max_sessions_per_user": "FM_MAX_SESSIONS_PER_USER",
+    "max_pending_logins": "FM_MAX_PENDING_LOGINS",
+    "login_max_attempts": "FM_LOGIN_MAX_ATTEMPTS",
+    "login_max_attempts_per_client": "FM_LOGIN_MAX_ATTEMPTS_PER_CLIENT",
+    "logins_per_client": "FM_LOGINS_PER_CLIENT",
+    "login_max_attempts_per_user": "FM_LOGIN_MAX_ATTEMPTS_PER_USER",
+    "login_window_seconds": "FM_LOGIN_WINDOW_SECONDS",
+}
+
+
+def _is_loopback(host: str | None) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return host is not None and ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False

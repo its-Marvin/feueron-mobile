@@ -52,6 +52,25 @@
     return b > a ? b - a : b + 1440 - a;  // after midnight: the end is on the next day
   }
 
+  function hhmm(minutes) {
+    var h = Math.floor(minutes / 60), m = minutes % 60;
+    return h + ":" + (m < 10 ? "0" : "") + m;
+  }
+
+  // The report's duration next to the times; a typo like 19:00–18:00 would be 23 hours.
+  function updateDuration() {
+    var out = document.getElementById("dauer");
+    if (!out) return;
+    var minutes = minutesOfReport();
+    var begin = document.querySelector("input[name='beginn']");
+    var end = document.querySelector("input[name='ende']");
+    if (minutes === null) { out.textContent = ""; return; }
+    var text = "Dauer: " + hhmm(minutes) + " Std.";
+    if (end.value <= begin.value) text += " (Ende am nächsten Tag)";
+    if (minutes > 12 * 60) text += " Länger als 12 Stunden: bitte Beginn und Ende prüfen.";
+    out.textContent = text;
+  }
+
   function moduleRows() {
     var list = document.getElementById("module-liste");
     return list ? Array.prototype.slice.call(list.querySelectorAll("li.module")) : [];
@@ -72,8 +91,7 @@
     if (minutes === null) {
       note.textContent = "Mit Beginn und Ende zeigt sich, wie viele Module möglich sind.";
     } else {
-      var h = Math.floor(minutes / 60), m = minutes % 60;
-      var text = "Bei " + h + ":" + (m < 10 ? "0" : "") + m + " Std. " +
+      var text = "Bei " + hhmm(minutes) + " Std. " +
         (allowed === 1 ? "ist 1 Modul" : "sind bis zu " + allowed + " Module") + " möglich.";
       if (shown > allowed) text += " Bitte überzählige Module auf „– keins –“ setzen.";
       note.textContent = text;
@@ -87,6 +105,63 @@
     var select = next.querySelector("select");
     if (select) select.focus();
     updateModules();
+  }
+
+  // --- Errors: mark the fields for screen readers, and go to the first one -------------
+  // Each message is <small class="field-error" id="err-NAME"> below its field NAME.
+  function markErrors(focus) {
+    var form = draftForm();
+    if (!form) return;
+    var first = null;
+    Array.prototype.forEach.call(form.querySelectorAll(".field-error[id^='err-']"), function (msg) {
+      var field = form.elements.namedItem(msg.id.slice(4));
+      if (field && field.length !== undefined && !field.tagName) field = field[0];  // radio/checkbox list
+      if (!field || !field.setAttribute) return;
+      field.setAttribute("aria-invalid", "true");
+      field.setAttribute("aria-describedby", msg.id);
+      if (!first && field.offsetParent !== null) first = field;
+    });
+    if (focus && first) first.focus();
+  }
+
+  // The progress page announces a step only when it changed, not on every poll.
+  function announceProgress() {
+    var out = document.getElementById("fortschritt-ansage");
+    var now = document.querySelector("#fortschritt .status");
+    if (out && now && out.textContent !== now.textContent) out.textContent = now.textContent;
+  }
+
+  // --- People: filter by name (ticked people always stay visible) and count the ticked ones --
+  function fold(text) {
+    return text.toLowerCase().replace(/ä/g, "ae").replace(/ö/g, "oe").replace(/ü/g, "ue")
+      .replace(/ß/g, "ss").normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  }
+
+  function filterPeople() {
+    var field = document.getElementById("personen-filter");
+    if (!field) return;
+    var words = fold(field.value).split(/\s+/).filter(Boolean);
+    Array.prototype.forEach.call(document.querySelectorAll("#personen li.person"), function (row) {
+      var box = row.querySelector("input[name='person']");
+      var label = row.querySelector(".check span");
+      var name = fold(label ? label.textContent : "");
+      var match = words.every(function (w) { return name.indexOf(w) !== -1; });
+      row.hidden = !(match || (box && box.checked));
+    });
+  }
+
+  function countPeople() {
+    var out = document.getElementById("personen-gewaehlt");
+    if (!out) return;
+    var n = document.querySelectorAll("#personen input[name='person']:checked").length;
+    out.textContent = n + " ausgewählt";
+  }
+
+  function setupPeople() {
+    var tools = document.querySelector(".people-tools");
+    if (tools) tools.hidden = false;
+    filterPeople();
+    countPeople();
   }
 
   // --- Draft: the unsent form, kept on this device for one account ---------------
@@ -120,7 +195,11 @@
     return keys;
   }
 
-  function saveDraft() {
+  // sending: the form is on its way to feueron. Its draft is marked (pending) before the
+  // request leaves, so a lost answer cannot make it look unsent. A page that comes back with
+  // the form (not saved, needs correcting) saves the draft again without the mark; when the
+  // outcome is unclear, the server keeps it in the form instead (entwurf_gesendet).
+  function saveDraft(sending) {
     var form = draftForm(), store = storage(), key = draftKey(form);
     if (!form || !store || !key) return;
     var entries = [];
@@ -131,7 +210,7 @@
     var token = form.elements.namedItem("report_token");
     try {
       store.setItem(key, JSON.stringify({ saved: Date.now(), entries: entries,
-                                          token: token ? token.value : "" }));
+                                          token: token ? token.value : "", pending: sending === true }));
     } catch (e) { /* storage full or blocked: the form still works */ }
   }
 
@@ -139,7 +218,7 @@
     var form = draftForm();
     if (!form || (e && e.target && e.target.form !== form)) return;
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(saveDraft, 400);
+    saveTimer = setTimeout(function () { saveDraft(false); }, 400);
   }
 
   function setupDraft() {
@@ -161,10 +240,25 @@
         if (d && sentToken && d.token === sentToken) store.removeItem(k);
       });
     }
+    var pending = document.querySelector("[data-draft-pending]");
+    if (pending) {  // being entered: kept, marked, until the outcome is known
+      var pendingToken = pending.getAttribute("data-draft-pending");
+      draftKeys(store).forEach(function (k) {
+        var d = readDraft(store, k);
+        if (d && pendingToken && d.token === pendingToken && !d.pending) {
+          d.pending = true;
+          try { store.setItem(k, JSON.stringify(d)); } catch (e) { /* storage full */ }
+        }
+      });
+    }
     var form = draftForm(), key = draftKey(form);
     if (!form || !key) return;
-    form.addEventListener("submit", saveDraft);  // kept until the report is in feueron
-    if (form.getAttribute("data-draft") !== "fresh") saveDraft();  // shown with values: keep them
+    form.addEventListener("submit", function (e) {  // kept until the report is in feueron
+      if (e.defaultPrevented) return;  // a second tap (busy.js): nothing is sent
+      clearTimeout(saveTimer);
+      saveDraft(true);
+    });
+    if (form.getAttribute("data-draft") !== "fresh") saveDraft(false);  // shown with values: keep them
     var draft = form.getAttribute("data-draft") === "fresh" ? readDraft(store, key) : null;
     if (!draft || !draft.entries.length) return;
     // Fill the form in again: the server renders it with the draft's values.
@@ -180,11 +274,14 @@
       post.appendChild(input);
     };
     add("csrf_token", form.elements.namedItem("csrf_token").value);
+    var marked = false;  // sent, outcome unknown: check feueron first
     draft.entries.forEach(function (e) {
       if (Array.isArray(e) && typeof e[0] === "string" && typeof e[1] === "string" && !NOT_KEPT[e[0]]) {
+        if (e[0] === "entwurf_gesendet") { if (marked) return; marked = true; }
         add(e[0], e[1]);
       }
     });
+    if (draft.pending && !marked) add("entwurf_gesendet", "1");
     document.body.appendChild(post);
     post.submit();
   }
@@ -201,14 +298,29 @@
   });
   document.addEventListener("change", function (e) {
     var name = e.target && e.target.name;
-    if (name === "beginn" || name === "ende") updateModules();
+    if (name === "beginn" || name === "ende") { updateModules(); updateDuration(); }
   });
+  document.addEventListener("input", function (e) {
+    if (e.target && e.target.id === "personen-filter") filterPeople();
+  });
+  // The filter is inside the report form: Enter there must not send the report.
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Enter" && e.target && e.target.id === "personen-filter") e.preventDefault();
+  });
+  document.addEventListener("change", function (e) {
+    if (e.target && e.target.name === "person") countPeople();
+  });
+  document.addEventListener("DOMContentLoaded", setupPeople);
+  document.addEventListener("DOMContentLoaded", function () { markErrors(true); });
+  document.addEventListener("htmx:afterSettle", function () { markErrors(false); announceProgress(); });
+  document.addEventListener("htmx:afterSettle", setupPeople);
   document.addEventListener("input", saveSoon);
   document.addEventListener("change", saveSoon);
   document.addEventListener("htmx:afterSettle", function () { if (draftForm()) saveSoon(); });
   document.addEventListener("DOMContentLoaded", setupDraft);
   document.addEventListener("DOMContentLoaded", setupVerfasser);
   document.addEventListener("DOMContentLoaded", updateModules);
+  document.addEventListener("DOMContentLoaded", updateDuration);
   document.addEventListener("htmx:afterSettle", markLoaded);
   document.addEventListener("htmx:afterSettle", updateModules);
 })();

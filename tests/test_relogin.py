@@ -164,7 +164,7 @@ def test_sent_report_clears_the_draft(client):
     assert f'data-draft-sent="{data["report_token"]}"' in client.post("/dienstbericht", data=data).text
 
 
-def test_progress_page_removes_the_sent_draft(client, gateway):
+def test_progress_page_keeps_the_sent_draft_until_the_outcome_is_known(client, gateway):
     from .test_reports import _form
     login(client)
     gateway.sessions[0].report_delay = True  # still being entered
@@ -172,7 +172,9 @@ def test_progress_page_removes_the_sent_draft(client, gateway):
     client.post("/dienstbericht", data=data)
     page = client.get("/dienstbericht/fortschritt")
     assert "Bericht wird eingetragen" in page.text
-    assert f'data-draft-sent="{data["report_token"]}"' in page.text and "report.js?v=" in page.text
+    # marked as sent, not removed: if the outcome gets lost, the form comes back (UX-3)
+    assert f'data-draft-pending="{data["report_token"]}"' in page.text and "report.js?v=" in page.text
+    assert "data-draft-sent" not in page.text
     client.portal.call(gateway.sessions[0].report_release.set)
 
 

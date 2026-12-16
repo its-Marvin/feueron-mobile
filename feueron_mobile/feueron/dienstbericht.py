@@ -12,16 +12,21 @@ from __future__ import annotations
 
 import datetime as dt
 import html
+import itertools
 import re
 import unicodedata
 from collections import Counter
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from html.parser import HTMLParser
-from typing import Any, Callable, Iterable
+from typing import Any
 
+from .. import localtime
 from .selectors import AS_BELASTUNG, AS_UEBUNG, DBU_NR_TEXT
 
 TEXT_MAX = 4000
+#: A longer report is a typo (e.g. 19:00–18:00 would become 23 hours over midnight).
+REPORT_HOURS_MAX = 12
 SHORT_MAX = 100
 VERFASSER_MAX = 50  # feueron's maxlength
 PLZ_MAX = 10
@@ -134,7 +139,7 @@ def split_time(beginn: dt.datetime, ende: dt.datetime, n: int) -> list[tuple[dt.
     """The report's time divided into n equal, back-to-back slots (whole minutes)."""
     minutes = int((ende - beginn).total_seconds() // 60)
     bounds = [beginn + dt.timedelta(minutes=round(i * minutes / n)) for i in range(n)] + [ende]
-    return list(zip(bounds, bounds[1:]))
+    return list(itertools.pairwise(bounds))
 
 
 def split_duration(hhmm: str, n: int) -> list[str]:
@@ -375,7 +380,7 @@ def validate_draft(
 
     `tauglichkeiten`: the configured choices for "Tauglichkeit für alle". A person gets one
     Tauglichkeit only: that one, or one of their own (PERSON_TAUGLICHKEITEN)."""
-    today = today or dt.date.today()
+    today = today or localtime.today()
     errors: dict[str, str] = {}
 
     abteilung = get("abteilung")
@@ -397,6 +402,9 @@ def validate_draft(
         ende = dt.datetime.combine(datum, bis)
         if ende <= beginn:  # e.g. 19:00–01:00: the service ended after midnight
             ende += dt.timedelta(days=1)
+        if ende - beginn > dt.timedelta(hours=REPORT_HOURS_MAX):
+            errors["ende"] = (f"Der Dienst wäre länger als {REPORT_HOURS_MAX} Stunden. "
+                              "Bitte Beginn und Ende prüfen.")
 
     topic_by_key = {t.key: t for t in topics}
     topic = topic_by_key.get(get("thema"))
@@ -513,7 +521,7 @@ def validate_draft(
         hausnr="" if has_place else clean_text(get("hausnr"), 10),
         modules=tuple(ModuleSlot(m, module_label[m], le, start, end, art_label.get(le, ""))
                       for (m, le), (start, end)
-                      in zip(chosen_modules, split_time(beginn, ende, len(chosen_modules) or 1))),
+                      in zip(chosen_modules, split_time(beginn, ende, len(chosen_modules) or 1), strict=False)),
         vehicles=tuple(vehicles), persons=tuple(persons), staff=tuple(staff),
         kurzbericht=clean_text(get("kurzbericht"), TEXT_MAX, multiline=True),
         vorkommnisse=clean_text(get("vorkommnisse"), TEXT_MAX, multiline=True),
@@ -719,8 +727,8 @@ def entries_from_grid(data: Any) -> tuple[list[Entry], int]:
             vorbereitung=str(row.get("dauerVorNachbereitung") or ""),
             tauglichkeit=" ".join(str(row.get("erlangteTauglichkeit") or "").split()),
             unter_as=str(row.get("unterAs") or "")))
-    total = data.get("totalrows")
-    return out, int(total) if str(total).isdigit() else len(out)
+    total = str(data.get("totalrows"))
+    return out, int(total) if total.isdigit() else len(out)
 
 
 @dataclass(frozen=True)
@@ -741,8 +749,8 @@ def as_entries_from_grid(data: Any) -> tuple[list[AsEntry], int]:
                    taetigkeit=" ".join(str(row.get("tatigkeit") or "").split()))
            for row in data["rows"]
            if isinstance(row, dict) and str(row.get("id", "")).isdigit()]
-    total = data.get("totalrows")
-    return out, int(total) if str(total).isdigit() else len(out)
+    total = str(data.get("totalrows"))
+    return out, int(total) if total.isdigit() else len(out)
 
 
 def first_entries(entries: Iterable[Entry], persons: Iterable[Member]) -> list[Entry]:
@@ -815,7 +823,7 @@ def _shows_value(blocks: list[str], label: str, value: str) -> bool:
     return False
 
 
-def shows_report(page_html: str, draft: "ReportDraft") -> bool:
+def shows_report(page_html: str, draft: ReportDraft) -> bool:
     """True when feueron's report page (read mode) shows this draft's times, Dienstart and Thema.
 
     Used to find the report again after feueron crashed on the page that follows its save.

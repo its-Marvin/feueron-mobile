@@ -43,6 +43,7 @@ class FakeFeueron(BaseHTTPRequestHandler):
     posts: list[dict] = []
     api_calls: list[str] = []
     logged_in = False
+    api_html: str | None = None  # answer every API call with this HTML page
 
     def log_message(self, *args):  # silence
         pass
@@ -69,6 +70,8 @@ class FakeFeueron(BaseHTTPRequestHandler):
 
     def _api(self, path: str, query: dict):
         FakeFeueron.api_calls.append(self.path)
+        if FakeFeueron.api_html is not None:
+            return self._html(FakeFeueron.api_html)
         if not FakeFeueron.logged_in:
             return self._json({"error": "unauthorized"}, 401)
         if path == "/feueron/api/context-info":
@@ -225,3 +228,25 @@ def test_unreachable_feueron_is_unavailable_without_chained_details():
         assert info.value.__cause__ is None and info.value.__suppress_context__
 
     asyncio.run(_with_gateway(_settings(f"http://127.0.0.1:{port}/feueron"), run))
+
+
+def test_api_answer_without_data_ends_the_session_only_when_feueron_says_so(fake_server):
+    """SEC-6: a maintenance or proxy page is not an ended session."""
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        FakeFeueron.api_html = "<html><head><title>Wartung</title></head><body>Bald zurück</body></html>"
+        with pytest.raises(FeueronUnavailable):
+            await session.search_persons("max")
+        FakeFeueron.api_html = '<html><head><title> Timeout </title></head></html>'
+        with pytest.raises(SessionExpired):
+            await session.search_persons("max")
+        FakeFeueron.api_html = LOGIN_HTML.format(options="", error="")
+        with pytest.raises(SessionExpired):
+            await session.search_persons("max")
+        FakeFeueron.api_html = None
+        await session.close()
+
+    try:
+        asyncio.run(_with_gateway(_settings(fake_server), run))
+    finally:
+        FakeFeueron.api_html = None

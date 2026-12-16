@@ -14,6 +14,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from .. import localtime
+
 # --- configuration --------------------------------------------------------------
 
 
@@ -310,7 +312,7 @@ def summarize(entries: list[Entry], today: dt.date) -> tuple[Validity, ...]:
 
 
 def section_from_json(defn: SectionDef, data: Any, today: dt.date | None = None) -> Section:
-    today = today or dt.date.today()
+    today = today or localtime.today()
     items = data if isinstance(data, list) else []
     entries = [e for e in (entry_from_json(i, defn, today) for i in items) if e]
     entries.sort(key=lambda e: (not e.active, -e.sort_date.toordinal()))  # current first

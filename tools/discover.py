@@ -142,7 +142,8 @@ async def main() -> None:
                 await asyncio.sleep(2.5)  # let jqx grids load their data
                 snaps += 1
                 try:
-                    await snapshot(pg, out, snaps, "" if pg is page else "popup-" + pg.url.split("?")[0].rsplit("/", 1)[-1])
+                    name = "" if pg is page else "popup-" + pg.url.split("?")[0].rsplit("/", 1)[-1]
+                    await snapshot(pg, out, snaps, name)
                 except Exception as exc:  # noqa: BLE001 - page may be gone already
                     print(f"  snapshot skipped: {exc}")
 

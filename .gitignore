@@ -7,3 +7,4 @@ dist/
 .env
 # Discovery dumps contain personal data from feueron – never commit.
 .discovery/
+.coverage

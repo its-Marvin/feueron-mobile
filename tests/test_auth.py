@@ -1,7 +1,7 @@
 from feueron_mobile.config import Settings
 
-from .fakes import GOOD_PASS, GOOD_USER
 from .conftest import SESSION_COOKIE, csrf_from, login
+from .fakes import GOOD_PASS, GOOD_USER
 
 
 def test_root_redirects_to_login(client):
@@ -132,7 +132,7 @@ def _concurrent_logins(settings, gateway, password, n, ips=None, usernames=None)
                                          cookies=cookies) as c:
                 return await c.post("/login", data={"username": username, "password": password,
                                                     "csrf_token": token})
-        return await asyncio.gather(*[post(ip, u) for ip, u in zip(ips, usernames)])
+        return await asyncio.gather(*[post(ip, u) for ip, u in zip(ips, usernames, strict=True)])
     return asyncio.run(run())
 
 
@@ -140,13 +140,14 @@ def _ips(n, prefix="198.51.100."):
     return [f"{prefix}{i + 1}" for i in range(n)]
 
 
-def test_one_login_at_a_time_per_client(gateway):
+def test_few_logins_at_a_time_per_client(gateway):
     settings = Settings(feueron_organisation="Musterstadt, FF", max_sessions=50)
     gateway.delay = 0.05
-    rs = _concurrent_logins(settings, gateway, "falsch", 12)
-    assert gateway.login_calls == 1
-    assert [r.status_code for r in rs].count(429) == 11
-    assert "läuft schon eine Anmeldung" in next(r.text for r in rs if r.status_code == 429)
+    users = [f"user{i}" for i in range(12)]
+    rs = _concurrent_logins(settings, gateway, "falsch", 12, usernames=users)
+    assert gateway.login_calls == settings.logins_per_client == 3
+    assert [r.status_code for r in rs].count(429) == 12 - settings.logins_per_client
+    assert "laufen schon mehrere Anmeldungen" in next(r.text for r in rs if r.status_code == 429)
 
 
 def test_concurrent_logins_respect_failure_limit_per_account(gateway):
@@ -195,10 +196,11 @@ def test_failure_limit_per_account_holds_across_clients(settings, gateway):
     assert gateway.login_calls == settings.login_max_attempts_per_user + 1
 
 
-def test_ipv6_clients_are_limited_per_64_network(settings, gateway):
+def test_ipv6_clients_are_limited_per_64_network(gateway):
     from fastapi.testclient import TestClient
 
     from feueron_mobile.app import create_app
+    settings = Settings(feueron_organisation="Musterstadt, FF", login_max_attempts_per_client=5)
     app = create_app(settings, gateway)
 
     def attempt(ip, username):
@@ -207,7 +209,7 @@ def test_ipv6_clients_are_limited_per_64_network(settings, gateway):
             return login(c, username, "falsch").status_code
 
     codes = [attempt(f"2001:db8:1:2::{i + 1:x}", f"user{i}") for i in range(8)]
-    assert codes == [401] * settings.login_max_attempts + [429] * (8 - settings.login_max_attempts)
+    assert codes == [401] * 5 + [429] * 3
     assert attempt("2001:db8:1:3::1", "other") == 401  # the next /64 is another client
 
 
@@ -260,7 +262,7 @@ def test_client_waits_until_evicted_sessions_are_closed(gateway):
 
     from feueron_mobile.app import create_app
     settings = Settings(feueron_organisation="Musterstadt, FF", max_sessions=10,
-                        max_sessions_per_user=1)
+                        max_sessions_per_user=1, logins_per_client=1)
 
     async def run():
         app = create_app(settings, gateway)
@@ -287,3 +289,47 @@ def test_client_waits_until_evicted_sessions_are_closed(gateway):
         assert await attempt() == 429  # same client, while the old context still closes
         assert await second == 303 and first.closed
     asyncio.run(run())
+
+
+def _attempts_from(app):
+    from fastapi.testclient import TestClient
+
+    def attempt(ip, username=GOOD_USER, password="falsch"):
+        with TestClient(app, base_url="https://testserver", follow_redirects=False,
+                        client=(ip, 40000)) as c:
+            return login(c, username, password).status_code
+    return attempt
+
+
+def test_own_login_does_not_reset_the_clients_failures(gateway):
+    """SEC-1: a member logging in with their own account between guesses gains nothing."""
+    from feueron_mobile.app import create_app
+    settings = Settings(feueron_organisation="Musterstadt, FF", login_max_attempts_per_client=4)
+    attempt = _attempts_from(create_app(settings, gateway))
+    ip = "203.0.113.9"
+    for i in range(3):
+        assert attempt(ip, username=f"victim{i}") == 401
+    assert attempt(ip, password=GOOD_PASS) == 303  # own account
+    assert attempt(ip, username="victim9") == 401  # the 4th failure
+    assert attempt(ip, username="victim10") == 429  # blocked: the success reset nothing
+
+
+def test_shared_address_one_members_typos_do_not_lock_out_the_others(settings, gateway):
+    """SEC-3: station Wi-Fi or carrier NAT: everybody comes from one address."""
+    from feueron_mobile.app import create_app
+    attempt = _attempts_from(create_app(settings, gateway))
+    ip = "203.0.113.20"
+    for _ in range(settings.login_max_attempts):
+        assert attempt(ip, username="anna") == 401
+    assert attempt(ip, username="anna", password="x") == 429  # anna is blocked on this address
+    assert attempt(ip, password=GOOD_PASS) == 303  # the others are not
+
+
+def test_clients_failures_have_a_loose_limit(gateway):
+    from feueron_mobile.app import create_app
+    settings = Settings(feueron_organisation="Musterstadt, FF")
+    attempt = _attempts_from(create_app(settings, gateway))
+    ip = "203.0.113.30"
+    codes = [attempt(ip, username=f"user{i}") for i in range(settings.login_max_attempts_per_client + 1)]
+    assert codes == [401] * settings.login_max_attempts_per_client + [429]
+    assert attempt(ip, password=GOOD_PASS) == 429

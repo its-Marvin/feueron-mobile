@@ -10,7 +10,6 @@ import asyncio
 import dataclasses
 import datetime as dt
 import html
-import json
 import threading
 import urllib.parse
 from http.server import ThreadingHTTPServer
@@ -80,6 +79,9 @@ class W:
         cls.as_entries: list[dict] = []  # the Atemschutz page's entries
         cls.as_selected = ""
         cls.as_refuse = False  # True: saves on the Atemschutz page don't take
+        cls.page_rows = 0  # > 0: the grids send this many rows per page ("pagenum")
+        cls.grid_broken = False  # True: the Personen grid answers 500
+        cls.pick_missing = ""  # a picker page whose list answers 404
 
 
 def _read_row(label: str, *values: str) -> str:
@@ -144,6 +146,14 @@ class FakeDienstbuch(FakeFeueron):
             '<input type="text" name="einsUaMin" value="">'
             + _select("tatigkeit", AS_TAETIGKEITEN)
             + _select("tauglichkeitVoraussetzungenStatus", ["ERFUELLT", "NICHT_ERFUELLT"])))
+
+    def _grid(self, rows: list[dict], q: dict):
+        """A grid's JSON; with W.page_rows only the requested page (assumed, UNVERIFIED live)."""
+        if W.page_rows:
+            page = int(q.get("pagenum", "0"))
+            return self._json({"totalrows": len(rows),
+                               "rows": rows[page * W.page_rows:(page + 1) * W.page_rows]})
+        return self._json({"totalrows": len(rows), "rows": rows})
 
     def _entry(self) -> dict:
         return next(e for e in W.entries if e["id"] == W.selected)
@@ -211,7 +221,9 @@ class FakeDienstbuch(FakeFeueron):
                          "unterAs": "Ja" if e.get("as") else "Nein",
                          **({"erlangteTauglichkeit": TAUGLICHKEITEN[e["taugl"]]} if e.get("taugl") else {})}
                         for e in W.entries]
-                return self._json({"totalrows": len(rows), "rows": rows})
+                if W.grid_broken:
+                    return self._json({}, 500)
+                return self._grid(rows, q)
             if q.get("action") == "select":
                 W.selected = q.get("id", "")
             return self._manns_page()
@@ -219,7 +231,7 @@ class FakeDienstbuch(FakeFeueron):
             if q.get("submitName") == "listdata.data":
                 rows = [{"id": a["id"], "person": a["label"], "einsUaMin": a["min"],
                          "tatigkeit": a["taet"]} for a in W.as_entries]
-                return self._json({"totalrows": len(rows), "rows": rows})
+                return self._grid(rows, q)
             if q.get("action") == "select":
                 W.as_selected = q.get("id", "")
             return self._as_page()
@@ -234,6 +246,8 @@ class FakeDienstbuch(FakeFeueron):
                               "</table>")
         if name in ("simple-pv-search.do", "simple-prStamm-search.do", "simple-adr-search.do"):
             if q.get("submitName") == "listdata.data":
+                if name == W.pick_missing:
+                    return self._json({}, 404)
                 if name == "simple-pv-search.do":
                     rows = [{"nachname": n, "vorname": v, "geburt": "2000-01-01 00:00:00", "id": pid}
                             for pid, (n, v, abt) in PEOPLE.items()
@@ -262,6 +276,8 @@ class FakeDienstbuch(FakeFeueron):
                 return self._html("<html><body>Interner Fehler</body></html>", 500)
             if kind == "expire":
                 return self._html("<html><head><title>Timeout</title></head><body></body></html>")
+            if kind == "error_page":  # feueron's error page, away from the report's pages
+                return self._redirect("/feueron/fehler.do")
             self.close_connection = True  # "drop": no answer at all
             return
         if name == "ea-standard-new.do":
@@ -841,3 +857,78 @@ def test_own_tauglichkeit_of_a_namesake_is_missing(ea):
     result, _ = _entered(draft)
     assert result.missing == ("G26.3 Erika Musterfrau",)
     assert set(_tauglichkeiten().values()) == {""}
+
+
+# --- paths of the wizard that only go wrong live ---------------------------------
+
+
+def test_grid_rows_on_several_pages_are_all_read(ea):
+    W.page_rows = 1  # one row per page: every list takes several requests
+    result, _ = _entered(OWN_DRAFT)
+    assert result.missing == ()
+    assert _tauglichkeiten() == {"1011": "25", "1012": "1761", "2011": "", "2012": ""}
+    assert _atemschutz() == [("Mustermann, Max", "20", "Einsatzübung unter Atemschutz")]
+    assert any("pagenum=3" in g for g in W.gets)
+
+
+def test_unreadable_grid_stops_the_module(ea):
+    W.grid_broken = True
+    result, _ = _entered(EA_DRAFT)
+    assert result.number == "2026-7"
+    assert result.missing[0].startswith("Modul 1") and result.missing[-1] == "Abschluss"
+    assert _steps()[-1] == ("ea-standard-Dbu-Manns.do", "ea-edit-end")  # editing ended
+
+
+def test_atemschutz_with_two_free_rows_for_one_person_is_missing(ea):
+    # an entry for Max is already on the Atemschutz page without a Tätigkeit
+    W.as_entries.append({"id": "499999", "label": "Mustermann, Max", "min": "", "taet": ""})
+    result, _ = _entered(OWN_DRAFT)
+    assert result.missing == ("Atemschutz: Max Mustermann",)
+    assert all(a["taet"] == "" for a in W.as_entries)  # neither row was guessed
+    assert _steps()[-1] == ("ea-standard-Dbu-Abschluss.do", "ea-edit-end")
+
+
+def test_session_ending_while_leaving_edit_mode_is_reported(wizard):
+    W.drop_vehicles = True  # the step fails ...
+    W.break_at = ("ea-standard-Dbu-Fzg.do", "ea-edit-end", "expire")  # ... and so does the way out
+
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        result = await session.create_report(DRAFT)
+        assert (result.number, result.session_ended) == ("2026-7", True)
+        assert result.missing[0] == "Fahrzeuge"
+        await session.close()
+
+    asyncio.run(_with_gateway(_settings(wizard), run))
+
+
+def test_step_ending_on_an_error_page_does_not_try_to_end_editing_there(wizard):
+    W.break_at = ("ea-standard-Dbu-Fzg.do", "manns", "error_page")
+
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        result = await session.create_report(DRAFT)
+        assert (result.number, result.session_ended) == ("2026-7", False)
+        assert result.missing[0] == "Fahrzeuge"
+        await session.close()
+
+    asyncio.run(_with_gateway(_settings(wizard), run))
+    assert not any(sub == "ea-edit-end" for _, sub in _steps())
+
+
+@pytest.mark.parametrize("trouble", ["list_404", "500", "drop", "error_page"])
+def test_picker_trouble_is_feueron_unavailable(wizard, trouble):
+    if trouble == "list_404":
+        W.pick_missing = "simple-prStamm-search.do"
+    else:
+        W.break_at = ("simple-prStamm-search.do", "do_search", trouble)
+
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        with pytest.raises(FeueronUnavailable):
+            await session.report_options()
+        # feueron's pages are left again (after a dropped connection: Chrome's error page)
+        assert not session._page.url.startswith(wizard)
+        await session.close()
+
+    asyncio.run(_with_gateway(_settings(wizard), run))

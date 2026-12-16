@@ -65,6 +65,11 @@
     Tauglichkeit. Bei AGT Übung und AGT Strecke die Zeit unter Atemschutz eintragen (Minuten oder h:mm).
     Wer eine davon erhält, kann keine „Tauglichkeit für alle“ bekommen.</p>
   {% endif %}
+  <div class="people-tools" hidden>{# report.js shows it: without script it can't filter #}
+    <input type="search" id="personen-filter" placeholder="Name filtern …" autocomplete="off"
+           aria-label="Personen nach Namen filtern" enterkeyhint="search">
+    <span class="selected" id="personen-gewaehlt" aria-live="polite">{{ chosen.get("person", ())|length }} ausgewählt</span>
+  </div>
   {% if members %}
   <ul class="people">
     {% for m in members %}{{ person_row(m, roles, values, chosen, errors) }}{% endfor %}
@@ -79,7 +84,7 @@
   {% set loaded = extra_groups|map("first")|list %}
   <label>Person aus anderer Abteilung
     <select name="weitere" id="weitere-wahl" hx-get="/dienstbericht/weitere" hx-trigger="change"
-            hx-target="#weitere" hx-swap="beforeend"
+            hx-target="#weitere" hx-swap="beforeend" hx-disabled-elt="this" hx-indicator="#personen"
             hx-include="this, [name='abteilung'], [name='weitere_abteilung']">
       <option value="">– Abteilung wählen –</option>
       {% for a in options.abteilungen if a.value != abteilung %}
@@ -87,6 +92,7 @@
       {% endfor %}
     </select>
   </label>
+  <p class="loading loading-weitere" role="status">Personen werden geladen …</p>
   {{ err(errors, "person") }}{{ err(errors, "ausbilder") }}
 </section>
 {% endmacro %}

@@ -15,7 +15,8 @@
   <div data-draft-clear hidden></div>{# logged out on purpose: no draft stays on the device #}
   {% endif %}
 
-  <form method="post" action="/login{% if weiter %}?weiter={{ weiter|urlencode }}{% endif %}" class="stack">
+  <form method="post" action="/login{% if weiter %}?weiter={{ weiter|urlencode }}{% endif %}" class="stack"
+        data-busy="Wird angemeldet …">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label>Benutzername
       <input type="text" name="username" value="{{ username }}" maxlength="35" required

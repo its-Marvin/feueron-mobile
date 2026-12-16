@@ -5,14 +5,14 @@ import datetime as dt
 import pytest
 
 from feueron_mobile.feueron.dienstbericht import (
+    PERSON_TAUGLICHKEITEN,
     TEXT_MAX,
     Choice,
     Entry,
     Member,
     ModuleSlot,
-    Topic,
-    PERSON_TAUGLICHKEITEN,
     PersonTauglichkeit,
+    Topic,
     as_entries_from_grid,
     clean_text,
     entries_from_grid,
@@ -27,8 +27,8 @@ from feueron_mobile.feueron.dienstbericht import (
     parse_minutes,
     places_from_json,
     report_number,
-    shows_report,
     roles_for,
+    shows_report,
     sorted_topics,
     split_duration,
     split_time,
@@ -74,6 +74,13 @@ def test_valid_minimal_report():
 def test_end_after_midnight_is_next_day():
     draft, _ = _validate(beginn="19:00", ende="01:15")
     assert draft.ende == dt.datetime(2026, 12, 14, 1, 15)
+
+
+def test_report_longer_than_12_hours_is_a_typo():
+    _, errors = _validate(beginn="19:00", ende="18:00")  # would be 23 hours
+    assert "12 Stunden" in errors["ende"]
+    draft, errors = _validate(beginn="08:00", ende="20:00")  # 12 hours: still fine
+    assert errors == {} and draft is not None
 
 
 def test_required_and_invalid_fields_are_reported():
@@ -292,7 +299,8 @@ NEW_FORM = """<html><body>
 <select name="dbuArt"><option value=""></option><option value="Praxis">Praxis</option>
   <option value="Theorie+Praxis">Theorie + Praxis</option></select>
 <select name="selectedAusbildungsmodulId"><option value=""></option>
-  <option value="1">MGA - 1.1 Organisation der Feuerwehr</option><option value="44">MGA - 11.5 Sprechfunk &amp; Praxis</option></select>
+  <option value="1">MGA - 1.1 Organisation der Feuerwehr</option>
+  <option value="44">MGA - 11.5 Sprechfunk &amp; Praxis</option></select>
 </form></body></html>"""
 
 

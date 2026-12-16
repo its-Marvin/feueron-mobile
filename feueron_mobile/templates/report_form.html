@@ -12,27 +12,31 @@
 {% if error %}<p class="alert alert-error" role="alert">{{ error }}</p>
 {% elif errors %}<p class="alert alert-error" role="alert">Bitte die markierten Angaben prüfen.</p>{% endif %}
 
+{% if sent_token %}<div data-draft-sent="{{ sent_token }}" hidden></div>{% endif %}{# entered last: its draft goes #}
 {% if restored %}
 <div class="alert draft-note" role="status">
   <p>Deine Eingaben von vorhin sind wieder eingetragen.</p>
   <button type="button" class="btn-secondary" id="entwurf-verwerfen">Verwerfen und neu beginnen</button>
 </div>
 {% endif %}
-<form method="post" action="/dienstbericht" class="report stack" id="bericht"
+<form method="post" action="/dienstbericht" class="report stack" id="bericht" data-busy="Wird gesendet …"
       data-draft-owner="{{ draft_owner }}" data-draft="{{ 'restored' if restored else ('fresh' if fresh else '') }}">
   <input type="hidden" name="csrf_token" value="{{ session.csrf_token }}">
   <input type="hidden" name="report_token" value="{{ report_token }}">
+  {% if values.get("entwurf_gesendet") == "1" %}<input type="hidden" name="entwurf_gesendet" value="1">{% endif %}{# maybe in feueron already #}
 
   <section class="card section stack">
     <h2>Dienst{% if options.organisation %} · {{ options.organisation }}{% endif %}</h2>
     <label>Abteilung
       <select name="abteilung" required hx-get="/dienstbericht/abteilung" hx-trigger="change"
-              hx-target="#thema-feld" hx-swap="outerHTML" hx-include="this">
+              hx-target="#thema-feld" hx-swap="outerHTML" hx-include="this"
+              hx-disabled-elt="this" hx-indicator="#bericht">
         {% for a in options.report_abteilungen %}
         <option value="{{ a.value }}" {% if abteilung == a.value %}selected{% endif %}>{{ a.label }}</option>
         {% endfor %}
       </select>
     </label>
+    <p class="loading loading-abteilung" role="status">Themen und Personen werden geladen …</p>
     {{ err(errors, "abteilung") }}
     <div class="row3">
       <label>Datum
@@ -47,6 +51,7 @@
     </div>
     {{ err(errors, "datum") }}{{ err(errors, "beginn") }}{{ err(errors, "ende") }}
     <p class="hint">Endet der Dienst nach Mitternacht, zählt das Ende zum nächsten Tag.</p>
+    <p class="hint" id="dauer" aria-live="polite"></p>
     {{ topic_field(topics, values, errors) }}
     {% if options.arten %}
     <label>Art
@@ -136,7 +141,8 @@
   </section>
 
   <button type="submit" class="btn-primary btn-block">Bericht in feueron anlegen</button>
-  <p class="hint center">Das Anlegen dauert bis zu einer Minute: feueron wird Seite für Seite ausgefüllt.</p>
+  <p class="hint center">feueron wird Seite für Seite ausgefüllt: je nach Anzahl der Personen und Module
+    dauert das Anlegen einige Minuten.</p>
 </form>
 {% endif %}
 {% endblock %}
