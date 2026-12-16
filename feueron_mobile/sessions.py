@@ -81,8 +81,9 @@ class AppSession:
         return task is not None and not task.done()
 
     def check_csrf(self, token: str | None) -> bool:
-        return token is not None and token != "" and hmac.compare_digest(
-            self.csrf_token.encode(), token.encode())
+        if not token:
+            return False
+        return hmac.compare_digest(self.csrf_token.encode(), token.encode())
 
     def new_report_token(self) -> str:
         token = secrets.token_urlsafe(16)
