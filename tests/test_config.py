@@ -13,7 +13,8 @@ def test_tauglichkeiten_are_id_and_label_pairs():
 
 
 @pytest.mark.parametrize("raw", ["UVV", "x53:UVV", "53:", ":UVV", "53:UVV;53:Noch mal",
-                                 "1234567890:Zu lang", "53:" + "x" * 101, "53:a\tb"])
+                                 "1234567890:Zu lang", "53:" + "x" * 101, "53:a\tb",
+                                 "53:   ", "1035:UVV;53: \u00a0"])  # blank labels too
 def test_wrong_tauglichkeiten_stop_the_start(raw):
     with pytest.raises(ValueError, match="FM_TAUGLICHKEITEN"):
         parse_tauglichkeiten(raw)

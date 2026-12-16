@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 
 TAUGLICHKEIT_LABEL_MAX = 100
-_TAUGLICHKEIT = re.compile(r"\s*(\d{1,9})\s*:\s*(.+?)\s*")
+_TAUGLICHKEIT = re.compile(r"\s*(\d{1,9})\s*:\s*(\S.*?)\s*")  # the label: not blank
 
 
 def _bool(name: str, default: bool) -> bool:
