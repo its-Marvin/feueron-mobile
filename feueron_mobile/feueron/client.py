@@ -11,10 +11,12 @@ import asyncio
 import contextlib
 import dataclasses
 import logging
+import re
 import time
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, Protocol
+from typing import Any, Protocol
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from playwright.async_api import (
@@ -341,7 +343,7 @@ class PlaywrightFeueronSession:
             return
         with contextlib.suppress(Exception):  # never let debugging break the step
             folder = Path(self._settings.debug_dir)
-            folder.mkdir(parents=True, exist_ok=True)
+            folder.mkdir(parents=True, exist_ok=True)  # noqa: ASYNC240 - development only
             name = time.strftime("%Y%m%d-%H%M%S-") + "".join(c for c in what if c.isalnum())[:30]
             (folder / (name + ".html")).write_text(
                 f"<!-- {self._page.url} -->\n" + await self._page.content(), encoding="utf-8")
@@ -384,6 +386,8 @@ class PlaywrightFeueronSession:
                 return await work()
             except StepFailed:
                 raise FeueronUnavailable("unexpected page in feueron") from None
+            except NotFound:  # a list feueron's own pages use is gone: not the user's doing
+                raise FeueronUnavailable("feueron list not found") from None
             except PlaywrightTimeout:
                 raise FeueronUnavailable("feueron did not respond in time") from None
             except PlaywrightError:
@@ -876,13 +880,25 @@ class PlaywrightFeueronSession:
                 await self._context.close()
 
 
+_TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+
+
+def looks_expired(html: str) -> bool:
+    """True for feueron's "Timeout" page or its login form (an answer without a session)."""
+    m = _TITLE.search(html[:20_000])
+    if m and m.group(1).strip() in S.EXPIRED_TITLES:
+        return True
+    return 'name="zmsLoginName"' in html or "name='zmsLoginName'" in html
+
+
 async def api_get(context: BrowserContext, settings: Settings, path: str,
                   params: dict[str, str] | None = None) -> Any:
     """GET a feueron /api endpoint with the context's session cookies."""
+    query: dict[str, str | float | bool] | None = dict(params) if params else None
     try:
         resp = await context.request.get(
             settings.feueron_base_url + path,
-            params=params,
+            params=query,
             max_redirects=0,
             timeout=settings.browser_timeout_ms,
             headers={"Accept": "application/json", "X-Requested-With": "XMLHttpRequest"},
@@ -902,8 +918,11 @@ async def api_get(context: BrowserContext, settings: Settings, path: str,
         if not resp.ok:
             raise FeueronUnavailable(f"feueron answered {resp.status}")
         if "json" not in resp.headers.get("content-type", ""):
-            # feueron's HTML "Timeout" page instead of data
-            raise SessionExpired()
+            # feueron's HTML "Timeout" or login page instead of data: the session is gone.
+            # Anything else (a maintenance or proxy error page) leaves the session alone.
+            if looks_expired(await resp.text()):
+                raise SessionExpired()
+            raise FeueronUnavailable("feueron answered without data")
         try:
             return await resp.json()
         except (ValueError, PlaywrightError):

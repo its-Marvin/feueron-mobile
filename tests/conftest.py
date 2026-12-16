@@ -1,6 +1,10 @@
 import re
+import socket
+import threading
+import time
 
 import pytest
+import uvicorn
 from fastapi.testclient import TestClient
 
 from feueron_mobile.app import create_app
@@ -39,3 +43,24 @@ def login(client, username=GOOD_USER, password=GOOD_PASS):
     return client.post("/login", data={
         "username": username, "password": password, "csrf_token": csrf_from(page.text),
     })
+
+
+@pytest.fixture
+def served():
+    """The app with the fake gateway on a local port, for tests in a real browser."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    gateway = FakeGateway()
+    settings = Settings(feueron_organisation="Musterstadt, FF", cookie_secure=False)
+    server = uvicorn.Server(uvicorn.Config(create_app(settings, gateway), host="127.0.0.1",
+                                           port=port, log_level="warning", lifespan="on"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    for _ in range(100):
+        if server.started:
+            break
+        time.sleep(0.05)
+    yield f"http://127.0.0.1:{port}", gateway
+    server.should_exit = True
+    thread.join(5)

@@ -11,8 +11,9 @@ import hmac
 import logging
 import secrets
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any
 
 from .config import Settings
 from .feueron import FeueronSession
@@ -70,9 +71,18 @@ class AppSession:
     used_report_tokens: list[str] = field(default_factory=list)
     #: the report entered last (or being entered now) from this session
     report_job: ReportJob | None = None
+    #: ended by a newer login, but closed only once its report job is done
+    ending: bool = False
+
+    @property
+    def busy(self) -> bool:
+        """True while a report is being entered from this session."""
+        task = self.report_job.task if self.report_job else None
+        return task is not None and not task.done()
 
     def check_csrf(self, token: str | None) -> bool:
-        return bool(token) and hmac.compare_digest(self.csrf_token.encode(), token.encode())
+        return token is not None and token != "" and hmac.compare_digest(
+            self.csrf_token.encode(), token.encode())
 
     def new_report_token(self) -> str:
         token = secrets.token_urlsafe(16)
@@ -81,13 +91,13 @@ class AppSession:
 
     def has_report_token(self, token: str | None) -> bool:
         """True while the token is issued and not used yet."""
-        return bool(token) and any(hmac.compare_digest(k.encode(), token.encode())
-                                   for k in self.report_tokens)
+        return token is not None and any(hmac.compare_digest(k.encode(), token.encode())
+                                         for k in self.report_tokens)
 
     def report_token_was_used(self, token: str | None) -> bool:
         """True for the token of a form that was sent (and so not for one merely too old)."""
-        return bool(token) and any(hmac.compare_digest(k.encode(), token.encode())
-                                   for k in self.used_report_tokens)
+        return token is not None and any(hmac.compare_digest(k.encode(), token.encode())
+                                         for k in self.used_report_tokens)
 
     def use_report_token(self, token: str | None) -> bool:
         """True (once) for a token issued by new_report_token()."""
@@ -109,6 +119,7 @@ class SessionStore:
         self._clock = clock
         self._sessions: dict[str, AppSession] = {}
         self._pending = 0  # logins in progress that hold a slot
+        self._closers: set[asyncio.Task] = set()  # sessions closed once their job is done
 
     def __len__(self) -> int:
         return len(self._sessions)
@@ -150,7 +161,7 @@ class SessionStore:
         if not sid:
             return None
         session = self._sessions.get(sid)
-        if session is None:
+        if session is None or session.ending:
             return None
         now = self._clock()
         if self._expired(session, now):
@@ -162,15 +173,34 @@ class SessionStore:
     async def limit_user(self, session: AppSession) -> int:
         """End the oldest sessions of ``session``'s account beyond the per-user cap.
 
-        One account must not be able to hold every slot. Returns how many ended."""
+        One account must not be able to hold every slot. Sessions entering a report go last,
+        and only once the report is done: stopped half way, it would stay in feueron
+        unfinished, and nobody would see its number. Returns how many ended."""
         key = username_key(session.username)
-        mine = sorted((s for s in self._sessions.values()
-                       if s.id != session.id and username_key(s.username) == key),
-                      key=lambda s: s.created)
+        mine = sorted((s for s in self._sessions.values() if s.id != session.id
+                       and not s.ending and username_key(s.username) == key),
+                      key=lambda s: (s.busy, s.created))
         excess = mine[:max(0, len(mine) + 1 - self._settings.max_sessions_per_user)]
         for old in excess:
-            await self.destroy(old.id)
+            if old.busy:
+                self._end_after_job(old)
+            else:
+                await self.destroy(old.id)
         return len(excess)
+
+    def _end_after_job(self, session: AppSession) -> None:
+        session.ending = True  # unusable from now on; it keeps its slot until closed
+        job_task = session.report_job.task if session.report_job else None
+
+        async def close_when_done() -> None:
+            if job_task is not None:
+                await asyncio.wait({job_task})
+            log.info("session ended after its report was entered")
+            await self.destroy(session.id)
+
+        closer = asyncio.create_task(close_when_done())
+        self._closers.add(closer)
+        closer.add_done_callback(self._closers.discard)
 
     async def destroy(self, sid: str) -> None:
         session = self._sessions.pop(sid, None)
@@ -197,6 +227,8 @@ class SessionStore:
         return len(stale)
 
     async def close_all(self) -> None:
+        for closer in list(self._closers):
+            closer.cancel()
         for sid in list(self._sessions):
             await self.destroy(sid)
 

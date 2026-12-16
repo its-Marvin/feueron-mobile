@@ -9,6 +9,7 @@ import hashlib
 import logging
 import unicodedata
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlencode, urlsplit
 
 from fastapi import FastAPI, Form, Request
@@ -17,10 +18,12 @@ from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
+from . import localtime
 from .config import Settings
 from .feueron import (
     AccessDenied,
     FeatureNotReady,
+    FeueronError,
     FeueronGateway,
     FeueronUnavailable,
     LoginFailed,
@@ -35,6 +38,7 @@ from .feueron.dienstbericht import (
     MODULES_MAX,
     TEXT_MAX,
     Choice,
+    Member,
     ReportOptions,
     has_modules,
     roles_for,
@@ -44,14 +48,18 @@ from .feueron.dienstbericht import (
 )
 from .security import (
     LOGIN_CSRF_COOKIE,
+    Attempt,
+    BodyLimitMiddleware,
     InFlight,
     LoginThrottle,
     SecurityHeadersMiddleware,
+    UntrustedProxyWarning,
     client_key,
     draft_owner,
     install_access_log_filter,
     login_target,
     new_token,
+    pair_key,
     tokens_match,
     username_key,
 )
@@ -64,6 +72,8 @@ USERNAME_MAX = 35  # feueron's own maxlength on the login field
 PASSWORD_MAX = 256
 QUERY_MIN, QUERY_MAX = 2, 60
 SHORT_FIELD_MAX = 100
+SENT_UNKNOWN = ("Dieser Bericht wurde schon gesendet, aber das Ergebnis ist nicht bekannt. Bitte in "
+                "feueron nachsehen, ob er angelegt wurde, bevor du ihn noch einmal sendest.")
 STALE_FORM = ("Dieses Formular war zu alt und wurde nicht gesendet. Bitte prüfe die Angaben "
               "und sende es noch einmal.")
 # Plain (non-htmx) forms and the page they are sent from, to lead back there after a login.
@@ -98,10 +108,11 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         raise RuntimeError("FEUERON_ORGANISATION must be set")
     gateway = gateway or PlaywrightFeueronGateway(settings)
     store = SessionStore(settings)
-    throttle = LoginThrottle(settings.login_max_attempts, settings.login_window_seconds)
-    user_throttle = LoginThrottle(settings.login_max_attempts_per_user,
-                                  settings.login_window_seconds)
-    logins_running = InFlight(limit=1)  # one login at a time per client
+    window = settings.login_window_seconds
+    throttle = LoginThrottle(settings.login_max_attempts_per_client, window)  # per client
+    pair_throttle = LoginThrottle(settings.login_max_attempts, window)  # per client + account
+    user_throttle = LoginThrottle(settings.login_max_attempts_per_user, window)  # per account
+    logins_running = InFlight(limit=settings.logins_per_client)
     install_access_log_filter()
 
     # "__Host-" prefix: browser enforces Secure, Path=/ and no Domain attribute.
@@ -113,6 +124,7 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         while True:
             await asyncio.sleep(interval)
             throttle.purge()
+            pair_throttle.purge()
             user_throttle.purge()
 
     @contextlib.asynccontextmanager
@@ -129,7 +141,9 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
             await gateway.stop()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
-    app.add_middleware(SecurityHeadersMiddleware, hsts=settings.cookie_secure)
+    app.add_middleware(BodyLimitMiddleware)
+    app.add_middleware(UntrustedProxyWarning)
+    app.add_middleware(SecurityHeadersMiddleware, hsts=settings.cookie_secure)  # outermost
     app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
     templates = Jinja2Templates(directory=BASE_DIR / "templates")
     templates.env.filters["date_de"] = lambda d: d.strftime("%d.%m.%Y") if isinstance(d, dt.date) else ""
@@ -139,6 +153,7 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
                                  TAUGLICHKEITEN=tauglichkeiten)
     app.state.store = store
     app.state.throttle = throttle
+    app.state.pair_throttle = pair_throttle
     app.state.user_throttle = user_throttle
 
     # --- helpers --------------------------------------------------------------
@@ -213,6 +228,17 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
             await store.destroy(sid)
         return to_login(request, "abgelaufen")
 
+    @app.exception_handler(FeueronError)
+    async def _feueron_error(request: Request, exc: FeueronError) -> Response:
+        # Last resort: routes handle the errors they expect; nothing from feueron ends as a
+        # bare 500. Only the type is logged (a message could carry form values).
+        log.warning("unhandled feueron error on %s: %s", request.url.path, type(exc).__name__)
+        if isinstance(exc, AccessDenied):
+            return Response("Das darfst du in feueron nicht.", status_code=403,
+                            media_type="text/plain")
+        return Response("feueron ist gerade nicht erreichbar. Bitte später erneut versuchen.",
+                        status_code=502, media_type="text/plain")
+
     # --- routes -----------------------------------------------------------------
     @app.get("/healthz", include_in_schema=False)
     async def healthz() -> dict:
@@ -264,24 +290,27 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
             return login_page(request, "Bitte Benutzername und Passwort eingeben.", 400, username)
         user = username_key(username)
         # All checks reserve before the first await, so concurrent requests can't slip past them.
+        pair = pair_key(key, user)
         if not logins_running.acquire(key):
-            return login_page(request, "Es läuft schon eine Anmeldung. Bitte kurz warten.",
+            return login_page(request, "Es laufen schon mehrere Anmeldungen. Bitte kurz warten.",
                               429, username)
         try:
-            # per client and per account: rotating addresses doesn't help against the second
-            by_client = throttle.reserve(key)
-            if by_client is None:
-                return login_page(request, "Zu viele Fehlversuche. Bitte später erneut versuchen.",
-                                  429, username)
-            by_user = user_throttle.reserve(user)
-            if by_user is None:
-                throttle.release(key, by_client)
-                return login_page(request, "Zu viele Fehlversuche. Bitte später erneut versuchen.",
-                                  429, username)
+            # Per client and account (strict), per client (loose: many members share one
+            # address) and per account (rotating addresses doesn't help against it).
+            reserved: list[tuple[LoginThrottle, str, Attempt]] = []
+            for limit, limit_key in ((pair_throttle, pair), (throttle, key),
+                                     (user_throttle, user)):
+                attempt = limit.reserve(limit_key)
+                if attempt is None:
+                    for t, k, a in reserved:
+                        t.release(k, a)
+                    return login_page(request, "Zu viele Fehlversuche. Bitte später erneut "
+                                               "versuchen.", 429, username)
+                reserved.append((limit, limit_key, attempt))
 
             def give_back() -> None:  # this attempt didn't count
-                throttle.release(key, by_client)
-                user_throttle.release(user, by_user)
+                for t, k, a in reserved:
+                    t.release(k, a)
 
             if not store.reserve():
                 await store.purge_expired()
@@ -293,8 +322,8 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
                 try:
                     feueron = await gateway.login(username, password)
                 except LoginFailed:
-                    throttle.failed(by_client)
-                    user_throttle.failed(by_user)
+                    for _, _, a in reserved:
+                        LoginThrottle.failed(a)
                     log.info("login failed from %s", key)
                     return login_page(request, "Anmeldung bei feueron fehlgeschlagen. "
                                                "Benutzername oder Passwort prüfen.", 401, username)
@@ -307,8 +336,12 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
                 except BaseException:
                     give_back()
                     raise
-                # other clients' logins for this account that still run keep counting
-                throttle.succeeded(key, by_client)
+                # The account's failures so far are cleared (other logins for it that still
+                # run keep counting); the client's are not: anyone could reset them with their
+                # own account between guesses. This attempt itself didn't fail.
+                (_, _, by_pair), (_, _, by_client), (_, _, by_user) = reserved
+                pair_throttle.succeeded(pair, by_pair)
+                throttle.release(key, by_client)
                 user_throttle.succeeded(user, by_user)
                 session = store.create(username, feueron, reserved=True)
                 # the reservations hold until the evicted browser contexts are closed,
@@ -380,7 +413,7 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
                 ctx["notice"], status = "Du darfst diese Person in feueron nicht sehen.", 403
             except FeueronUnavailable:
                 ctx["notice"], status = "feueron ist gerade nicht erreichbar.", 502
-        ctx["today"] = dt.date.today()
+        ctx["today"] = localtime.today()
         return render(request, "person.html", status, **ctx)
 
     # --- Dienstbericht ----------------------------------------------------------
@@ -397,8 +430,8 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         topics, members = await session.feueron.report_abteilung(abteilung)
         known = {c.value for c in options.abteilungen}
         seen = {m.id for m in members}
-        groups = []
-        staff = None
+        groups: list[tuple[str, tuple[Member, ...]]] = []
+        staff: tuple[str, tuple[Member, ...]] | None = None
         if gruppe := staff_gruppe(abteilung):  # JF/KF: their Warte and Betreuer, always offered
             people = await session.feueron.report_gruppe(gruppe)
             staff = (gruppe, tuple(m for m in people if m.id not in seen))
@@ -416,7 +449,7 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
                 + tuple(m for _, g in groups for m in g)}
 
     def report_page(request: Request, session: AppSession, status: int = 200, **ctx) -> HTMLResponse:
-        base = {"session": session, "options": None, "topics": (), "members": (), "errors": {},
+        base: dict[str, Any] = {"session": session, "options": None, "topics": (), "members": (), "errors": {},
                 "extra_groups": [], "staff_group": None, "roles": (), "abteilung": "",
                 "values": {}, "chosen": {"fahrzeug": set(), "person": set()}, "notice": None,
                 "error": None, "restored": False, "fresh": False,
@@ -434,16 +467,21 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
     @app.get("/dienstbericht/neu")
     async def report_form(request: Request) -> Response:
         session = await current_session(request)
+        job = session.report_job
+        if job and not job.finished:  # one report at a time; and the page lock is busy for minutes
+            return RedirectResponse("/dienstbericht/fortschritt", status_code=303)
         try:
             ctx = await report_context(session)
         except (AccessDenied, FeueronUnavailable) as exc:
             notice, status = report_notice(exc)
             return report_page(request, session, status, notice=notice)
         options = ctx["options"]
-        values = {"datum": dt.date.today().isoformat(), "verfasser": options.verfasser,
+        values = {"datum": localtime.today().isoformat(), "verfasser": options.verfasser,
                   "abteilung": ctx["abteilung"]}
-        # fresh: report.js may fill in a draft this user left on the device
-        return report_page(request, session, values=values, fresh=True, **ctx)
+        # fresh: report.js may fill in a draft this user left on the device. Unless it is the
+        # draft of the report entered last (its result page may never have been opened).
+        sent = job.token if job and job.result is not None else None
+        return report_page(request, session, values=values, fresh=True, sent_token=sent, **ctx)
 
     @app.get("/dienstbericht/abteilung")
     async def report_abteilung(request: Request, abteilung: str = "") -> Response:
@@ -516,8 +554,12 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         except (AccessDenied, FeueronUnavailable) as exc:
             notice, status = report_notice(exc)
             return report_page(request, session, status, notice=notice)
-        return report_page(request, session, values=sent.values, chosen=sent.chosen,
-                           restored=True, **ctx)
+        # a draft whose report was sent, but whose outcome the phone never got
+        # (feueron's session ended meanwhile, or the server restarted)
+        error = SENT_UNKNOWN if sent.get("entwurf_gesendet") == "1" else None
+        values = {k: v for k, v in sent.values.items() if k != "entwurf_gesendet"}
+        return report_page(request, session, values=values, chosen=sent.chosen,
+                           restored=True, error=error, **ctx)
 
     def already_sent(request: Request, session: AppSession, token: str) -> HTMLResponse:
         # sent_token: the phone removes this form's draft (the report went to feueron)

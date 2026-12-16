@@ -18,6 +18,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
 
+from .. import localtime
 from .sections import Section
 
 MAX_RESULTS = 50
@@ -60,7 +61,7 @@ def search_terms(query: str) -> list[str]:
     # never build more than needed: 2^n combinations for a long query would block everyone
     all_choices = itertools.product(*[(d, _DIGRAPHS[d]) for d in digraphs])
     for choice in itertools.islice(all_choices, MAX_VARIANTS):
-        combos.append(parts[0] + "".join(c + p for c, p in zip(choice, parts[1:])))
+        combos.append(parts[0] + "".join(c + p for c, p in zip(choice, parts[1:], strict=True)))
     return list(dict.fromkeys(c for c in [word, *combos] if len(c) >= 2))[:MAX_VARIANTS]
 
 
@@ -170,7 +171,7 @@ class PersonDetail:
     def age(self, today: dt.date | None = None) -> int | None:
         if not self.geburtsdatum:
             return None
-        today = today or dt.date.today()
+        today = today or localtime.today()
         b = self.geburtsdatum
         return today.year - b.year - ((today.month, today.day) < (b.month, b.day))
 
@@ -219,7 +220,7 @@ def _personal_facts(data: dict) -> tuple[tuple[str, str], ...]:
     facts = []
     for key, label in _PERSONAL:
         raw = data.get(key)
-        text = _GENDER.get(raw, "") if key == "geschlecht" else format_value(raw)
+        text = _GENDER.get(str(raw), "") if key == "geschlecht" else format_value(raw)
         if text:
             facts.append((label, text))
     reach = data.get("erreichbarkeiten") or {}

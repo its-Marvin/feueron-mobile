@@ -1,6 +1,9 @@
+{# Polled every 2 s; only the content is swapped (hx-select), and only a changed step is
+   announced to screen readers (report.js copies it into #fortschritt-ansage). #}
 <section class="card section stack progress-card" id="fortschritt"
-         hx-get="/dienstbericht/fortschritt" hx-trigger="every 2s" hx-swap="outerHTML">
-  <p class="status" role="status">{{ job.text }} …</p>
+         hx-get="/dienstbericht/fortschritt" hx-trigger="every 2s" hx-swap="innerHTML"
+         hx-select="#fortschritt > *">
+  <p class="status">{{ job.text }} …</p>
   <progress max="{{ job.total }}" value="{{ job.done }}">{{ job.percent }} %</progress>
   <p class="muted">Schritt {{ job.done }} von {{ job.total }}</p>
 </section>

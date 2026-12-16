@@ -12,7 +12,7 @@ from feueron_mobile.security import (
 from feueron_mobile.sessions import SessionStore
 
 from .conftest import csrf_from, login
-from .fakes import FakeSession
+from .fakes import GOOD_PASS, GOOD_USER, FakeSession
 
 
 def test_security_headers_on_pages(client):
@@ -69,7 +69,8 @@ class Clock:
 def test_throttle_window_slides():
     clock = Clock()
     t = LoginThrottle(2, 60, clock)
-    t.fail("ip"); t.fail("ip")
+    t.fail("ip")
+    t.fail("ip")
     assert t.blocked("ip")
     clock.t += 61
     assert not t.blocked("ip")
@@ -185,7 +186,8 @@ def test_in_flight_counts_per_key():
     assert f.acquire("a") and not f.acquire("a") and f.acquire("b")
     f.release("a")
     assert f.acquire("a")
-    f.release("a"); f.release("a")  # one release too many does no harm
+    f.release("a")
+    f.release("a")  # one release too many does no harm
     assert f.acquire("a")
 
 
@@ -234,3 +236,125 @@ def test_access_log_drops_query_string():
     assert DropQueryString().filter(record)
     assert "Mustermann" not in record.getMessage()
     assert '"GET /personen/suche HTTP/1.1" 200' in record.getMessage()
+
+
+def test_hsts_only_when_cookies_are_secure(gateway):
+    from fastapi.testclient import TestClient
+
+    from feueron_mobile.app import create_app
+    for secure, base in ((True, "https://testserver"), (False, "http://testserver")):
+        app = create_app(Settings(feueron_organisation="Musterstadt, FF", cookie_secure=secure),
+                         gateway)
+        with TestClient(app, base_url=base) as c:
+            r = c.get("/login")
+        assert ("strict-transport-security" in r.headers) is secure
+
+
+def test_oversized_login_body_is_refused_before_parsing(client, gateway):
+    page = client.get("/login")
+    r = client.post("/login", data={"username": GOOD_USER, "password": "x" * 20_000,
+                                    "csrf_token": csrf_from(page.text)})
+    assert r.status_code == 413 and "x" * 20 not in r.text
+    assert r.headers["content-security-policy"]  # still with the security headers
+    assert gateway.login_calls == 0
+
+
+def test_streamed_body_without_length_is_counted(client, gateway):
+    page = client.get("/login")
+
+    def chunks():
+        yield f"csrf_token={csrf_from(page.text)}&username={GOOD_USER}&password=".encode()
+        for _ in range(40):
+            yield b"x" * 1024
+    r = client.post("/login", content=chunks(),
+                    headers={"content-type": "application/x-www-form-urlencoded"})
+    assert r.status_code == 413
+    assert gateway.login_calls == 0
+
+
+def test_multipart_and_other_bodies_are_refused(client, gateway):
+    page = client.get("/login")
+    token = csrf_from(page.text)
+    r = client.post("/login", data={"username": GOOD_USER, "password": GOOD_PASS,
+                                    "csrf_token": token},
+                    files={"upload": ("a.bin", b"\0" * 100)})
+    assert r.status_code == 415
+    r = client.post("/login", json={"username": GOOD_USER})
+    assert r.status_code == 415
+    assert gateway.login_calls == 0
+
+
+def test_report_form_may_be_larger(client):
+    login(client)
+    page = client.get("/personen")
+    big = {"csrf_token": csrf_from(page.text), "kurzbericht": "x" * 100_000}
+    r = client.post("/dienstbericht", data=big)
+    assert r.status_code != 413
+    r = client.post("/dienstbericht", data={**big, "kurzbericht": "x" * 600_000})
+    assert r.status_code == 413
+
+
+def test_untrusted_proxy_is_reported_once(caplog):
+    import httpx
+
+    from feueron_mobile.security import UntrustedProxyWarning
+
+    async def ok(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    mw = UntrustedProxyWarning(ok)
+
+    async def run(peer, xff):
+        t = httpx.ASGITransport(app=mw, client=(peer, 1))
+        async with httpx.AsyncClient(transport=t, base_url="http://t") as c:
+            await c.get("/", headers={"x-forwarded-for": xff} if xff else {})
+
+    caplog.set_level("WARNING", logger="feueron_mobile.security")
+    asyncio.run(run("172.17.0.1", "203.0.113.7"))  # proxy not trusted: peer kept
+    asyncio.run(run("172.17.0.1", "203.0.113.8"))
+    asyncio.run(run("203.0.113.9", "203.0.113.9"))  # trusted: uvicorn took the forwarded one
+    asyncio.run(run("10.0.0.1", None))
+    warnings = [r for r in caplog.records if "FM_TRUSTED_PROXIES" in r.getMessage()]
+    assert len(warnings) == 1 and "172.17.0.1" in warnings[0].getMessage()
+
+
+def test_session_entering_a_report_ends_only_after_its_job():
+    from feueron_mobile.sessions import ReportJob
+
+    async def run():
+        clock = Clock()
+        store = SessionStore(Settings(max_sessions_per_user=2), clock)
+        release = asyncio.Event()
+
+        async def job_body():
+            await release.wait()
+
+        busy = store.create("max", FakeSession())
+        busy.report_job = ReportJob(draft=None, form={})
+        busy.report_job.task = asyncio.create_task(job_body())
+        clock.t += 1
+        idle = store.create("max", FakeSession())
+        clock.t += 1
+        newest = store.create("max", FakeSession())
+        assert await store.limit_user(newest) == 1
+        # the idle session went first, although the busy one is older
+        assert idle.feueron.closed and not busy.feueron.closed
+        clock.t += 1
+        newer = store.create("max", FakeSession())
+        assert await store.limit_user(newer) == 1
+        assert newest.feueron.closed and await store.get(busy.id) is busy  # busy still goes last
+        store._settings = Settings(max_sessions_per_user=1)
+        clock.t += 1
+        last = store.create("max", FakeSession())
+        assert await store.limit_user(last) == 2
+        # the busy one is ended but its report goes on; it closes once the job is done
+        assert newer.feueron.closed
+        assert await store.get(busy.id) is None and not busy.feueron.closed
+        assert not busy.report_job.task.done()
+        release.set()
+        await asyncio.sleep(0.01)
+        assert busy.feueron.closed and busy.report_job.task.done()
+        assert not busy.report_job.task.cancelled()
+        assert len(store) == 1
+    asyncio.run(run())

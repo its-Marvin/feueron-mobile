@@ -21,7 +21,7 @@
   {% else %}
   <dl class="facts">
     <dt>Dienst</dt><dd>{{ draft.topic.dienstart }} – {{ draft.topic.thema }}</dd>
-    <dt>Zeit</dt><dd>{{ draft.beginn.strftime("%d.%m.%Y %H:%M") }} – {{ draft.ende.strftime("%H:%M") }}</dd>
+    <dt>Zeit</dt><dd>{{ draft.beginn.strftime("%d.%m.%Y %H:%M") }} – {{ draft.ende.strftime("%H:%M" if draft.ende.date() == draft.beginn.date() else "%d.%m.%Y %H:%M") }}</dd>
     <dt>Abteilung</dt><dd>{{ draft.abteilung }}</dd>
     {% if draft.vehicles %}<dt>Fahrzeuge</dt><dd>{{ draft.vehicles|length }}</dd>{% endif %}
     <dt>Personen</dt><dd>{{ draft.persons|length }}</dd>

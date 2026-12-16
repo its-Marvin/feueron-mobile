@@ -90,6 +90,17 @@ Requirements from the owner: **no Java**, tests and README required. Security is
   (Tätigkeit "Einsatzübung unter Atemschutz" / "jährliche Belastungsübung (AS-ÜS)"). G26.3 and
   Einweisungsfahrt are the Tauglichkeit only.
 
+## Decisions (2026-12-16, review findings)
+
+- Owner chose to fix all findings of FINDINGS.md except the big refactors (splitting `create_app()`,
+  `client.py`, `dienstbericht.py`). SEC-10 (drafts expire only where `report.js` runs) stays as it is.
+- Shared addresses (station Wi-Fi, carrier NAT): failed logins counted strictly per client + username (5),
+  loosely per client (30); 3 logins at a time per client. A success never clears the client's count.
+- The lock of an account after 10 failures from anywhere stays and is not documented further: feueron
+  locks the account itself after too many failures (owner).
+- Person page: short per-session cache and sections loaded lazily. A report longer than 12 h is an error.
+- CI: ruff + mypy (not strict); a weekly job checks the vendored htmx version.
+
 ## Rules that must not break
 
 - Never store, log or echo feueron credentials. Never commit `.discovery/` (personal data).

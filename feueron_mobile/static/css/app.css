@@ -94,6 +94,11 @@ button { font: inherit; cursor: pointer; min-height: var(--tap); border-radius: 
 .search input { flex: 1; }
 #results { transition: opacity .15s; }
 #results.htmx-request { opacity: .5; }
+/* while the Abteilung's people load, ticks in the old list would be lost: no input there */
+.loading { display: none; color: var(--muted); font-style: italic; }
+#bericht.htmx-request .loading-abteilung, #personen.htmx-request .loading-weitere { display: block; }
+#bericht.htmx-request #personen, #bericht.htmx-request #thema-feld { opacity: .5; pointer-events: none; }
+form[aria-busy="true"] button[type="submit"] { cursor: progress; }
 
 .list { list-style: none; margin: 0; padding: 0; background: var(--surface);
         border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
@@ -221,6 +226,10 @@ textarea { resize: vertical; line-height: 1.4; }
 .people .person:not(:has(option[value="A"]:checked, option[value="B"]:checked,
   option[value="AGT_UEBUNG"]:checked, option[value="AGT_STRECKE"]:checked)) .vn { display: none; }
 .extra-group h3 { font-size: .95rem; margin: .75rem 0 .25rem; }
+.people .person[hidden], .people-tools[hidden] { display: none; }
+.people-tools { display: flex; gap: .75rem; align-items: center; }
+.people-tools input { flex: 1 1 auto; min-width: 0; }
+.people-tools .selected { flex: none; color: var(--muted); font-size: .9rem; }
 .btn-block { width: 100%; }
 .btn-link { display: inline-flex; justify-content: center; align-items: center; min-height: var(--tap);
             border-radius: 10px; text-decoration: none; }
@@ -235,6 +244,8 @@ textarea { resize: vertical; line-height: 1.4; }
 .modules .module + .module { border-top: 1px solid var(--border); padding-top: .75rem; margin-top: .75rem; }
 
 /* --- progress while a report is entered ------------------------------------- */
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden;
+           clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 .progress-card progress { width: 100%; height: 1rem; accent-color: var(--red); }
 .progress-card .status { font-weight: 600; margin: 0; }
 

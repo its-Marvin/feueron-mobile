@@ -10,7 +10,6 @@ import asyncio
 import dataclasses
 import datetime as dt
 import html
-import json
 import threading
 import urllib.parse
 from http.server import ThreadingHTTPServer

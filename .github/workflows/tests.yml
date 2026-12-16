@@ -43,6 +43,10 @@ jobs:
       - run: pip install -e ".[dev]"
       # Chromium for the Playwright tests against the local fake feueron server
       - run: python -m playwright install --with-deps chromium
-      - run: python -m pytest -q
+      - run: python -m pytest -q --cov=feueron_mobile --cov-branch --cov-report=term --cov-fail-under=92
       - name: Static security analysis
         run: bandit -q -r feueron_mobile
+      - name: Lint
+        run: ruff check .
+      - name: Type check
+        run: mypy
