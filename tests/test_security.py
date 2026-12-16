@@ -358,3 +358,52 @@ def test_session_entering_a_report_ends_only_after_its_job():
         assert not busy.report_job.task.cancelled()
         assert len(store) == 1
     asyncio.run(run())
+
+
+def test_janitor_purges_expired_sessions_and_closing_errors_do_not_break_it():
+    async def run():
+        clock = Clock()
+        store = SessionStore(Settings(session_idle_minutes=1), clock)
+        stale = store.create("max", FakeSession())
+        broken = store.create("anna", FakeSession())
+
+        async def fails():
+            raise RuntimeError("context already gone")
+        broken.feueron.close = fails
+        clock.t += 120
+        fresh = store.create("erika", FakeSession())
+        janitor = asyncio.create_task(store.run_janitor(interval=0.01))
+        for _ in range(100):
+            if len(store) == 1:
+                break
+            await asyncio.sleep(0.01)
+        janitor.cancel()
+        assert stale.feueron.closed and await store.get(fresh.id) is fresh
+        await store.destroy("unknown")  # nothing to do
+        await store.close_all()
+        assert fresh.feueron.closed and len(store) == 0
+    asyncio.run(run())
+
+
+def test_session_store_refuses_beyond_its_capacity():
+    from feueron_mobile.sessions import SessionLimitReached
+    store = SessionStore(Settings(max_sessions=1))
+    store.create("max", FakeSession())
+    try:
+        store.create("anna", FakeSession())
+    except SessionLimitReached:
+        pass
+    else:
+        raise AssertionError("expected SessionLimitReached")
+
+
+def test_main_runs_uvicorn_behind_trusted_proxies_only(monkeypatch):
+    import feueron_mobile.__main__ as entry
+    seen = {}
+    monkeypatch.setattr(entry.uvicorn, "run", lambda app, **kw: seen.update(app=app, **kw))
+    monkeypatch.setenv("FM_TRUSTED_PROXIES", "172.17.0.1")
+    monkeypatch.setenv("FM_PORT", "9000")
+    entry.main()
+    assert seen["app"] == "feueron_mobile.app:create_app" and seen["factory"] is True
+    assert seen["forwarded_allow_ips"] == "172.17.0.1" and seen["port"] == 9000
+    assert seen["server_header"] is False
