@@ -108,6 +108,38 @@ ENTRY_LERNEINHEIT = "selectedPersonLerneinheitArt"
 ENTRY_TRAINER = "selectedPersonAusbildungsleiterId"
 ENTRY_ROLE = "ausbilderTaetigkeit"
 ENTRY_PREPARATION = "dauerVorNachbereitung"
+# "Erlangte Tauglichkeit" for several entries at once: the Personen page's bulk change
+# (verified 2026-12-15, attended): "doit" with the function, the Tauglichkeit, its status
+# and the ticked entries. The grid then lists it as "erlangteTauglichkeit" (feueron's label).
+# The options of BULK_TAUGLICHKEIT (value = id, text = label) exist only on this page.
+# UNVERIFIED: that the bulk form's other fields (Tätigkeit, Modul, ...) stay untouched for
+# Ausbilder entries; the app compares the entries before and after.
+BULK_FUNCTION = "selectedFunction"
+BULK_TAUGLICHKEIT_FUNCTION = "erlangteTauglichkeiten"
+BULK_TAUGLICHKEIT = "selectedMenuTauglichkeitIdListEdit"
+BULK_TAUGLICHKEIT_STATUS = "tauglichkeitVoraussetzungenStatusListEdit"
+BULK_TAUGLICHKEIT_DONE = "ERFUELLT"
+BULK_ENTRIES = "recordListModel.selectedItems"
+BULK_SUBMIT = "doit"
+# A Tauglichkeit for one entry (verified 2026-12-15, attended): after "change", choosing it
+# reloads the page ("submitName" = the field's name), then "save" with its status.
+# "unterAs" (hidden "true"/"false", the grid shows "Ja") puts the entry on the report's
+# Atemschutz page; feueron then lists it there without Tätigkeit and minutes.
+ENTRY_TAUGLICHKEIT = "selectedMenuTauglichkeitIdSingleEdit"
+ENTRY_TAUGLICHKEIT_STATUS = "tauglichkeitVoraussetzungenStatusSingleEdit"
+ENTRY_UNDER_AS = "unterAs"
+
+# The report's Atemschutz page (verified 2026-12-15, attended): "as" on DBU_MANNS opens it,
+# "manns" goes back. Grid JSON {totalrows, rows: [{id, person ("Nachname, Vorname"),
+# einsUaMin, tatigkeit, ...}]} with PICK_LIST_PARAMS. An entry is edited like a person
+# entry (GET ?action=select&id=, "change", "save"); date and time come preset from the report.
+DBU_AS = "/ea-standard-Dbu-As.do"
+DBU_AS_LIST_PARAMS = PICK_LIST_PARAMS
+AS_MINUTES = "einsUaMin"
+AS_TAETIGKEIT = "tatigkeit"  # option value = its text
+AS_STATUS = "tauglichkeitVoraussetzungenStatus"
+AS_UEBUNG = "Einsatzübung unter Atemschutz"
+AS_BELASTUNG = "jährliche Belastungsübung (AS-ÜS)"  # UNVERIFIED: chosen, not yet saved once
 # UNVERIFIED: how feueron shows validation errors in the Dienstbuch forms. A
 # step that does not reach the expected page counts as failed; this text, if
 # present, is shown as the reason.

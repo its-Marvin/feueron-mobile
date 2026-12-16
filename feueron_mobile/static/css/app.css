@@ -218,7 +218,8 @@ textarea { resize: vertical; line-height: 1.4; }
 .people .field-error { flex-basis: 100%; }
 /* Rolle only for people who took part; the time only for Ausbilder and Betreuer. */
 .people .person:not(:has(input[type="checkbox"]:checked)) .role { display: none; }
-.people .person:not(:has(option[value="A"]:checked, option[value="B"]:checked)) .vn { display: none; }
+.people .person:not(:has(option[value="A"]:checked, option[value="B"]:checked,
+  option[value="AGT_UEBUNG"]:checked, option[value="AGT_STRECKE"]:checked)) .vn { display: none; }
 .extra-group h3 { font-size: .95rem; margin: .75rem 0 .25rem; }
 .btn-block { width: 100%; }
 .btn-link { display: inline-flex; justify-content: center; align-items: center; min-height: var(--tap);

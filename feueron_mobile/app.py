@@ -34,6 +34,7 @@ from .feueron.dienstbericht import (
     MODULE_MINUTES,
     MODULES_MAX,
     TEXT_MAX,
+    Choice,
     ReportOptions,
     has_modules,
     roles_for,
@@ -132,8 +133,10 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
     app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
     templates = Jinja2Templates(directory=BASE_DIR / "templates")
     templates.env.filters["date_de"] = lambda d: d.strftime("%d.%m.%Y") if isinstance(d, dt.date) else ""
+    tauglichkeiten = tuple(Choice(value, label) for value, label in settings.tauglichkeiten)
     templates.env.globals.update(has_modules=has_modules, MODULES_MAX=MODULES_MAX,
-                                 MODULE_MINUTES=MODULE_MINUTES, static_url=static_url)
+                                 MODULE_MINUTES=MODULE_MINUTES, static_url=static_url,
+                                 TAUGLICHKEITEN=tauglichkeiten)
     app.state.store = store
     app.state.throttle = throttle
     app.state.user_throttle = user_throttle
@@ -542,7 +545,7 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
             notice, status = report_notice(exc)
             return report_page(request, session, status, notice=notice)
         draft, errors = validate_draft(get, getlist, ctx["options"], ctx["topics"],
-                                       ctx["all_members"])
+                                       ctx["all_members"], tauglichkeiten=tauglichkeiten)
         if not session.has_report_token(token):
             # never sent, but too old (more forms were opened since) or from another session:
             # the form again with a new token; the draft on the phone stays

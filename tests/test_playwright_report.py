@@ -18,8 +18,11 @@ from http.server import ThreadingHTTPServer
 import pytest
 
 from feueron_mobile.feueron.dienstbericht import (
+    PERSON_TAUGLICHKEITEN,
+    Choice,
     Member,
     ModuleSlot,
+    PersonTauglichkeit,
     ReportDraft,
     Staff,
     Topic,
@@ -39,6 +42,12 @@ PEOPLE = {"11": ("Mustermann", "Max", "Einsatzabteilung FF"),
 GRUPPE = {"JFW und Betreuer/innen": ("11", "21")}
 MODULES = {"1": "MGA - 1.1 Organisation der Feuerwehr", "13": "MGA - 5.1 Erste Hilfe"}
 FUNKTION = {"": "Teilnehmer", "A": "Ausbilder/Leiter", "B": "Betreuer"}
+TAUGLICHKEITEN = {"53": "Unterweisung UVV Feuerwehren", "1035": "Einweisungsfahrt",
+                  "25": "Einsatzübung unter Atemschutz",
+                  "1761": "Eignungsuntersuchung von Atemschutzgeräteträgern",
+                  "42": "jährliche Belastungsübung (AS-ÜS)"}
+AS_TAETIGKEITEN = ["", "Einsatzübung unter Atemschutz", "jährliche Belastungsübung (AS-ÜS)",
+                   "Unterweisung Atemschutz"]
 
 
 class W:
@@ -67,6 +76,10 @@ class W:
         cls.selected = ""
         cls.abt_filter = ""
         cls.gruppe_filter = ""
+        cls.bulk_clobbers = False  # True: the bulk change also resets the role (feared, not seen)
+        cls.as_entries: list[dict] = []  # the Atemschutz page's entries
+        cls.as_selected = ""
+        cls.as_refuse = False  # True: saves on the Atemschutz page don't take
 
 
 def _read_row(label: str, *values: str) -> str:
@@ -112,7 +125,25 @@ class FakeDienstbuch(FakeFeueron):
         return self._html(_form("ea-standard-Dbu-Manns.do",
             '<input type="hidden" name="selectionIds" value="">'
             + _select("selectedTaetigkeit", ["T", "B"])
+            + _select("selectedFunction", ["", "zeiten", "erlangteTauglichkeiten"])
+            + '<select name="selectedMenuTauglichkeitIdListEdit"><option value=""></option>'
+            + "".join(f'<option value="{k}">{v}</option>' for k, v in TAUGLICHKEITEN.items())
+            + '</select>'
+            + _select("tauglichkeitVoraussetzungenStatusListEdit", ["", "ERFUELLT", "NICHT_ERFUELLT"])
+            + '<input type="hidden" name="recordListModel.selectedItems" value="">'
+            + '<select name="selectedMenuTauglichkeitIdSingleEdit"><option value=""></option>'
+            + "".join(f'<option value="{k}">{v}</option>' for k, v in TAUGLICHKEITEN.items())
+            + '</select>'
+            + _select("tauglichkeitVoraussetzungenStatusSingleEdit", ["", "ERFUELLT"])
+            + '<input type="hidden" name="unterAs" value="false">'
             + f'<select name="selectedAusbildungsleiterId"><option value=""></option>{entries}</select>'))
+
+    def _as_page(self):
+        return self._html(_form("ea-standard-Dbu-As.do",
+            '<input type="text" name="einsUaDat.date" value="14.12.2026">'
+            '<input type="text" name="einsUaMin" value="">'
+            + _select("tatigkeit", AS_TAETIGKEITEN)
+            + _select("tauglichkeitVoraussetzungenStatus", ["ERFUELLT", "NICHT_ERFUELLT"])))
 
     def _entry(self) -> dict:
         return next(e for e in W.entries if e["id"] == W.selected)
@@ -121,6 +152,12 @@ class FakeDienstbuch(FakeFeueron):
         entry = self._entry()
         if entry["id"] in W.refuse:
             return
+        if "pending_taugl" in entry and form.get("tauglichkeitVoraussetzungenStatusSingleEdit") == "ERFUELLT":
+            entry["taugl"] = entry.pop("pending_taugl")
+        if form.get("unterAs") == "true" and not entry.get("as"):
+            entry["as"] = True  # feueron lists the entry on the Atemschutz page, still empty
+            W.as_entries.append({"id": str(500000 + len(W.as_entries)), "label": entry["label"],
+                                 "min": "", "taet": ""})
         if "pending_role" in entry:
             entry["role"] = entry.pop("pending_role")
         if "dauerVorNachbereitung" in form:
@@ -170,11 +207,22 @@ class FakeDienstbuch(FakeFeueron):
             if q.get("submitName") == "listdata.data":  # the grid of person entries
                 rows = [{"id": e["id"], "person": e["label"], "funktion": FUNKTION[e["role"]],
                          "lerneinheiten": f'{MODULES[e["modul"]]}: {e["art"].title()}' if e["modul"] else "",
-                         "zeiten": e["zeiten"], "dauerVorNachbereitung": e["vn"]} for e in W.entries]
+                         "zeiten": e["zeiten"], "dauerVorNachbereitung": e["vn"],
+                         "unterAs": "Ja" if e.get("as") else "Nein",
+                         **({"erlangteTauglichkeit": TAUGLICHKEITEN[e["taugl"]]} if e.get("taugl") else {})}
+                        for e in W.entries]
                 return self._json({"totalrows": len(rows), "rows": rows})
             if q.get("action") == "select":
                 W.selected = q.get("id", "")
             return self._manns_page()
+        if name == "ea-standard-Dbu-As.do":
+            if q.get("submitName") == "listdata.data":
+                rows = [{"id": a["id"], "person": a["label"], "einsUaMin": a["min"],
+                         "tatigkeit": a["taet"]} for a in W.as_entries]
+                return self._json({"totalrows": len(rows), "rows": rows})
+            if q.get("action") == "select":
+                W.as_selected = q.get("id", "")
+            return self._as_page()
         if name == "ea-standard-Dbu-Abschluss.do":
             return self._html(_form("ea-standard-Dbu-Abschluss.do",
                 '<textarea name="absBemerk"></textarea><textarea name="absVerlauf"></textarea>'
@@ -257,15 +305,35 @@ class FakeDienstbuch(FakeFeueron):
                                       "leiter": ""})
             if sub == "change":
                 W.edit_steps = set()
+            if sub == "selectedMenuTauglichkeitIdSingleEdit":
+                self._entry()["pending_taugl"] = form[sub]
+            if sub == "as":
+                return self._redirect("/feueron/ea-standard-Dbu-As.do")
             if sub in ("zeitHerkunft", "ausbilderTaetigkeit", "selectedPersonAusbildungsmodulId"):
                 W.edit_steps.add(sub)
                 if sub == "ausbilderTaetigkeit":  # the old way (no modules) saves only the time
                     self._entry()["pending_role"] = form["ausbilderTaetigkeit"]
             if sub == "save":
                 self._save_entry(form)
+            if sub == "doit" and form.get("selectedFunction") == "erlangteTauglichkeiten":
+                assert form["tauglichkeitVoraussetzungenStatusListEdit"] == "ERFUELLT"
+                ids = form["recordListModel.selectedItems"].split(",")
+                for e in W.entries:
+                    if e["id"] in ids:
+                        e["taugl"] = form["selectedMenuTauglichkeitIdListEdit"]
+                        if W.bulk_clobbers:
+                            e["role"] = ""
             if sub == "abschluss":
                 return self._redirect("/feueron/ea-standard-Dbu-Abschluss.do?x=1")
             return self._manns_page()
+        if name == "ea-standard-Dbu-As.do":
+            if sub == "manns":
+                return self._redirect("/feueron/ea-standard-Dbu-Manns.do")
+            if sub == "save" and not W.as_refuse:
+                assert form["tauglichkeitVoraussetzungenStatus"] == "ERFUELLT"
+                a = next(a for a in W.as_entries if a["id"] == W.as_selected)
+                a.update(min=form["einsUaMin"], taet=form["tatigkeit"])
+            return self._as_page()
         if name == "ea-standard-Dbu-Abschluss.do":
             return self._redirect("/feueron/ea-standard-Dbu-Abschluss.do")
         if name == "simple-pv-search.do" and sub == "do_search":
@@ -655,3 +723,121 @@ def test_namesake_of_the_trainer_is_still_added(wizard):
 
     asyncio.run(_with_gateway(_settings(wizard), run))
     assert _post("ea-standard-Dbu-Manns.do", "search-selection")["selectionIds"] == "12,13"
+
+
+UVV = Choice("53", "UVV")
+
+
+def _tauglichkeiten():
+    return {e["id"]: e.get("taugl", "") for e in W.entries}
+
+
+def test_tauglichkeit_goes_on_the_first_module_entries_only(ea):
+    result, progress = _entered(dataclasses.replace(EA_DRAFT, tauglichkeit=UVV))
+    assert result.missing == ()
+    assert _tauglichkeiten() == {"1011": "53", "1012": "53", "2011": "", "2012": ""}
+    bulk = [f for n, sub, f in W.posts if sub == "doit"]
+    assert [f["recordListModel.selectedItems"] for f in bulk] == ["1011,1012"]
+    assert [e[4] for e in _entries()] == ["A", "", "A", ""]  # roles untouched
+    assert _steps()[-2:] == [("ea-standard-Dbu-Manns.do", "abschluss"),
+                             ("ea-standard-Dbu-Abschluss.do", "ea-edit-end")]
+    done, total = progress[-1][1:]
+    assert done == total == 4 + 2 * 3 + 1
+    assert "Tauglichkeit (UVV) eintragen" in [t for t, _, _ in progress]
+
+
+def test_tauglichkeit_without_modules_reaches_everyone(wizard):
+    wizard_url[0] = wizard
+    result, _ = _entered(dataclasses.replace(DRAFT, tauglichkeit=UVV))
+    assert result.missing == ()
+    assert set(_tauglichkeiten().values()) == {"53"} and len(W.entries) == len(DRAFT.persons)
+
+
+def test_tauglichkeit_feueron_does_not_offer_is_missing(ea):
+    result, _ = _entered(dataclasses.replace(EA_DRAFT, tauglichkeit=Choice("99", "Gibt es nicht")))
+    assert result.missing == ("Tauglichkeit (Gibt es nicht)",)
+    assert not any(sub == "doit" for _, sub, _ in W.posts)
+    assert _steps()[-1] == ("ea-standard-Dbu-Abschluss.do", "ea-edit-end")  # the rest went on
+
+
+def test_tauglichkeit_that_changes_an_entry_is_reported(ea):
+    W.bulk_clobbers = True  # the bulk change also reset the Ausbilder's role
+    result, _ = _entered(dataclasses.replace(EA_DRAFT, tauglichkeit=UVV))
+    assert result.missing == ("Tauglichkeit: Mustermann, Max",)
+
+
+
+# --- Tauglichkeiten of single people (AGT Übung, G26.3, AGT Strecke) ------------
+
+AGT, G26, STRECKE, EINWEISUNG = PERSON_TAUGLICHKEITEN
+MAX, ERIKA = Member("11", "Max", "Mustermann"), Member("12", "Erika", "Musterfrau")
+OWN_DRAFT = dataclasses.replace(
+    EA_DRAFT, staff=(), persons=(MAX, ERIKA),
+    person_tauglichkeiten=(PersonTauglichkeit(MAX, AGT, "20"), PersonTauglichkeit(ERIKA, G26)))
+
+
+def _atemschutz():
+    return [(a["label"], a["min"], a["taet"]) for a in W.as_entries]
+
+
+def test_own_tauglichkeiten_go_on_the_first_entry_with_the_agt_time(ea):
+    result, progress = _entered(OWN_DRAFT)
+    assert result.missing == ()
+    assert _tauglichkeiten() == {"1011": "25", "1012": "1761", "2011": "", "2012": ""}
+    assert [e.get("as", False) for e in W.entries] == [True, False, False, False]
+    assert _atemschutz() == [("Mustermann, Max", "20", "Einsatzübung unter Atemschutz")]
+    assert [e[4] for e in _entries()] == ["", "", "", ""]  # both are Teilnehmer
+    # as the owner showed it: choose (feueron reloads), save; open again, save unter Atemschutz
+    steps = _steps()
+    first = steps.index(("ea-standard-Dbu-Manns.do", "selectedMenuTauglichkeitIdSingleEdit"))
+    assert steps[first:first + 4] == [
+        ("ea-standard-Dbu-Manns.do", "selectedMenuTauglichkeitIdSingleEdit"),
+        ("ea-standard-Dbu-Manns.do", "save"), ("ea-standard-Dbu-Manns.do", "change"),
+        ("ea-standard-Dbu-Manns.do", "save")]
+    assert _post("ea-standard-Dbu-Manns.do", "selectedMenuTauglichkeitIdSingleEdit")[
+        "selectedMenuTauglichkeitIdSingleEdit"] == "25"
+    assert steps[-6:] == [
+        ("ea-standard-Dbu-Manns.do", "as"), ("ea-standard-Dbu-As.do", "change"),
+        ("ea-standard-Dbu-As.do", "save"), ("ea-standard-Dbu-As.do", "manns"),
+        ("ea-standard-Dbu-Manns.do", "abschluss"), ("ea-standard-Dbu-Abschluss.do", "ea-edit-end")]
+    done, total = progress[-1][1:]
+    assert done == total == 4 + 2 * 3 + 2 + 1  # + one per person + Atemschutz
+    assert "AGT Übung Max Mustermann eintragen" in [t for t, _, _ in progress]
+
+
+def test_agt_strecke_without_modules(wizard):
+    wizard_url[0] = wizard
+    draft = dataclasses.replace(DRAFT, abteilung="Einsatzabteilung FF", staff=(), persons=(MAX,),
+                                person_tauglichkeiten=(PersonTauglichkeit(MAX, STRECKE, "45"),))
+    result, _ = _entered(draft)
+    assert result.missing == ()
+    assert _tauglichkeiten() == {"1011": "42"}
+    assert _atemschutz() == [("Mustermann, Max", "45", "jährliche Belastungsübung (AS-ÜS)")]
+
+
+def test_atemschutz_entry_that_does_not_take_is_missing(ea):
+    W.as_refuse = True
+    result, _ = _entered(OWN_DRAFT)
+    assert result.missing == ("Atemschutz: Max Mustermann",)
+    assert _tauglichkeiten()["1011"] == "25"
+    assert _steps()[-1] == ("ea-standard-Dbu-Abschluss.do", "ea-edit-end")  # the rest went on
+
+
+def test_own_tauglichkeit_feueron_does_not_offer_is_missing(ea):
+    unknown = dataclasses.replace(AGT, tauglichkeit="99")
+    draft = dataclasses.replace(OWN_DRAFT, person_tauglichkeiten=(
+        PersonTauglichkeit(MAX, unknown, "20"), PersonTauglichkeit(ERIKA, G26)))
+    result, _ = _entered(draft)
+    assert result.missing == ("AGT Übung Max Mustermann",)
+    assert _tauglichkeiten()["1012"] == "1761" and W.as_entries == []
+    assert not any(n == "ea-standard-Dbu-As.do" for n, _ in _steps())  # nobody to enter there
+    assert _steps()[-1] == ("ea-standard-Dbu-Abschluss.do", "ea-edit-end")
+
+
+def test_own_tauglichkeit_of_a_namesake_is_missing(ea):
+    twin = Member("13", "Erika", "Musterfrau")
+    draft = dataclasses.replace(OWN_DRAFT, persons=(MAX, ERIKA, twin),
+                                person_tauglichkeiten=(PersonTauglichkeit(ERIKA, G26),))
+    result, _ = _entered(draft)
+    assert result.missing == ("G26.3 Erika Musterfrau",)
+    assert set(_tauglichkeiten().values()) == {""}

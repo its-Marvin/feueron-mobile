@@ -24,6 +24,7 @@ services:
       FM_LOGIN_MAX_ATTEMPTS_PER_USER: ${FM_LOGIN_MAX_ATTEMPTS_PER_USER:-10}
       FM_LOGIN_WINDOW_SECONDS: ${FM_LOGIN_WINDOW_SECONDS:-900}
       FM_BROWSER_TIMEOUT_MS: ${FM_BROWSER_TIMEOUT_MS:-20000}
+      FM_TAUGLICHKEITEN: ${FM_TAUGLICHKEITEN:-}
     # reaps the Chromium child processes
     init: true
     # Chromium's shared memory; Docker's default of 64 MB is too small for several sessions

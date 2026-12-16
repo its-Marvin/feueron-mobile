@@ -65,6 +65,12 @@ session cap; no query strings in logs; image dependencies pinned with hashes).
 - [x] After a login the user returns to the page that needed it (direct links, expired sessions)
 - [x] An unsent report form survives a new login of the same account (kept on the device only)
 
+### Stage 8: Tauglichkeiten
+- [x] One general Tauglichkeit for everyone in a report (configured list, feueron's bulk change)
+- [x] Live test of the general Tauglichkeit against real feueron
+- [x] Tauglichkeiten of single people (AGT Übung with time under breathing apparatus, G26.3, AGT Strecke, Einweisungsfahrt)
+- [ ] Live test of the Tauglichkeiten of single people (AGT Strecke and G26.3 not yet saved once in feueron)
+
 ### Next
 - [x] Live test of the Dienstbericht against real feueron (2026-12-14, Einsatzabteilung)
 - [ ] Verify how feueron shows validation errors in the Dienstbuch (`SEL_DBU_ERRORS` is a guess)
