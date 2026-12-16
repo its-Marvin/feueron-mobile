@@ -9,7 +9,7 @@ from feueron_mobile.security import (
     client_key,
     username_key,
 )
-from feueron_mobile.sessions import SessionStore
+from feueron_mobile.sessions import ReportJob, SessionStore
 
 from .conftest import csrf_from, login
 from .fakes import GOOD_PASS, GOOD_USER, FakeSession
@@ -95,6 +95,31 @@ def test_session_idle_and_max_age():
             clock.t += 9 * 60
             await store.get(s2.id)
         assert await store.get(s2.id) is None and fs2.closed
+
+    asyncio.run(run())
+
+
+def test_session_entering_a_report_is_not_idle_but_still_ages():
+    async def run():
+        clock = Clock()
+        store = SessionStore(Settings(session_idle_minutes=10, session_max_hours=1), clock)
+        release = asyncio.Event()
+        s = store.create("max", FakeSession())
+        s.report_job = ReportJob(draft=None, form={})
+        s.report_job.task = asyncio.create_task(release.wait())
+        clock.t += 30 * 60  # nobody polls (phone locked, or the session is ending)
+        assert await store.purge_expired() == 0 and not s.feueron.closed
+        clock.t += 31 * 60  # beyond the maximum age: it goes, and its job with it
+        assert await store.purge_expired() == 1 and s.feueron.closed
+        assert s.report_job.task.cancelled()
+
+        s2 = store.create("max", FakeSession())
+        s2.report_job = ReportJob(draft=None, form={})
+        s2.report_job.task = asyncio.create_task(release.wait())
+        clock.t += 30 * 60
+        release.set()
+        await asyncio.sleep(0)
+        assert await store.purge_expired() == 1  # done: idle again like any other session
 
     asyncio.run(run())
 

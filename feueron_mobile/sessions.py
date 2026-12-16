@@ -42,6 +42,7 @@ class ReportJob:
     error: str = ""  # nothing (or unclear) was saved: the form comes back with this message
     notice: str = ""  # not allowed: the form comes back with this notice
     expired: bool = False  # feueron's session ended before the report was saved
+    uncertain: bool = False  # it may be in feueron although the step failed: check before sending again
     token: str = ""  # the form's one-time report token (its draft on the phone is removed by it)
     task: asyncio.Task | None = field(default=None, repr=False)
 
@@ -128,7 +129,9 @@ class SessionStore:
     def _expired(self, s: AppSession, now: float) -> bool:
         idle = self._settings.session_idle_minutes * 60
         max_age = self._settings.session_max_hours * 3600
-        return now - s.last_seen > idle or now - s.created > max_age
+        # A report being entered is never idle: stopped half way it would stay unfinished in
+        # feueron. Its session may also be ending (nobody polls it). The maximum age still holds.
+        return (now - s.last_seen > idle and not s.busy) or now - s.created > max_age
 
     def has_capacity(self) -> bool:
         return len(self._sessions) + self._pending < self._settings.max_sessions

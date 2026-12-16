@@ -23,6 +23,7 @@
       data-draft-owner="{{ draft_owner }}" data-draft="{{ 'restored' if restored else ('fresh' if fresh else '') }}">
   <input type="hidden" name="csrf_token" value="{{ session.csrf_token }}">
   <input type="hidden" name="report_token" value="{{ report_token }}">
+  {% if values.get("entwurf_gesendet") == "1" %}<input type="hidden" name="entwurf_gesendet" value="1">{% endif %}{# maybe in feueron already #}
 
   <section class="card section stack">
     <h2>Dienst{% if options.organisation %} · {{ options.organisation }}{% endif %}</h2>

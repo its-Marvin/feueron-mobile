@@ -556,8 +556,12 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
             return report_page(request, session, status, notice=notice)
         # a draft whose report was sent, but whose outcome the phone never got
         # (feueron's session ended meanwhile, or the server restarted)
-        error = SENT_UNKNOWN if sent.get("entwurf_gesendet") == "1" else None
+        # The form keeps the mark (entwurf_gesendet) until the draft is sent and its outcome known.
+        unknown = sent.get("entwurf_gesendet") == "1"
+        error = SENT_UNKNOWN if unknown else None
         values = {k: v for k, v in sent.values.items() if k != "entwurf_gesendet"}
+        if unknown:
+            values["entwurf_gesendet"] = "1"
         return report_page(request, session, values=values, chosen=sent.chosen,
                            restored=True, error=error, **ctx)
 
@@ -626,6 +630,7 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
             reason = f" feueron meldet: {exc.reason}" if exc.reason else ""
             job.error = "feueron hat den Bericht nicht gespeichert." + reason
         except FeueronUnavailable:
+            job.uncertain = True
             job.error = ("feueron hat nicht wie erwartet geantwortet. Bitte in feueron nachsehen, "
                          "ob der Bericht angelegt wurde, bevor du ihn noch einmal sendest.")
         except AccessDenied as exc:
@@ -635,6 +640,7 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         except Exception as exc:  # noqa: BLE001 - the job must always finish
             # only the type: a traceback could carry form values (names of people)
             log.error("entering a report failed: %s", type(exc).__name__)
+            job.uncertain = True
             job.error = ("Beim Eintragen ist ein Fehler aufgetreten. Bitte in feueron nachsehen, "
                          "ob der Bericht angelegt wurde, bevor du ihn noch einmal sendest.")
         finally:
@@ -692,7 +698,10 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
                                error=job.error or job.notice or None)
         if job.notice:
             return report_page(request, session, 403, notice=job.notice)
-        return report_page(request, session, 502, values=form["values"], chosen=form["chosen"],
+        values = dict(form["values"])
+        if job.uncertain:  # its draft keeps the mark, so a restore warns again
+            values["entwurf_gesendet"] = "1"
+        return report_page(request, session, 502, values=values, chosen=form["chosen"],
                            error=job.error, **ctx)
 
     return app

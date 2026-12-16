@@ -101,3 +101,81 @@ def test_fields_with_errors_are_marked_and_the_first_gets_focus(served):
             await browser.close()
 
     asyncio.run(run())
+
+
+async def _fill_valid(page):
+    await page.fill("input[name=datum]", "2026-12-13")
+    await page.fill("input[name=beginn]", "19:00")
+    await page.fill("input[name=ende]", "21:00")
+    await page.select_option("select[name=thema]", index=1)
+    await page.fill("textarea[name=kurzbericht]", "Leitern geübt")
+
+
+def test_enter_in_the_people_filter_does_not_send_the_report(served):
+    url, gateway = served
+
+    async def run():
+        async with async_playwright() as p:
+            browser, page, errors = await _open_form(p, url)
+            await _fill_valid(page)
+            await page.fill("#personen-filter", "muster")
+            await page.press("#personen-filter", "Enter")
+            await page.wait_for_timeout(300)
+            assert page.url.endswith("/dienstbericht/neu")
+            assert gateway.sessions[-1].reports == []
+            assert errors == []
+            await browser.close()
+
+    asyncio.run(run())
+
+
+DRAFT = """() => Object.keys(localStorage).filter(k => k.startsWith('feueron-mobil.entwurf.'))
+    .map(k => JSON.parse(localStorage.getItem(k)))"""
+
+
+def test_draft_is_marked_before_the_report_is_sent(served):
+    """A lost answer to the send must not leave the draft looking unsent."""
+    url, gateway = served
+
+    async def run():
+        async with async_playwright() as p:
+            browser, page, errors = await _open_form(p, url)
+            await _fill_valid(page)
+            await page.route("**/dienstbericht", lambda route: route.abort())  # the answer never comes
+            await page.click("#bericht button[type=submit]")
+            await page.wait_for_timeout(300)
+            await page.unroute("**/dienstbericht")
+            await page.goto(url + "/static/css/app.css")  # same origin, no report.js
+            drafts = await page.evaluate(DRAFT)
+            assert len(drafts) == 1 and drafts[0]["pending"] is True
+            # the form comes back (the answer was lost): it warns, and keeps warning
+            for _ in range(2):
+                await page.goto(url + "/dienstbericht/neu")
+                await page.wait_for_selector("#entwurf-verwerfen")
+                assert "bevor du ihn noch einmal sendest" in await page.text_content(".alert-error")
+                assert await page.input_value("textarea[name=kurzbericht]") == "Leitern geübt"
+                await page.wait_for_timeout(100)
+            assert gateway.sessions[-1].reports == []
+            assert errors == []
+            await browser.close()
+
+    asyncio.run(run())
+
+
+def test_draft_needing_corrections_is_not_marked(served):
+    url, _ = served
+
+    async def run():
+        async with async_playwright() as p:
+            browser, page, errors = await _open_form(p, url)
+            await _fill_valid(page)
+            await page.fill("input[name=ende]", "19:00")  # same as Beginn: the server refuses it
+            await page.click("#bericht button[type=submit]")
+            await page.wait_for_selector(".alert-error")
+            await page.wait_for_timeout(100)
+            drafts = await page.evaluate(DRAFT)
+            assert len(drafts) == 1 and drafts[0]["pending"] is False
+            assert errors == []
+            await browser.close()
+
+    asyncio.run(run())

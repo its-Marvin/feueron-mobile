@@ -195,7 +195,11 @@
     return keys;
   }
 
-  function saveDraft() {
+  // sending: the form is on its way to feueron. Its draft is marked (pending) before the
+  // request leaves, so a lost answer cannot make it look unsent. A page that comes back with
+  // the form (not saved, needs correcting) saves the draft again without the mark; when the
+  // outcome is unclear, the server keeps it in the form instead (entwurf_gesendet).
+  function saveDraft(sending) {
     var form = draftForm(), store = storage(), key = draftKey(form);
     if (!form || !store || !key) return;
     var entries = [];
@@ -206,7 +210,7 @@
     var token = form.elements.namedItem("report_token");
     try {
       store.setItem(key, JSON.stringify({ saved: Date.now(), entries: entries,
-                                          token: token ? token.value : "" }));
+                                          token: token ? token.value : "", pending: sending === true }));
     } catch (e) { /* storage full or blocked: the form still works */ }
   }
 
@@ -214,7 +218,7 @@
     var form = draftForm();
     if (!form || (e && e.target && e.target.form !== form)) return;
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(saveDraft, 400);
+    saveTimer = setTimeout(function () { saveDraft(false); }, 400);
   }
 
   function setupDraft() {
@@ -249,8 +253,12 @@
     }
     var form = draftForm(), key = draftKey(form);
     if (!form || !key) return;
-    form.addEventListener("submit", saveDraft);  // kept until the report is in feueron
-    if (form.getAttribute("data-draft") !== "fresh") saveDraft();  // shown with values: keep them
+    form.addEventListener("submit", function (e) {  // kept until the report is in feueron
+      if (e.defaultPrevented) return;  // a second tap (busy.js): nothing is sent
+      clearTimeout(saveTimer);
+      saveDraft(true);
+    });
+    if (form.getAttribute("data-draft") !== "fresh") saveDraft(false);  // shown with values: keep them
     var draft = form.getAttribute("data-draft") === "fresh" ? readDraft(store, key) : null;
     if (!draft || !draft.entries.length) return;
     // Fill the form in again: the server renders it with the draft's values.
@@ -266,12 +274,14 @@
       post.appendChild(input);
     };
     add("csrf_token", form.elements.namedItem("csrf_token").value);
-    if (draft.pending) add("entwurf_gesendet", "1");  // sent, outcome unknown: check feueron first
+    var marked = false;  // sent, outcome unknown: check feueron first
     draft.entries.forEach(function (e) {
       if (Array.isArray(e) && typeof e[0] === "string" && typeof e[1] === "string" && !NOT_KEPT[e[0]]) {
+        if (e[0] === "entwurf_gesendet") { if (marked) return; marked = true; }
         add(e[0], e[1]);
       }
     });
+    if (draft.pending && !marked) add("entwurf_gesendet", "1");
     document.body.appendChild(post);
     post.submit();
   }
@@ -292,6 +302,10 @@
   });
   document.addEventListener("input", function (e) {
     if (e.target && e.target.id === "personen-filter") filterPeople();
+  });
+  // The filter is inside the report form: Enter there must not send the report.
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Enter" && e.target && e.target.id === "personen-filter") e.preventDefault();
   });
   document.addEventListener("change", function (e) {
     if (e.target && e.target.name === "person") countPeople();

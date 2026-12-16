@@ -8,6 +8,9 @@ from .fakes import REPORT_TOPICS
 ABT = "Einsatzabteilung FF"
 
 
+MARK = '<input type="hidden" name="entwurf_gesendet" value="1">'
+
+
 def _form(client):
     page = client.get("/dienstbericht/neu")
     assert page.status_code == 200
@@ -503,4 +506,31 @@ def test_restored_draft_of_a_report_sent_without_known_outcome_warns(client):
     resp = client.post("/dienstbericht/entwurf", data={
         "csrf_token": data["csrf_token"], "kurzbericht": "Leitern geübt", "entwurf_gesendet": "1"})
     assert resp.status_code == 200 and "bevor du ihn noch einmal sendest" in resp.text
-    assert "Leitern geübt" in resp.text and "entwurf_gesendet" not in resp.text
+    assert "Leitern geübt" in resp.text
+    # the form keeps the mark: its draft, saved again from it, still warns after the next restore
+    assert MARK in resp.text
+
+
+def test_restored_draft_without_the_mark_has_none(client):
+    login(client)
+    _, data = _form(client)
+    resp = client.post("/dienstbericht/entwurf", data={"csrf_token": data["csrf_token"], "kurzbericht": "x"})
+    assert resp.status_code == 200 and MARK not in resp.text and "bevor du" not in resp.text
+
+
+def test_marked_form_keeps_the_mark_when_it_needs_correcting(client):
+    login(client)
+    _, data = _form(client)
+    resp = send(client, {**data, "entwurf_gesendet": "1", "beginn": ""})
+    assert resp.status_code == 422 and MARK in resp.text
+
+
+def test_unclear_outcome_marks_the_form_but_a_refused_one_does_not(client, gateway):
+    login(client)
+    gateway.sessions[0].report_outcome = "unavailable"
+    _, data = _form(client)
+    assert MARK in send(client, data).text
+    gateway.sessions[0].report_outcome = "not_saved"  # feueron said no: nothing to check there
+    _, data = _form(client)
+    resp = send(client, data)
+    assert resp.status_code == 502 and MARK not in resp.text
