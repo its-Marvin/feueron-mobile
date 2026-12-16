@@ -145,6 +145,15 @@ class Department:
 
 
 @dataclass(frozen=True)
+class PersonSections:
+    """A person's list sections (qualifications, courses, ...): loaded after the master data."""
+    #: all list sections with at least one entry, in page order
+    sections: tuple[Section, ...] = ()
+    #: titles of sections that could not be loaded (feueron error)
+    failed: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class PersonDetail:
     id: str
     name: str
@@ -163,10 +172,6 @@ class PersonDetail:
     personal_facts: tuple[tuple[str, str], ...] = ()
     #: "24.11.2026 von <editor>" if feueron reports it
     last_changed: str = ""
-    #: all list sections with at least one entry, in page order
-    sections: tuple[Section, ...] = ()
-    #: titles of sections that could not be loaded (feueron error)
-    failed_sections: tuple[str, ...] = ()
 
     def age(self, today: dt.date | None = None) -> int | None:
         if not self.geburtsdatum:

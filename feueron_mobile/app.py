@@ -400,7 +400,8 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
     @app.get("/personen/{person_id}")
     async def person_detail(request: Request, person_id: str, q: str | None = None) -> Response:
         session = await current_session(request)
-        ctx: dict = {"session": session, "q": clean_query(q), "person": None, "notice": None}
+        ctx: dict = {"session": session, "q": clean_query(q), "person": None, "notice": None,
+                     "person_id": person_id}
         status = 200
         if not person_id.isdigit() or len(person_id) > 12:
             ctx["notice"], status = "Diese Person gibt es nicht.", 404
@@ -415,6 +416,26 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
                 ctx["notice"], status = "feueron ist gerade nicht erreichbar.", 502
         ctx["today"] = localtime.today()
         return render(request, "person.html", status, **ctx)
+
+    @app.get("/personen/{person_id}/abschnitte")
+    async def person_sections(request: Request, person_id: str) -> Response:
+        """The person page's sections, loaded by htmx after the master data (12 requests)."""
+        session = await current_session(request)
+        if not person_id.isdigit() or len(person_id) > 12:
+            return Response("Diese Person gibt es nicht.", status_code=404, media_type="text/plain")
+        if not request.headers.get("HX-Request"):  # opened directly: the whole page
+            return RedirectResponse(f"/personen/{person_id}", status_code=303)
+        ctx: dict = {"session": session, "person_id": person_id, "sections": None, "notice": None}
+        try:
+            ctx["sections"] = await session.feueron.get_person_sections(person_id)
+        except NotFound:
+            ctx["notice"] = "Diese Person gibt es nicht."
+        except AccessDenied:
+            ctx["notice"] = "Du darfst die weiteren Angaben dieser Person in feueron nicht sehen."
+        except FeueronUnavailable:
+            ctx["notice"] = "feueron ist gerade nicht erreichbar."
+        # always 200: htmx swaps only successful answers, and the notice belongs on the page
+        return render(request, "partials/person_sections.html", **ctx)
 
     # --- Dienstbericht ----------------------------------------------------------
     async def report_context(session: AppSession, abteilung: str = "",

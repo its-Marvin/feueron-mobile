@@ -50,3 +50,25 @@ jobs:
         run: ruff check .
       - name: Type check
         run: mypy
+
+  # The job above takes the newest versions pyproject.toml allows (an early warning).
+  # This one tests exactly what the Docker image ships: the pinned, hashed requirements,
+  # on the image's Python. Test tools come on top, held to the same pins.
+  tests-pinned:
+    name: Tests (pinned, as in the image)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"  # the base image's (Ubuntu noble)
+      - run: python -m pip install --upgrade pip
+      - run: pip install --require-hashes --no-deps -r docker/requirements-docker.txt
+      - run: pip install --no-deps -e .
+      - name: Test tools, without changing a pinned package
+        run: |
+          sed -e '/^ *--hash/d' -e 's/ *\\$//' docker/requirements-docker.txt > "$RUNNER_TEMP/pins.txt"
+          pip install -c "$RUNNER_TEMP/pins.txt" pytest httpx
+          pip check
+      - run: python -m playwright install --with-deps chromium
+      - run: python -m pytest -q

@@ -1,0 +1,29 @@
+name: Vendored htmx
+
+# htmx is vendored (feueron_mobile/static/js/htmx.min.js), so Dependabot and pip-audit
+# don't see it. Weekly: fail when a newer htmx 2.x is out. On changes to the file or its
+# SRI hash: check that they match (an outdated version is only a warning there).
+on:
+  schedule:
+    - cron: "41 5 * * 1"
+  workflow_dispatch:
+  push:
+    paths:
+      - feueron_mobile/static/js/htmx.min.js
+      - feueron_mobile/templates/base.html
+      - .github/scripts/check-htmx.sh
+      - .github/workflows/htmx.yml
+
+permissions:
+  contents: read
+
+jobs:
+  htmx:
+    name: htmx version and SRI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: .github/scripts/check-htmx.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STRICT: ${{ github.event_name == 'push' && '0' || '1' }}

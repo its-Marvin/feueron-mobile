@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import datetime as dt
 
 from feueron_mobile.feueron import (
@@ -16,7 +15,7 @@ from feueron_mobile.feueron import (
     SessionExpired,
 )
 from feueron_mobile.feueron.dienstbericht import Choice, Member, ReportOptions, ReportResult, Topic
-from feueron_mobile.feueron.persons import detail_from_json
+from feueron_mobile.feueron.persons import PersonSections, detail_from_json
 from feueron_mobile.feueron.sections import SECTIONS, section_from_json
 
 STAMMDATEN = {
@@ -54,6 +53,8 @@ class FakeSession:
         self.report_release = asyncio.Event()
         self.report_cancelled = False
         self.options_unavailable = False  # True: loading the report choices fails
+        self.section_loads = 0
+        self.sections_mode = ""  # "denied", "unavailable" or "partial" (one section failed)
         self.on_report_abteilung = None  # called while the choices load (to stage races)
 
     async def check_alive(self) -> None:
@@ -78,10 +79,22 @@ class FakeSession:
             raise AccessDenied()
         if person_id != "1":
             raise NotFound()
+        return detail_from_json(STAMMDATEN)
+
+    async def get_person_sections(self, person_id: str):
+        self.section_loads += 1
+        if self.mode == "expired":
+            raise SessionExpired()
+        if self.mode == "denied" or self.sections_mode == "denied":
+            raise AccessDenied()
+        if self.sections_mode == "unavailable":
+            raise FeueronUnavailable()
+        if person_id != "1":
+            raise NotFound()
         sections = tuple(section_from_json(d, SECTION_DATA.get(d.endpoint, []), FIXTURE_TODAY)
                          for d in SECTIONS)
-        return dataclasses.replace(detail_from_json(STAMMDATEN),
-                                   sections=tuple(x for x in sections if x.entries))
+        failed = ("Ausweise",) if self.sections_mode == "partial" else ()
+        return PersonSections(sections=tuple(x for x in sections if x.entries), failed=failed)
 
     async def report_options(self):
         if self.options_unavailable:
@@ -133,6 +146,7 @@ class FakeGateway:
         self.sessions: list[FakeSession] = []
         self.next_mode = "ok"
         self.next_persons = None
+        self.next_sections_mode = ""
         self.started = self.stopped = False
         self.login_calls = 0
         self.delay = 0.0  # seconds a login takes, to test concurrent requests
@@ -153,6 +167,7 @@ class FakeGateway:
         if username.casefold() not in (GOOD_USER, OTHER_USER) or password != GOOD_PASS:
             raise LoginFailed("Benutzername oder Passwort falsch")
         s = FakeSession(self.next_persons, self.next_mode)
+        s.sections_mode = self.next_sections_mode
         self.sessions.append(s)
         return s
 

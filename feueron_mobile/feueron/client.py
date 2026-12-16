@@ -71,6 +71,7 @@ from .errors import (
 )
 from .persons import (
     PersonDetail,
+    PersonSections,
     PersonSummary,
     detail_from_json,
     merge_and_filter,
@@ -88,6 +89,7 @@ class FeueronSession(Protocol):
     async def check_alive(self) -> None: ...
     async def search_persons(self, query: str) -> list[PersonSummary]: ...
     async def get_person(self, person_id: str) -> PersonDetail: ...
+    async def get_person_sections(self, person_id: str) -> PersonSections: ...
     async def report_options(self) -> ReportOptions: ...
     async def report_abteilung(self, abteilung: str) -> tuple[tuple[Topic, ...], tuple[Member, ...]]: ...
     async def report_gruppe(self, gruppe: str) -> tuple[Member, ...]: ...
@@ -166,6 +168,10 @@ _VEHICLE_ROWS_JS = """
 
 #: How long the choices of the report form are reused (feueron is slow to ask).
 REPORT_CACHE_SECONDS = 600
+#: How long a person's page is reused within one session (back and forth from the search
+#: list), and for how many people. Personal data: kept briefly, and gone with the session.
+PERSON_CACHE_SECONDS = 60
+PERSON_CACHE_MAX = 20
 
 
 class StepFailed(Exception):
@@ -233,6 +239,7 @@ class PlaywrightFeueronSession:
         self._user_name = user_name
         self._lock = asyncio.Lock()  # guards the page (Dienstbericht pages, logout)
         self._cache: dict[str, tuple[float, Any]] = {}
+        self._person_cache: dict[tuple[str, str], tuple[float, Any]] = {}
 
     async def _api(self, path: str, params: dict[str, str] | None = None) -> Any:
         return await api_get(self._context, self._settings, path, params)
@@ -251,9 +258,45 @@ class PlaywrightFeueronSession:
         ))
         return merge_and_filter(query, [r for r in results if isinstance(r, list)])
 
+    async def _person_cached(self, kind: str, person_id: str, load: Callable[[], Any],
+                             keep: Callable[[Any], bool] = lambda value: True) -> Any:
+        key = (kind, person_id)
+        now = time.monotonic()
+        for k in [k for k, (at, _) in self._person_cache.items() if now - at >= PERSON_CACHE_SECONDS]:
+            del self._person_cache[k]
+        hit = self._person_cache.get(key)
+        if hit:
+            return hit[1]
+        value = await load()
+        if keep(value):
+            self._person_cache.pop(key, None)
+            while len(self._person_cache) >= PERSON_CACHE_MAX:  # the oldest goes
+                del self._person_cache[next(iter(self._person_cache))]
+            self._person_cache[key] = (time.monotonic(), value)
+        return value
+
     async def get_person(self, person_id: str) -> PersonDetail:
+        """The person's master data (one request); the sections come separately."""
         if not person_id.isdigit():  # never put user input into an API path unchecked
             raise NotFound()
+
+        async def load() -> PersonDetail:
+            master = await self._api(S.API_PERSON_STAMMDATEN.format(id=person_id))
+            if not isinstance(master, dict):
+                raise FeueronUnavailable("unexpected answer for person")
+            return detail_from_json(master)
+
+        return await self._person_cached("person", person_id, load)
+
+    async def get_person_sections(self, person_id: str) -> PersonSections:
+        """The person's list sections, a request each, a few at a time. Kept only when all came."""
+        if not person_id.isdigit():  # never put user input into an API path unchecked
+            raise NotFound()
+        return await self._person_cached("sections", person_id,
+                                         lambda: self._load_sections(person_id),
+                                         keep=lambda value: not value.failed)
+
+    async def _load_sections(self, person_id: str) -> PersonSections:
         limit = asyncio.Semaphore(S.API_PARALLEL)
 
         async def fetch_section(defn: SectionDef) -> Section | str | None:
@@ -268,18 +311,10 @@ class PlaywrightFeueronSession:
                     return defn.title
             return section_from_json(defn, data)
 
-        async def fetch_master() -> Any:
-            async with limit:
-                return await self._api(S.API_PERSON_STAMMDATEN.format(id=person_id))
-
-        master, *sections = await asyncio.gather(
-            fetch_master(), *(fetch_section(d) for d in SECTIONS))
-        if not isinstance(master, dict):
-            raise FeueronUnavailable("unexpected answer for person")
-        return dataclasses.replace(
-            detail_from_json(master),
+        sections = await asyncio.gather(*(fetch_section(d) for d in SECTIONS))
+        return PersonSections(
             sections=tuple(s for s in sections if isinstance(s, Section) and s.entries),
-            failed_sections=tuple(s for s in sections if isinstance(s, str)),
+            failed=tuple(s for s in sections if isinstance(s, str)),
         )
 
     # --- Dienstbericht: feueron's old wizard pages, driven in the hidden page ------
@@ -960,7 +995,10 @@ class PlaywrightFeueronGateway:
         context.set_default_timeout(s.browser_timeout_ms)
         try:
             page = await context.new_page()
-            await page.goto(s.feueron_base_url + S.LOGIN_PATH, wait_until="networkidle")
+            # "load", not "networkidle" (PERF-1): the organisations are in the page's HTML, and
+            # the jqx widget is set up in jQuery's ready handler, which runs before "load"
+            # (verified 2026-12-16 against the public login page).
+            await page.goto(s.feueron_base_url + S.LOGIN_PATH, wait_until="load")
 
             idx = await page.evaluate(
                 _SELECT_ORG_JS, [S.SEL_ORG_SELECT, S.SEL_ORG_WIDGET, s.feueron_organisation]
@@ -972,7 +1010,9 @@ class PlaywrightFeueronGateway:
 
             await page.fill(S.SEL_USER, username)
             await page.fill(S.SEL_PASS, password)
-            async with page.expect_navigation(wait_until="networkidle"):
+            # The page after the login polls in the background and never goes quiet. What is
+            # checked next (address, password field, title, the error box) is in its HTML.
+            async with page.expect_navigation(wait_until="domcontentloaded"):
                 await page.click(S.SEL_LOGIN_BTN)
 
             if await is_logged_out(page):
