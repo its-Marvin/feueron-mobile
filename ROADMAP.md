@@ -14,6 +14,8 @@ session cap; no query strings in logs; image dependencies pinned with hashes).
 Tauglichkeiten for everyone and for single people, drafts kept on the device across a new login, the
 return to the requested page after login, and the fixes of the code review (login limits for shared
 addresses, request limits, faster login and person page, cached static files, faster shutdown).
+**v1.0.1** starts on an overview of the features after login, shows the version on the login page and
+lists the open-source components (`/komponenten`).
 
 ### Stage 1 (done)
 - [x] Login against feueron (organisation fixed by config), credentials never stored
