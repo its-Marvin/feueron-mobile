@@ -165,7 +165,7 @@ class PlaywrightFeueronSession:
         async def load() -> FilterOptions:
             lists = await asyncio.gather(
                 self._api(S.API_PERSON_ABTEILUNGEN), self._api(S.API_PERSON_DIENSTSTELLUNGEN),
-                self._api(S.API_PERSON_FUNKTIONEN), self._api(S.API_PERSON_GRUPPEN),
+                self._api(S.API_PERSON_GRUPPEN),
                 self._api(S.API_ORGANISATION_TREE, {"fromOrganisationIdAndBelow": self._organisation_id}))
             return filter_options_from_json(*lists, root_id=self._organisation_id)
         return await self._cached("person_filters", load)

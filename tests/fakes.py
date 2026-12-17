@@ -38,7 +38,6 @@ FILTER_OPTIONS = FilterOptions(
     abteilungen=("Einsatzabteilung", "Jugendfeuerwehr"),
     feuerwehren=(("11", "Musterdorf, OF"), ("12", "Beispielhausen, OF"), ("13", "– Drehleiter")),
     dienststellungen=("Atemschutzbeauftragter",),
-    funktionen=("Gruppenleiter 1.Gruppe",),
     gruppen=("Atemschutz", "JFW und Betreuer/innen"),
 )
 #: Who is in which filter value (person ids), for the fake's filtering.
@@ -84,8 +83,7 @@ class FakeSession:
             raise FeatureNotReady()
         q = query.lower()
         found = [p for p in self.persons if q in p.name.lower()]
-        for value in (filters.abteilung, filters.feuerwehr, filters.dienststellung, filters.funktion,
-                      filters.gruppe):
+        for value in (filters.abteilung, filters.feuerwehr, filters.dienststellung, filters.gruppe):
             if value:
                 found = [p for p in found if p.id in FILTER_MEMBERS.get(value, set())]
         return found

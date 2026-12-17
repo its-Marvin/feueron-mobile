@@ -1,4 +1,4 @@
-"""Filters of the person list: Ortsfeuerwehr, Abteilung, Zug/Gruppe, Dienststellung, Funktion."""
+"""Filters of the person list: Abteilung, Zug/Gruppe, Dienststellung, Ortsfeuerwehr."""
 from feueron_mobile.feueron.persons import PersonFilter
 
 from .conftest import login
@@ -8,8 +8,11 @@ def test_the_page_offers_feuerons_choices(client):
     login(client)
     t = client.get("/personen").text
     assert '<details id="filter" class="card filters">' in t  # closed while no filter is set
-    for name in ("feuerwehr", "abteilung", "gruppe", "dienststellung", "funktion"):
-        assert f'<select name="{name}" form="suche"' in t
+    # in this order; Ortsfeuerwehr last (not every login has it, and the others never move)
+    positions = [t.index(f'<select name="{name}" form="suche"')
+                 for name in ("abteilung", "gruppe", "dienststellung", "feuerwehr")]
+    assert positions == sorted(positions)
+    assert 'name="funktion"' not in t  # not needed (owner)
     assert '<option value="11">Musterdorf, OF</option>' in t and ">– Drehleiter</option>" in t
     assert '<option value="Atemschutz">Atemschutz</option>' in t
     assert "oder einen Filter wählen" in t
@@ -41,8 +44,8 @@ def test_filters_and_a_name_together(client, gateway):
 
 def test_values_feueron_does_not_offer_are_dropped(client, gateway):
     login(client)
-    r = client.get("/personen/suche", params={"funktion": "Gruppenleiter 1. Gruppe", "feuerwehr": "11/../12",
-                                             "gruppe": "<script>"})
+    r = client.get("/personen/suche", params={"dienststellung": "atemschutzbeauftragter", "feuerwehr": "11/../12",
+                                             "gruppe": "<script>", "funktion": "Gruppenleiter 1.Gruppe"})
     assert gateway.sessions[-1].filters == []  # nothing left to search for: no request
     assert "Mindestens 2 Zeichen" in r.text and "<script>" not in r.text
     client.get("/personen/suche", params={"q": "max", "feuerwehr": "99"})
@@ -89,7 +92,7 @@ def test_an_expired_session_ends_with_the_filters_too(client, gateway):
 def test_each_result_updates_the_count_and_the_reset(client):
     """A changed select reloads only the results: the summary's count and the reset come along."""
     login(client)
-    every_select = {"feuerwehr": "", "abteilung": "", "gruppe": "", "dienststellung": "", "funktion": ""}
+    every_select = {"abteilung": "", "gruppe": "", "dienststellung": "", "feuerwehr": ""}
     t = client.get("/personen/suche", params={**every_select, "q": "max", "gruppe": "Atemschutz",
                                              "feuerwehr": "11"}).text
     assert '<span id="filter-count" hx-swap-oob="true"><span class="count">2 aktiv</span></span>' in t

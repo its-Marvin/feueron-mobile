@@ -26,11 +26,11 @@
 <details id="filter" class="card filters"{% if filters.active() %} open{% endif %}>
   <summary>Filter {% with oob = false %}{% include "partials/filter_count.html" %}{% endwith %}</summary>
   <div class="filter-fields">
-    {% if options.feuerwehren %}{{ filter_select("feuerwehr", "Ortsfeuerwehr", options.feuerwehren, filters.feuerwehr) }}{% endif %}
     {% if options.abteilungen %}{{ filter_select("abteilung", "Abteilung", options.abteilungen, filters.abteilung) }}{% endif %}
     {% if options.gruppen %}{{ filter_select("gruppe", "Zug / Gruppe", options.gruppen, filters.gruppe) }}{% endif %}
     {% if options.dienststellungen %}{{ filter_select("dienststellung", "Dienststellung", options.dienststellungen, filters.dienststellung) }}{% endif %}
-    {% if options.funktionen %}{{ filter_select("funktion", "Funktion", options.funktionen, filters.funktion) }}{% endif %}
+    {# last: only a login with Ortsfeuerwehren below it has this list, and the others never move #}
+    {% if options.feuerwehren %}{{ filter_select("feuerwehr", "Ortsfeuerwehr", options.feuerwehren, filters.feuerwehr) }}{% endif %}
   </div>
   {% with oob = false %}{% include "partials/filter_reset.html" %}{% endwith %}
 </details>

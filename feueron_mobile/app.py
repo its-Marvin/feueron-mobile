@@ -129,7 +129,7 @@ def clean_query(raw: str | None, limit: int = QUERY_MAX) -> str:
 
 
 #: The person filters' query parameters (the app's own names).
-FILTER_PARAMS = ("abteilung", "feuerwehr", "dienststellung", "funktion", "gruppe")
+FILTER_PARAMS = ("abteilung", "dienststellung", "gruppe", "feuerwehr")  # in the page's order
 
 
 def filter_from(params: Any) -> PersonFilter:

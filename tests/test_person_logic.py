@@ -125,29 +125,31 @@ def _options():
         [{"type": "SONSTIGES", "name": "Einsatzabteilung"}, {"type": "JUGEND", "name": "Jugendfeuerwehr"},
          {"type": "X"}, "kaputt"],
         ["Zugführer", "atemschutzbeauftragter", "Zugführer", "", None, "x" * 101],
-        ["Gruppenleiter 1.Gruppe"], ["Atemschutz"], TREE, root_id="100")
+        ["Atemschutz"], TREE, root_id="100")
 
 
 def test_filter_choices_from_feuerons_lists():
     o = _options()
     assert o.abteilungen == ("Einsatzabteilung", "Jugendfeuerwehr")
     assert o.dienststellungen == ("atemschutzbeauftragter", "Zugführer")  # unique, sorted, no junk
-    assert o.funktionen == ("Gruppenleiter 1.Gruppe",) and o.gruppen == ("Atemschutz",)
+    assert o.gruppen == ("Atemschutz",)
     # below the login's organisation, deeper ones indented; not selectable or no id/name: left out
     assert o.feuerwehren == (("110", "Übergeordnete Einheiten"), ("111", "– ELW"), ("101", "Musterdorf, OF"))
 
 
 def test_filter_choices_tolerate_unexpected_answers():
-    o = filter_options_from_json(None, {"a": 1}, "text", [], [], root_id="100")
+    o = filter_options_from_json(None, {"a": 1}, "text", [], root_id="100")
     assert o == type(o)()
 
 
 def test_only_offered_filter_values_are_kept():
     o = _options()
     f = o.validate(PersonFilter(abteilung="Einsatzabteilung", feuerwehr="101", dienststellung="Zugführer",
-                                funktion="Gruppenleiter 1. Gruppe", gruppe="Atemschutz"))
+                                gruppe="Atemschutz"))
     assert f == PersonFilter(abteilung="Einsatzabteilung", feuerwehr="101", dienststellung="Zugführer",
-                             gruppe="Atemschutz")  # feueron matches exactly: "1. Gruppe" finds nobody
+                             gruppe="Atemschutz")
+    # feueron matches exactly ("Gruppenleiter 1. Gruppe" found nobody): only listed values stay
+    assert o.validate(PersonFilter(dienststellung="zugführer", gruppe="Atemschutz ")) == PersonFilter()
     assert o.validate(PersonFilter(feuerwehr="100")) == PersonFilter()  # the whole organisation: no filter
     assert o.validate(PersonFilter(feuerwehr="112")) == PersonFilter()  # not selectable
 

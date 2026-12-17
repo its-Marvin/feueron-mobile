@@ -122,7 +122,7 @@ def merge_and_filter(query: str, result_lists: list[list[dict]],
 
 # --- filters --------------------------------------------------------------------
 # feueron's person list filters on the server (verified 2026-12-17, attended): /api/personen
-# takes abteilung, dienststellung, funktion and gruppe as exact names (all must match), and
+# takes abteilung, dienststellung and gruppe as exact names (all must match), and
 # organisationId for one Ortsfeuerwehr of the tree. Only values from feueron's own lists match
 # ("Gruppenleiter 1. Gruppe" found nobody, "Gruppenleiter 1.Gruppe" one person).
 
@@ -132,20 +132,18 @@ class PersonFilter:
     abteilung: str = ""
     feuerwehr: str = ""  # an organisation id from the tree; "" = the whole login organisation
     dienststellung: str = ""
-    funktion: str = ""
     gruppe: str = ""
 
     def active(self) -> bool:
-        return any((self.abteilung, self.feuerwehr, self.dienststellung, self.funktion, self.gruppe))
+        return any((self.abteilung, self.feuerwehr, self.dienststellung, self.gruppe))
 
     def count(self) -> int:
-        return sum(1 for v in (self.abteilung, self.feuerwehr, self.dienststellung, self.funktion,
-                               self.gruppe) if v)
+        return sum(1 for v in (self.abteilung, self.feuerwehr, self.dienststellung, self.gruppe) if v)
 
     def api_params(self) -> dict[str, str]:
         """The name filters as feueron's query parameters (the organisation goes separately)."""
         params = {"abteilung": self.abteilung, "dienststellung": self.dienststellung,
-                  "funktion": self.funktion, "gruppe": self.gruppe}
+                  "gruppe": self.gruppe}
         return {k: v for k, v in params.items() if v}
 
 
@@ -157,7 +155,6 @@ class FilterOptions:
     abteilungen: tuple[str, ...] = ()
     feuerwehren: tuple[tuple[str, str], ...] = ()  # (organisation id, label), below the login's
     dienststellungen: tuple[str, ...] = ()
-    funktionen: tuple[str, ...] = ()
     gruppen: tuple[str, ...] = ()
 
     def validate(self, f: PersonFilter) -> PersonFilter:
@@ -166,7 +163,6 @@ class FilterOptions:
             abteilung=f.abteilung if f.abteilung in self.abteilungen else "",
             feuerwehr=f.feuerwehr if any(f.feuerwehr == i for i, _ in self.feuerwehren) else "",
             dienststellung=f.dienststellung if f.dienststellung in self.dienststellungen else "",
-            funktion=f.funktion if f.funktion in self.funktionen else "",
             gruppe=f.gruppe if f.gruppe in self.gruppen else "",
         )
 
@@ -205,13 +201,12 @@ def _feuerwehren(tree: Any, root_id: str) -> tuple[tuple[str, str], ...]:
     return tuple(out)
 
 
-def filter_options_from_json(abteilungen: Any, dienststellungen: Any, funktionen: Any, gruppen: Any,
+def filter_options_from_json(abteilungen: Any, dienststellungen: Any, gruppen: Any,
                              tree: Any, root_id: str) -> FilterOptions:
     return FilterOptions(
         abteilungen=_names(abteilungen, "name"),
         feuerwehren=_feuerwehren(tree, root_id),
         dienststellungen=_names(dienststellungen),
-        funktionen=_names(funktionen),
         gruppen=_names(gruppen),
     )
 

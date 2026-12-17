@@ -94,8 +94,6 @@ class FakeFeueron(BaseHTTPRequestHandler):
             return self._json([{"type": "SONSTIGES", "name": "Einsatzabteilung"}])
         if path == "/feueron/api/personen/dienststellungen-used-values":
             return self._json(["Zugführer"])
-        if path == "/feueron/api/personen/funktionen-used-values":
-            return self._json(["Gruppenleiter 1.Gruppe"])
         if path == "/feueron/api/personen/gruppen-used-values":
             return self._json(["Atemschutz"])
         if path == "/feueron/api/organisationen-tree":
