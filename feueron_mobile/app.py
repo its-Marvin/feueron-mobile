@@ -288,9 +288,10 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         return render(request, "components.html", session=session, groups=groups, source_url=SOURCE_URL)
 
     @app.get("/")
-    async def index(request: Request) -> Response:
-        session = await store.get(request.cookies.get(session_cookie))
-        return RedirectResponse("/personen" if session else "/login", status_code=303)
+    async def overview(request: Request) -> Response:
+        """The start page after a login: what the app can do."""
+        session = await current_session(request)
+        return render(request, "overview.html", session=session)
 
     def login_page(request: Request, error: str | None = None, status: int = 200,
                    username: str = "") -> HTMLResponse:
@@ -308,7 +309,7 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
     @app.get("/login")
     async def login_form(request: Request) -> Response:
         if await store.get(request.cookies.get(session_cookie)):
-            target = login_target(request.query_params.get("weiter")) or "/personen"
+            target = login_target(request.query_params.get("weiter")) or "/"
             return RedirectResponse(target, status_code=303)
         return login_page(request)
 
@@ -392,7 +393,7 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
             logins_running.release(key)
 
         # back to the page that needed the login (it travels in the form's URL)
-        target = login_target(request.query_params.get("weiter")) or "/personen"
+        target = login_target(request.query_params.get("weiter")) or "/"
         resp = RedirectResponse(target, status_code=303)
         set_cookie(resp, session_cookie, session.id)  # session cookie: no max_age
         delete_cookie(resp, login_csrf_cookie)

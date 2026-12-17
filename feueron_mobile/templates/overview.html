@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Übersicht – feueron mobil{% endblock %}
+{% block content %}
+<h1 class="page-title">Übersicht</h1>
+<p class="muted">Angemeldet als <strong>{{ session.username }}</strong>.</p>
+<ul class="list features">
+  <li><a class="list-item" href="/personen">
+    <span class="action-icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4.4 3.6-7 8-7s8 2.6 8 7z"/></svg>
+    </span>
+    <span class="list-text">
+      <strong>Personen</strong>
+      <small>Suchen und alles zu einer Person sehen: Kontakt, Ausbildungen, Tauglichkeiten …</small>
+    </span>
+    <span class="chevron" aria-hidden="true">›</span>
+  </a></li>
+  <li><a class="list-item" href="/dienstbericht/neu">
+    <span class="action-icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M6 2h9l5 5v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zm8 1.5V8h4.5zM8 12v2h8v-2zm0 4v2h8v-2z"/></svg>
+    </span>
+    <span class="list-text">
+      <strong>Dienstbericht</strong>
+      <small>Neuen Dienstbericht anlegen, mit Personen, Ausbildung und Tauglichkeiten</small>
+    </span>
+    <span class="chevron" aria-hidden="true">›</span>
+  </a></li>
+</ul>
+{% endblock %}
+{% block footer %}
+<footer class="page-footer">
+  <span>feueron mobil {{ VERSION }}</span>
+  <a href="/komponenten">Open-Source-Komponenten</a>
+</footer>
+{% endblock %}

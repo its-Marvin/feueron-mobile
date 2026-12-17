@@ -112,6 +112,13 @@ Requirements from the owner: **no Java**, tests and README required. Security is
 - A draft on the device sets the cookie `fm_entwurf=1` (no personal data), so `/dienstbericht/neu` shows a
   loading page and builds the form once, with the draft.
 
+## Decisions (2026-12-17, start page)
+
+- The version is shown at the bottom of the login page (and the overview), with a link to `/komponenten`:
+  the open-source components with license and version, open without login. The list is kept in
+  `components.py`; a test ties it to `docker/requirements-docker.txt`.
+- After a login the start page is the overview (`/`), not the person search; the logo leads back there.
+
 ## Rules that must not break
 
 - Never store, log or echo feueron credentials. Never commit `.discovery/` (personal data).

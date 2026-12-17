@@ -260,3 +260,6 @@ textarea { resize: vertical; line-height: 1.4; }
 /* Dienstbericht: the form was filled in again from a draft on this device */
 .draft-note { margin-bottom: 1rem; display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; justify-content: space-between; }
 .draft-note p { margin: 0; }
+
+/* --- overview ----------------------------------------------------------- */
+.features .list-text small { white-space: normal; }

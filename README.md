@@ -8,6 +8,8 @@ Sie funktioniert auf dem Smartphone genauso wie auf Tablet und Desktop.
 
 ## Funktionen
 
+- **Übersicht**: Nach der Anmeldung zeigt die Startseite alle Funktionen der App. Ein Tipp auf das Logo
+  oben links führt jederzeit dorthin zurück.
 - **Personensuche**: Vor- und/oder Nachname in beliebiger Reihenfolge, auch die Personalnummer.
   Umlaute sind egal: „Mueller“ findet „Müller“ (in feueron selbst nicht).
 - **Personenansicht**: alles zu einer Person auf einer Seite. Kontakt mit Anruf- und Mail-Knopf ganz oben,
@@ -49,7 +51,7 @@ Sie funktioniert auf dem Smartphone genauso wie auf Tablet und Desktop.
   Vorgaben.
 
 Wer einen Link direkt öffnet (z. B. auf den Dienstbericht) oder abgemeldet wurde, landet nach der
-Anmeldung wieder auf dieser Seite statt in der Personensuche.
+Anmeldung wieder auf dieser Seite statt auf der Übersicht.
 
 ## Wie funktioniert das?
 

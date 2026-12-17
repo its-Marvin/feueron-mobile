@@ -43,7 +43,7 @@ The routes only talk to the `FeueronGateway`/`FeueronSession` protocols, so test
 
 | Method | Path | Notes |
 | --- | --- | --- |
-| GET | `/` | Redirects to `/personen` or `/login` |
+| GET | `/` | Overview of the app's features: the start page after a login (the brand links here); unauthenticated → `/login` |
 | GET/POST | `/login?weiter=` | Double-submit CSRF cookie; throttled per IP and username, per IP and per username. `weiter`: the page to go back to after the login (only the app's own pages, `security.login_target`) |
 | GET | `/komponenten` | Open-source components with licenses; open without login (linked from the login page) |
 | POST | `/logout` | Session CSRF token; also logs out of feueron |

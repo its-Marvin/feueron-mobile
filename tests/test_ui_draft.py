@@ -126,7 +126,7 @@ def test_form_sent_after_the_session_ended_comes_back_after_login(app_url):
             await context.clear_cookies()
             await page.goto(app_url + "/login")
             await _login(page, GOOD_USER)
-            assert page.url.endswith("/personen")
+            assert page.url == app_url + "/"
             await page.goto(app_url + "/dienstbericht/neu")
             await page.wait_for_selector("#entwurf-verwerfen")
             assert await page.input_value("textarea[name=kurzbericht]") == "Schlauch gerollt"
