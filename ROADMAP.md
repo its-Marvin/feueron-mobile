@@ -6,8 +6,14 @@ admins) and [DEVELOPMENT.md](DEVELOPMENT.md) (technical); the changes of each ve
 
 ## Planned features
 
+- Persons: filters
+- Persons: exports
+- Persons: reports
+- Overview of expiring Tauglichkeiten, with filters
 - Dienstbericht: roles Fahrzeugführer and Maschinist
 - Dienstbericht: list and edit your own reports
+- Dienstbericht for a higher-level login (Samtgemeinde instead of Ortsfeuerwehr)
+- Nebenbericht (Einsatzbericht)
 
 ## Open topics: verify against real feueron
 
