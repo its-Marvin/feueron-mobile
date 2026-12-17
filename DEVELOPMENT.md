@@ -265,6 +265,20 @@ Choices come from the same pages and from feueron's pickers (`simple-*-search.do
 People come from the person picker filtered by `abt` (Abteilung) or, for JF/KF's Ausbilder and Betreuer, by
 `gruppe` (Zug/Gruppe "JFW und Betreuer/innen" / "KFW und Betreuer/innen").
 
+## Verified against real feueron
+
+feueron has no public API and changes without notice, so it matters what has been seen working in real
+feueron (attended sessions, owner's account) and what is only assumed (`UNVERIFIED` in
+`feueron/selectors.py`; the open points are in ROADMAP.md).
+
+- Login, logout and the expiry page (`Timeout`); the internal JSON API (`/api/personen`,
+  `/api/personen/{id}/stammdaten`, `/api/context-info`) (2026-12-13)
+- Person search (also by first name) and the person page with every tab the account can see
+- Dienstbericht for the Einsatzabteilung, including a report with two Ausbildungsmodule (2026-12-14)
+- A dropdown value feueron does not offer: feueron saved and then crashed, hence `strict` in
+  `FeueronPages.submit()`
+- Tauglichkeit für alle, and AGT Übung as a person's own Tauglichkeit (2026-12-15)
+
 ## Adding a feueron feature
 
 1. Run `tools/discover.py` (`--auto` snapshots every page, popups included, and saves the HTML of every page feueron sends), log in, click through the feature, and take snapshots (`s`). Prefer the XHR/JSON endpoints that show up in `requests.jsonl` over DOM scraping. Bodies of all write requests (POST/PUT/…) except the login are recorded too.
