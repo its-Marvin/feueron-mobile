@@ -1,6 +1,6 @@
 import asyncio
 
-from feueron_mobile.app import clean_query
+from feueron_mobile.app import STATIC_IMMUTABLE, clean_query, static_url
 from feueron_mobile.config import Settings
 from feueron_mobile.security import (
     DropQueryString,
@@ -30,7 +30,24 @@ def test_security_headers_on_pages(client):
 
 def test_static_assets_are_cacheable(client):
     r = client.get("/static/css/app.css")
-    assert r.status_code == 200 and r.headers.get("cache-control") != "no-store"
+    assert r.status_code == 200 and r.headers.get("cache-control") == "no-cache"
+
+
+def test_static_assets_with_their_hash_are_kept_and_compressed(client):
+    url = static_url("js/htmx.min.js")
+    r = client.get(url, headers={"Accept-Encoding": "gzip"})
+    assert r.status_code == 200 and r.headers["cache-control"] == STATIC_IMMUTABLE
+    assert r.headers["content-encoding"] == "gzip"
+    # an old hash: the file has changed since, so it must not be kept under that URL
+    old = client.get("/static/js/htmx.min.js?v=000000000000")
+    assert old.status_code == 200 and old.headers["cache-control"] == "no-cache"
+    assert client.get("/static/js/missing.js?v=1").status_code == 404
+
+
+def test_pages_are_never_compressed(client):
+    # pages carry the CSRF token next to text the user controls (BREACH)
+    r = client.get("/login", headers={"Accept-Encoding": "gzip"})
+    assert r.status_code == 200 and "content-encoding" not in r.headers
 
 
 def test_api_docs_disabled(client):
@@ -410,6 +427,28 @@ def test_janitor_purges_expired_sessions_and_closing_errors_do_not_break_it():
     asyncio.run(run())
 
 
+def test_shutdown_ends_all_sessions_at_once():
+    async def run():
+        store = SessionStore(Settings())
+        sessions = [store.create(f"user{i}", FakeSession()) for i in range(5)]
+        closing = done = 0
+        all_closing = asyncio.Event()
+
+        async def slow_logout():
+            nonlocal closing, done
+            closing += 1
+            if closing == len(sessions):
+                all_closing.set()
+            await asyncio.wait_for(all_closing.wait(), 1)  # one after the other: times out
+            done += 1
+
+        for s in sessions:
+            s.feueron.close = slow_logout
+        await store.close_all()
+        assert done == 5 and len(store) == 0
+    asyncio.run(run())
+
+
 def test_session_store_refuses_beyond_its_capacity():
     from feueron_mobile.sessions import SessionLimitReached
     store = SessionStore(Settings(max_sessions=1))
@@ -432,3 +471,4 @@ def test_main_runs_uvicorn_behind_trusted_proxies_only(monkeypatch):
     assert seen["app"] == "feueron_mobile.app:create_app" and seen["factory"] is True
     assert seen["forwarded_allow_ips"] == "172.17.0.1" and seen["port"] == 9000
     assert seen["server_header"] is False
+    assert seen["timeout_graceful_shutdown"] == entry.SHUTDOWN_REQUESTS_SECONDS

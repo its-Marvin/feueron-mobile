@@ -13,11 +13,14 @@ import secrets
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, TypedDict
 
 from .config import Settings
 from .feueron import FeueronSession
 from .security import username_key
+
+if TYPE_CHECKING:
+    from .feueron.dienstbericht import ReportDraft, ReportResult
 
 log = logging.getLogger(__name__)
 
@@ -27,24 +30,32 @@ USED_TOKENS_KEPT = 20
 JOB_STOP_SECONDS = 10.0
 
 
+class JobForm(TypedDict):
+    """What is needed to show the report form again after a report that was not saved."""
+    values: dict[str, str]
+    chosen: dict[str, set[str]]
+    abteilung: str
+    extra: list[str]
+
+
 @dataclass
 class ReportJob:
     """A report being entered into feueron in the background (it can take minutes).
 
     The phone polls the progress page; the outcome stays here until the next report."""
-    draft: Any  # ReportDraft
-    form: dict  # what is needed to show the form again: values, chosen, abteilung, extra
+    draft: ReportDraft | None
+    form: JobForm
     text: str = "Bericht wird angelegt"
     done: int = 0
     total: int = 1
     finished: bool = False
-    result: Any = None  # ReportResult
+    result: ReportResult | None = None
     error: str = ""  # nothing (or unclear) was saved: the form comes back with this message
     notice: str = ""  # not allowed: the form comes back with this notice
     expired: bool = False  # feueron's session ended before the report was saved
     uncertain: bool = False  # it may be in feueron although the step failed: check before sending again
     token: str = ""  # the form's one-time report token (its draft on the phone is removed by it)
-    task: asyncio.Task | None = field(default=None, repr=False)
+    task: asyncio.Task[None] | None = field(default=None, repr=False)
 
     def progress(self, text: str, done: int, total: int) -> None:
         if text:
@@ -231,10 +242,11 @@ class SessionStore:
         return len(stale)
 
     async def close_all(self) -> None:
+        """At shutdown: end every session at once (each logout may take seconds; one after
+        the other would outlast the container's stop timeout). At most `max_sessions`."""
         for closer in list(self._closers):
             closer.cancel()
-        for sid in list(self._sessions):
-            await self.destroy(sid)
+        await asyncio.gather(*(self.destroy(sid) for sid in list(self._sessions)))
 
     async def run_janitor(self, interval: float = 60.0) -> None:
         while True:

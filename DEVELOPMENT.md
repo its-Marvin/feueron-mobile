@@ -26,11 +26,14 @@ browser ──HTTPS──► FastAPI (Jinja + htmx) ──► SessionStore ─�
 | `feueron_mobile/app.py` | App factory `create_app(settings, gateway)`, routes, error mapping |
 | `feueron_mobile/sessions.py` | In-memory sessions: opaque id → feueron context, CSRF token, timestamps |
 | `feueron_mobile/security.py` | Security headers middleware, login throttling, token helpers |
-| `feueron_mobile/feueron/client.py` | `PlaywrightFeueronGateway` (one Chromium) and `PlaywrightFeueronSession` (one context per user) |
+| `feueron_mobile/feueron/client.py` | `PlaywrightFeueronGateway` (one Chromium, the login) and `PlaywrightFeueronSession` (one context per user: person data, report choices with their cache, the page lock) |
+| `feueron_mobile/feueron/api.py` | `api_get()`: feueron's JSON API with the context's cookies; maps statuses and HTML answers to `SessionExpired`/`AccessDenied`/`NotFound`/`FeueronUnavailable` |
+| `feueron_mobile/feueron/pages.py` | `FeueronPages`: drives feueron's old form pages in the hidden page (`submit()`, `goto()`, pickers, report grids); `StepFailed`/`StepSkipped` |
+| `feueron_mobile/feueron/wizard.py` | `ReportWizard`: enters one report through all of feueron's report pages, with progress and the list of missing parts |
 | `feueron_mobile/feueron/selectors.py` | **All** feueron URLs, CSS selectors and API paths. Update this file when feueron changes |
 | `feueron_mobile/feueron/persons.py` | Pure logic: umlaut-tolerant search variants, result filtering, JSON → dataclasses |
 | `feueron_mobile/feueron/sections.py` | Generic list sections of the person page (`SECTIONS`): title/date/facts extraction, current vs. past, validity summary |
-| `feueron_mobile/feueron/dienstbericht.py` | Pure logic for reports: form validation against feueron's choices, parsing of feueron's wizard pages, pickers and Dienstart/Thema menu |
+| `feueron_mobile/feueron/dienstbericht/` | Pure logic for reports: `models.py` (the report, its parts, rules per Abteilung), `validation.py` (the form against feueron's choices), `parsing.py` (feueron's wizard pages, pickers, grids and Dienstart/Thema menu). The package re-exports all of it |
 | `tools/discover.py` | Attended discovery: visible browser, you log in, records XHR/JSON and snapshots |
 
 The routes only talk to the `FeueronGateway`/`FeueronSession` protocols, so tests swap in `tests/fakes.py`.
@@ -46,7 +49,7 @@ The routes only talk to the `FeueronGateway`/`FeueronSession` protocols, so test
 | GET | `/personen/suche?q=` | htmx partial; unauthenticated → `401` + `HX-Redirect` |
 | GET | `/personen/{id}` | Person detail: master data, one feueron request (id must be digits) |
 | GET | `/personen/{id}/abschnitte?q=` | htmx: partial with the person's list sections (a feueron request each) and their links in the jump bar (`hx-swap-oob`); errors stay on the page (200, "Erneut laden" only when feueron was unreachable). Without htmx (the page's `<noscript>` link): the whole person page with the sections in it |
-| GET | `/dienstbericht/neu` | Report form; choices come from feueron (cached 10 min per session) |
+| GET | `/dienstbericht/neu` | Report form; choices come from feueron (cached 10 min per session). With the draft marker cookie (`fm_entwurf=1`, set by `report.js`) a small loading page instead, which sends the draft to `/dienstbericht/entwurf`; `?ohne_entwurf=1` skips it |
 | GET | `/dienstbericht/abteilung?abteilung=` | htmx partial: Dienstart/Thema and people of one Abteilung (people via `hx-swap-oob`) |
 | GET | `/dienstbericht/weitere?abteilung=&weitere=` | htmx partial: people of another Abteilung to add (appended; carries a hidden `weitere_abteilung`) |
 | POST | `/dienstbericht` | Session CSRF token + one-time form token; starts entering the report into feueron in the background, redirects to the progress page |
@@ -75,7 +78,7 @@ The routes only talk to the `FeueronGateway`/`FeueronSession` protocols, so test
   There is deliberately no global cap on failed logins: an attacker could use it up on purpose and lock everybody out. A flood of logins from very many addresses can still fill the pending slots for as long as it lasts (users who are logged in are not affected); the README recommends a rate limit on `POST /login` in the reverse proxy as a second layer.
 - **Logs**: the uvicorn access log is filtered (`security.DropQueryString`) so query strings, which carry the names searched for, never reach the logs.
 - **Dienstbericht (writes to feueron)**: every value is checked against the choices feueron offered (Abteilung, Dienstart/Thema pair, modules, vehicles, people, places); ids are digits only; free text is NFC-normalised, stripped of control characters and length-limited. Values reach feueron's page only as data arguments of `page.evaluate` (`_FORM_JS`), never built into a script; a dropdown value the page does not offer stops the step before anything is sent (only the read-only picker searches skip this check). A one-time token per form stops a double tap or reload from creating the report twice. The session keeps the last 5 open and the last 20 used tokens: a used token gets "Bereits gesendet"; a token too old to be known (more forms opened since) brings the form back with a new token, since nothing was sent. When feueron's answer is unclear, the user is told to check feueron before sending again. The result page shows names (people, missing parts) only after checking that feueron's session lives; if feueron does not answer, it shows the report number and that parts are missing, nothing more. feueron's error text is shown to the user but never logged; logs only say how many parts are missing.
-- **Login redirects and drafts**: a page that needs a login sends the user to `/login?weiter=<path>` (the page itself; for htmx requests `HX-Current-URL`; for plain forms the page they belong to, `FORM_PAGES`, since the app sends no Referer). Only the app's own pages are accepted (`login_target`, an allowlist without query strings): no open redirect, and no search terms in URLs. An unsent report form is kept in the browser's `localStorage` (`report.js`), under an anonymous marker of the account (`draft_owner`, a hash of organisation and username). A fresh form posts it to `/dienstbericht/entwurf` only when the marker matches, so on a shared phone another account never sees it. The server keeps no drafts, and a draft is never sent to feueron without the user pressing "Absenden". A draft remembers its form's one-time report token: the progress and result pages name the token of the report they show, and only that draft is removed (once feueron has the report it must not come back as unsent; newer drafts and other accounts' drafts stay). A draft is marked as sent before its form leaves the phone, so a lost answer cannot make it look unsent; a form that comes back because nothing was saved (errors, a refusal from feueron) clears the mark. While a report's outcome is unclear, the form carries the mark itself (hidden `entwurf_gesendet`), and every restore shows the warning to check feueron first, until the draft is sent with a known outcome or discarded. All drafts go on logout and after 12 hours.
+- **Login redirects and drafts**: a page that needs a login sends the user to `/login?weiter=<path>` (the page itself; for htmx requests `HX-Current-URL`; for plain forms the page they belong to, `FORM_PAGES`, since the app sends no Referer). Only the app's own pages are accepted (`login_target`, an allowlist without query strings): no open redirect, and no search terms in URLs. An unsent report form is kept in the browser's `localStorage` (`report.js`), under an anonymous marker of the account (`draft_owner`, a hash of organisation and username). A fresh form posts it to `/dienstbericht/entwurf` only when the marker matches, so on a shared phone another account never sees it. The server keeps no drafts, and a draft is never sent to feueron without the user pressing "Absenden". A draft remembers its form's one-time report token: the progress and result pages name the token of the report they show, and only that draft is removed (once feueron has the report it must not come back as unsent; newer drafts and other accounts' drafts stay). A draft is marked as sent before its form leaves the phone, so a lost answer cannot make it look unsent; a form that comes back because nothing was saved (errors, a refusal from feueron) clears the mark. While a report's outcome is unclear, the form carries the mark itself (hidden `entwurf_gesendet`), and every restore shows the warning to check feueron first, until the draft is sent with a known outcome or discarded. All drafts go on logout and after 12 hours. While the device keeps a draft, `report.js` sets the cookie `fm_entwurf=1` (path `/dienstbericht`, 12 hours, no personal data): `/dienstbericht/neu` then shows a small loading page instead of the whole form, so the form is built once (one report token) when the draft comes back. If the draft is another account's, the page moves on to the empty form (`?ohne_entwurf=1`).
 - **Sessions entering a report** never expire for being idle (nobody may be polling: phone locked, or the session is ending because the account logged in elsewhere), since a report stopped half way stays unfinished in feueron. The maximum session age still applies.
 - **Person page**: the master data comes first (one request, never cached: it is also the check that
   feueron's session lives); the list sections follow through htmx (`/personen/{id}/abschnitte`,
@@ -85,7 +88,7 @@ The routes only talk to the `FeueronGateway`/`FeueronSession` protocols, so test
   instead of 13. A cached copy is shown only after `check_alive()`, so the app session still ends with
   feueron's. Errors and partly failed sections are not kept. The cached data is personal data: it lives
   only in the session's memory and goes with it.
-- **Static files** are linked with their content hash (`static_url`, `?v=`), so a phone never keeps running an outdated `report.js` or stylesheet from its cache.
+- **Static files** are linked with their content hash (`static_url`, `?v=`), so a phone never keeps running an outdated `report.js` or stylesheet from its cache. Asked for with the current hash they are cached for a year (`immutable`); otherwise `no-cache`. Only static files are gzip-compressed: pages carry the CSRF token next to text a user controls, and compressing them would allow BREACH-style guessing of the token.
 - **Misc**: OpenAPI and docs endpoints are disabled and the server header is suppressed. API responses are disposed right after parsing, so Playwright doesn't keep personal data in memory for the session's lifetime.
 - **Container**: runs as non-root `pwuser`; the compose file makes the filesystem read-only (except a `/tmp` tmpfs, which is also `HOME` for Chromium), drops all Linux capabilities and sets `no-new-privileges`. The base image is pinned by digest.
 - **OWASP Top 10 (2021) mapping**: A01 auth on every data route; A02 HTTPS-only cookies and HSTS; A03 autoescaping and no SQL; A04 rate limiting and session caps; A05 strict headers, no debug endpoints; A06 `pip-audit` in CI (weekly too), Dependabot, actions pinned to SHAs; A07 throttling per client and per account, session rotation, per-account session cap and timeouts; A08 SRI on vendored JS, image dependencies pinned with hashes; A09 failed logins logged by IP, never with credentials, no query strings in access logs; A10 the app only contacts the configured `FEUERON_BASE_URL`.
@@ -136,8 +139,13 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build  
 ```
 
 Without Compose: `docker build -f docker/Dockerfile .` from the repository root; run it with
-`--init --shm-size=512m`. The app must stay a single process (sessions and browser contexts live in
+`--init --shm-size=512m --stop-timeout=30`. The app must stay a single process (sessions and browser contexts live in
 memory), so don't scale it to several replicas without sticky sessions.
+
+**Stopping**: uvicorn waits at most 5 s for running requests (`SHUTDOWN_REQUESTS_SECONDS`), then every
+session is ended at once (`SessionStore.close_all()`): a running report is stopped (up to 10 s) and the
+user is logged out of feueron (up to 5 s). Compose gives the container 30 s (`stop_grace_period`;
+Docker's default of 10 s would kill it before the feueron logouts).
 
 ## Continuous integration
 
@@ -172,7 +180,7 @@ as latest.
 feueron's Dienstbuch is an old server-rendered wizard, not part of the JSON API. Each page is one form; feueron's
 buttons set the hidden field `submitName` and submit it. A session-wide CSRF token (OWASP CSRFGuard) is put into
 the forms by feueron's JavaScript, so the app opens each page in the user's hidden page, sets fields by name and
-submits (`_submit()` in `client.py`). After each step it checks that feueron landed on the expected page.
+submits (`FeueronPages.submit()` in `pages.py`; the steps are in `wizard.py`). After each step it checks that feueron landed on the expected page.
 
 | Step | Page | `submitName` | Fields |
 | --- | --- | --- | --- |
@@ -214,7 +222,9 @@ the Personen page of a saved report, not before the form is shown. An id feueron
 (listed as missing; the rest of the report goes on).
 
 **Tauglichkeit of one person** (AGT Übung, G26.3, AGT Strecke, Einweisungsfahrt; verified 2026-12-15 in an attended session
-for AGT Übung): extra values in the person's Rolle dropdown (`PERSON_TAUGLICHKEITEN`, Einsatzabteilung only);
+for AGT Übung): extra values in the person's Rolle dropdown (`PERSON_TAUGLICHKEITEN`, Einsatzabteilung only;
+the feueron ids are in code, unlike the configured `FM_TAUGLICHKEITEN`: another organisation whose feueron uses other
+ids would need them configurable too);
 such a person is Teilnehmer, and the time field holds the minutes under breathing apparatus. On the person's
 first entry: `change`, choose `selectedMenuTauglichkeitIdSingleEdit` (feueron reloads), `save` with
 `tauglichkeitVoraussetzungenStatusSingleEdit=ERFUELLT`. For AGT Übung and AGT Strecke the entry is opened again

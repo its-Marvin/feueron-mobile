@@ -58,9 +58,9 @@
 {% macro persons_section(members, abteilung, options, staff_group, extra_groups, roles, values, chosen, errors, oob=False) %}
 <section class="card section stack" id="personen" {% if oob %}hx-swap-oob="true"{% endif %}>
   <h2>Personen <span class="count">{{ members|length }}</span></h2>
-  {% set with_carers = roles|selectattr("value", "equalto", "B")|list %}
+  {% set with_carers = is_youth(abteilung) %}
   <p class="hint">Haken für alle, die dabei waren. Bei Ausbildern{% if with_carers %} und Betreuern{% endif %} die Rolle ändern und die Vor-/Nachbereitungszeit (h:mm) eintragen.{% if with_carers %} Mindestens ein Ausbilder ist nötig.{% endif %}</p>
-  {% if roles|selectattr("value", "equalto", "AGT_UEBUNG")|list %}
+  {% if has_person_tauglichkeiten(abteilung) %}
   <p class="hint">AGT Übung, G26.3, AGT Strecke und Einweisungsfahrt: die Person ist Teilnehmer und erhält diese
     Tauglichkeit. Bei AGT Übung und AGT Strecke die Zeit unter Atemschutz eintragen (Minuten oder h:mm).
     Wer eine davon erhält, kann keine „Tauglichkeit für alle“ bekommen.</p>

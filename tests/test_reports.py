@@ -59,6 +59,23 @@ def test_form_shows_choices_from_feueron(client):
     assert "MGA - 5.1 Erste Hilfe" in html
 
 
+def test_a_draft_on_the_device_gets_a_loading_page_instead_of_a_second_form(client, gateway):
+    login(client)
+    session = gateway.sessions[-1]
+
+    async def no_feueron(*args, **kwargs):
+        raise AssertionError("the loading page must not ask feueron")
+    session.report_options = no_feueron
+    client.cookies.set("fm_entwurf", "1", path="/dienstbericht")
+    page = client.get("/dienstbericht/neu")
+    assert page.status_code == 200 and "data-draft-loading" in page.text
+    assert 'name="report_token"' not in page.text and csrf_from(page.text)
+    assert 'href="/dienstbericht/neu?ohne_entwurf=1"' in page.text  # without script
+    del session.report_options
+    page = client.get("/dienstbericht/neu?ohne_entwurf=1")
+    assert 'name="report_token"' in page.text and "data-draft-loading" not in page.text
+
+
 def test_changing_abteilung_reloads_topics_and_people(client):
     login(client)
     part = client.get("/dienstbericht/abteilung", params={"abteilung": "Jugendfeuerwehr"},

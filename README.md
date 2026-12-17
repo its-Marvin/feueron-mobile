@@ -109,6 +109,7 @@ eine bestimmte Version festhalten. Es werden keine Daten gespeichert; ein Neusta
       proxy_set_header X-Forwarded-For $remote_addr;   # überschreiben, nicht anhängen
       proxy_set_header X-Forwarded-Proto $scheme;
       client_max_body_size 1m;   # die App nimmt ohnehin höchstens 512 KB an
+      gzip off;   # die App komprimiert ihre statischen Dateien selbst; Seiten nie (BREACH)
 
       location = /login {
           limit_req zone=fm_login burst=5 nodelay;

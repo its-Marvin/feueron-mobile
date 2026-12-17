@@ -102,6 +102,16 @@ Requirements from the owner: **no Java**, tests and README required. Security is
 - CI: ruff + mypy (not strict); a weekly job checks the vendored htmx version. One test job installs
   exactly the image's pinned requirements (`docker/requirements-docker.txt`).
 
+## Decisions (2026-12-17, remaining findings)
+
+- MAINT-2 done: `client.py` split into `api.py` (JSON API), `pages.py` (form pages), `wizard.py` (entering a
+  report) and the session/gateway; `dienstbericht.py` became a package (`models`, `validation`, `parsing`) that
+  re-exports everything. MAINT-1 (splitting `create_app()`) is accepted as it is (owner).
+- PERF-3: report choices that two requests load at the same time are loaded twice; accepted (owner).
+- Only static files are compressed (gzip in the app). Pages never: BREACH (CSRF token next to user text).
+- A draft on the device sets the cookie `fm_entwurf=1` (no personal data), so `/dienstbericht/neu` shows a
+  loading page and builds the form once, with the draft.
+
 ## Rules that must not break
 
 - Never store, log or echo feueron credentials. Never commit `.discovery/` (personal data).
@@ -114,7 +124,7 @@ Requirements from the owner: **no Java**, tests and README required. Security is
   `api_get`) over DOM scraping. Validate every id from user input (digits only) before it goes into an API path.
 - After login the hidden page is parked on `about:blank`: feueron pages poll in the background and would
   otherwise keep the feueron session alive by themselves.
-- feueron's old form pages (Dienstbuch) are driven through `_submit()`: fill the page's own form and submit it,
+- feueron's old form pages (Dienstbuch) are driven through `FeueronPages.submit()` (`feueron/pages.py`): fill the page's own form and submit it,
   so feueron's CSRF token and hidden fields go along. Pass values as `page.evaluate` arguments only. A dropdown value feueron does not offer stops
   the step before anything is sent (`strict`, default): such a value made feueron save and then crash. Check the
   landing page after every step; never report success for a step that did not reach its page.

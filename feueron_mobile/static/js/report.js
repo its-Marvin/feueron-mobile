@@ -199,6 +199,15 @@
   // request leaves, so a lost answer cannot make it look unsent. A page that comes back with
   // the form (not saved, needs correcting) saves the draft again without the mark; when the
   // outcome is unclear, the server keeps it in the form instead (entwurf_gesendet).
+  // A marker cookie tells the server that this device keeps a draft: /dienstbericht/neu then
+  // shows a small loading page and this script sends the draft, instead of building the form
+  // twice. Only "1": the draft itself never leaves the device this way.
+  function markDrafts(store) {
+    var secure = window.location.protocol === "https:" ? "; secure" : "";
+    var age = draftKeys(store).length ? DRAFT_MS / 1000 : 0;
+    document.cookie = "fm_entwurf=1; path=/dienstbericht; max-age=" + age + "; samesite=strict" + secure;
+  }
+
   function saveDraft(sending) {
     var form = draftForm(), store = storage(), key = draftKey(form);
     if (!form || !store || !key) return;
@@ -212,6 +221,7 @@
       store.setItem(key, JSON.stringify({ saved: Date.now(), entries: entries,
                                           token: token ? token.value : "", pending: sending === true }));
     } catch (e) { /* storage full or blocked: the form still works */ }
+    markDrafts(store);
   }
 
   function saveSoon(e) {
@@ -221,15 +231,27 @@
     saveTimer = setTimeout(function () { saveDraft(false); }, 400);
   }
 
+  // The loading page cannot restore anything (storage blocked, no account): the empty form,
+  // and the marker goes so the next visit does not come here again.
+  function openEmptyForm() {
+    var secure = window.location.protocol === "https:" ? "; secure" : "";
+    document.cookie = "fm_entwurf=; path=/dienstbericht; max-age=0; samesite=strict" + secure;
+    window.location.replace("/dienstbericht/neu?ohne_entwurf=1");
+  }
+
   function setupDraft() {
     var store = storage();
-    if (!store) return;
+    if (!store) {
+      if (document.querySelector("form[data-draft-loading]")) openEmptyForm();
+      return;
+    }
     draftKeys(store).forEach(function (k) {  // old drafts of any account go
       var d = readDraft(store, k);
       if (!d || !(Date.now() - d.saved < DRAFT_MS)) store.removeItem(k);
     });
     if (document.querySelector("[data-draft-clear]")) {  // logged out on purpose
       draftKeys(store).forEach(function (k) { store.removeItem(k); });
+      markDrafts(store);
       return;
     }
     var sent = document.querySelector("[data-draft-sent]");
@@ -251,7 +273,14 @@
         }
       });
     }
+    markDrafts(store);
     var form = draftForm(), key = draftKey(form);
+    var loading = !!form && form.hasAttribute("data-draft-loading");
+    if (loading && (!key || !(readDraft(store, key) || { entries: [] }).entries.length)) {
+      // the marker was for another account's draft (or an old one): the empty form
+      openEmptyForm();
+      return;
+    }
     if (!form || !key) return;
     form.addEventListener("submit", function (e) {  // kept until the report is in feueron
       if (e.defaultPrevented) return;  // a second tap (busy.js): nothing is sent
@@ -289,6 +318,7 @@
   function discardDraft() {
     var store = storage(), key = draftKey(draftForm());
     if (store && key) store.removeItem(key);
+    if (store) markDrafts(store);
     window.location.href = "/dienstbericht/neu";
   }
 

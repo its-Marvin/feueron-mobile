@@ -43,3 +43,13 @@ def now(utc: dt.datetime | None = None) -> dt.datetime:
 def today(utc: dt.datetime | None = None) -> dt.date:
     """Today's date in Germany."""
     return now(utc).date()
+
+
+def de_date(d: dt.date) -> str:
+    """A date as feueron writes it ("24.12.2026")."""
+    return d.strftime("%d.%m.%Y")
+
+
+def de_time(t: dt.datetime) -> str:
+    """A time as feueron writes it ("19:30")."""
+    return t.strftime("%H:%M")

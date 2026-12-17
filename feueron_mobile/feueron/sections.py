@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .. import localtime
+from ..localtime import de_date
 
 # --- configuration --------------------------------------------------------------
 
@@ -122,10 +123,6 @@ def parse_date(value: Any) -> dt.date | None:
         except ValueError:
             return None
     return None
-
-
-def de_date(d: dt.date) -> str:
-    return d.strftime("%d.%m.%Y")
 
 
 def format_minutes(value: Any) -> str:

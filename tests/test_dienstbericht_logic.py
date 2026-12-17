@@ -8,10 +8,10 @@ from feueron_mobile.feueron.dienstbericht import (
     PERSON_TAUGLICHKEITEN,
     TEXT_MAX,
     Choice,
-    Entry,
     Member,
     ModuleSlot,
     PersonTauglichkeit,
+    ReportEntry,
     Topic,
     as_entries_from_grid,
     clean_text,
@@ -261,7 +261,7 @@ GRID = {"totalrows": 2, "rows": [
 def test_entries_from_grid():
     entries, total = entries_from_grid(GRID)
     assert total == 2 and [e.id for e in entries] == ["1001", "1002"]
-    assert entries[1] == Entry("1002", "Musterfrau, Erika", "Teilnehmer", "", "wie Bericht...", "")
+    assert entries[1] == ReportEntry("1002", "Musterfrau, Erika", "Teilnehmer", "", "wie Bericht...", "")
     with pytest.raises(ValueError):
         entries_from_grid({"rows": "nein"})
 
@@ -424,7 +424,7 @@ def test_grid_lists_the_tauglichkeit():
 def test_first_entries_take_one_per_person_the_oldest():
     max_, erika, erika2 = (Member("11", "Max", "Mustermann"), Member("12", "Erika", "Musterfrau"),
                            Member("13", "Erika", "Musterfrau"))
-    entries = [Entry(i, label) for i, label in (
+    entries = [ReportEntry(i, label) for i, label in (
         ("2011", "Mustermann, Max"), ("1011", "Mustermann, Max"), ("1012", "Musterfrau, Erika"),
         ("2012", "Musterfrau, Erika"), ("1013", "Musterfrau, Erika"), ("999", "Anders, Otto"))]
     assert [e.id for e in first_entries(entries, [max_, erika])] == ["1011", "1012"]
