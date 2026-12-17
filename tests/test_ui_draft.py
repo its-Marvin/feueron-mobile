@@ -187,3 +187,67 @@ def test_logout_removes_drafts_from_the_device(app_url):
             await browser.close()
 
     asyncio.run(run())
+
+
+def test_a_kept_draft_builds_the_form_only_once(app_url):
+    """PERF-6: with the marker cookie, /dienstbericht/neu shows a small loading page and the
+    form is built once, with the draft (one report token instead of two)."""
+    async def run():
+        async with async_playwright() as p:
+            browser = await p.chromium.launch()
+            context = await browser.new_context()
+            page = await context.new_page()
+            errors = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            await page.goto(app_url + "/dienstbericht/neu")
+            await _login(page, GOOD_USER)
+            await page.fill("textarea[name=kurzbericht]", "Leitern")
+            await page.wait_for_timeout(700)
+            marker = [c for c in await context.cookies() if c["name"] == "fm_entwurf"]
+            assert marker and marker[0]["value"] == "1" and marker[0]["path"] == "/dienstbericht"
+
+            async def end_session():  # a timeout: the app's cookie goes, the device keeps its own
+                await context.clear_cookies()
+                await context.add_cookies(marker)
+
+            bodies: dict[str, str] = {}
+
+            async def record(route):  # read each answer before the page moves on
+                response = await route.fetch(max_redirects=0)
+                if response.status == 200:
+                    bodies[route.request.url.split(app_url, 1)[1]] = await response.text()
+                await route.fulfill(response=response)
+            # opened again later (a redirect, as after a login, is not routed by Playwright)
+            await page.route("**/dienstbericht/*", record)
+            await page.goto(app_url + "/dienstbericht/neu")
+            await page.wait_for_selector("#entwurf-verwerfen")
+            assert await page.input_value("textarea[name=kurzbericht]") == "Leitern"
+            assert "data-draft-loading" in bodies["/dienstbericht/neu"]
+            assert 'name="report_token"' not in bodies["/dienstbericht/neu"]
+            assert 'name="report_token"' in bodies["/dienstbericht/entwurf"]
+            await page.unroute("**/dienstbericht/*")
+
+            # after a new login too
+            await end_session()
+            await page.goto(app_url + "/dienstbericht/neu")
+            await _login(page, GOOD_USER)
+            await page.wait_for_selector("#entwurf-verwerfen")
+            assert await page.input_value("textarea[name=kurzbericht]") == "Leitern"
+
+            # the marker, but no draft of this account: the empty form
+            await end_session()
+            await page.goto(app_url + "/dienstbericht/neu")
+            await _login(page, OTHER_USER)
+            await page.wait_for_url("**/dienstbericht/neu?ohne_entwurf=1")
+            await page.wait_for_selector("textarea[name=kurzbericht]")
+            assert await page.input_value("textarea[name=kurzbericht]") == ""
+
+            # logged out on purpose: drafts and the marker go
+            await page.click("form.logout button")
+            await page.wait_for_load_state()
+            await page.wait_for_timeout(300)
+            assert not [c for c in await context.cookies() if c["name"] == "fm_entwurf"]
+            assert errors == []
+            await browser.close()
+
+    asyncio.run(run())

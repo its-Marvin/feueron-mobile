@@ -29,6 +29,8 @@ services:
       FM_TAUGLICHKEITEN: ${FM_TAUGLICHKEITEN:-}
     # reaps the Chromium child processes
     init: true
+    # time to log every session out of feueron before the container is killed (default 10 s)
+    stop_grace_period: 30s
     # Chromium's shared memory; Docker's default of 64 MB is too small for several sessions
     shm_size: 512m
     # nothing in the container is writable except /tmp (HOME: Chromium profile and crash data)

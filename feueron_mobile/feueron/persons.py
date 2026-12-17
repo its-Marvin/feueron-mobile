@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .. import localtime
-from .sections import Section
+from .sections import Section, format_value
 
 MAX_RESULTS = 50
 MAX_VARIANTS = 4
@@ -220,8 +220,6 @@ _PERSONAL = [
 
 
 def _personal_facts(data: dict) -> tuple[tuple[str, str], ...]:
-    from .sections import format_value  # local import: sections imports nothing from here
-
     facts = []
     for key, label in _PERSONAL:
         raw = data.get(key)

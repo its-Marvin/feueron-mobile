@@ -10,13 +10,15 @@ import logging
 import unicodedata
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from fastapi import FastAPI, Form, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.middleware.gzip import GZipMiddleware
+from starlette.types import Scope
 
 from . import localtime
 from .config import Settings
@@ -39,8 +41,11 @@ from .feueron.dienstbericht import (
     TEXT_MAX,
     Choice,
     Member,
+    ReportDraft,
     ReportOptions,
     has_modules,
+    has_person_tauglichkeiten,
+    is_youth,
     roles_for,
     sorted_topics,
     staff_gruppe,
@@ -76,6 +81,8 @@ SENT_UNKNOWN = ("Dieser Bericht wurde schon gesendet, aber das Ergebnis ist nich
                 "feueron nachsehen, ob er angelegt wurde, bevor du ihn noch einmal sendest.")
 STALE_FORM = ("Dieses Formular war zu alt und wurde nicht gesendet. Bitte prüfe die Angaben "
               "und sende es noch einmal.")
+#: Set by report.js while a draft is kept on the device (only "1"; no personal data).
+DRAFT_COOKIE = "fm_entwurf"
 # Plain (non-htmx) forms and the page they are sent from, to lead back there after a login.
 # The browser sends no Referer (Referrer-Policy: no-referrer).
 FORM_PAGES = {"/dienstbericht": "/dienstbericht/neu", "/dienstbericht/entwurf": "/dienstbericht/neu"}
@@ -86,6 +93,23 @@ def static_url(path: str) -> str:
     """URL of a static file with its content hash, so browsers never run an outdated copy."""
     digest = hashlib.sha256((BASE_DIR / "static" / path).read_bytes()).hexdigest()[:12]
     return f"/static/{path}?v={digest}"
+
+
+#: Static files under their current hash URL (static_url) never change: browsers keep them.
+STATIC_IMMUTABLE = "public, max-age=31536000, immutable"
+
+
+class VersionedStaticFiles(StaticFiles):
+    """Static files: cached for a year when asked for with their current hash (`?v=`),
+    otherwise checked with the server on every use."""
+
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        response = await super().get_response(path, scope)
+        if response.status_code in (200, 304):
+            version = parse_qs(scope.get("query_string", b"").decode("latin-1")).get("v", [""])[0]
+            current = static_url(path.replace("\\", "/")).rsplit("?v=", 1)[1]
+            response.headers["cache-control"] = STATIC_IMMUTABLE if version == current else "no-cache"
+        return response
 
 
 class NotAuthenticated(Exception):
@@ -144,11 +168,16 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
     app.add_middleware(BodyLimitMiddleware)
     app.add_middleware(UntrustedProxyWarning)
     app.add_middleware(SecurityHeadersMiddleware, hsts=settings.cookie_secure)  # outermost
-    app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
+    # Compressed: static files only. Pages carry the CSRF token next to text a user can
+    # control; compressing them would allow BREACH style guessing of the token.
+    app.mount("/static", GZipMiddleware(VersionedStaticFiles(directory=BASE_DIR / "static")),
+              name="static")
     templates = Jinja2Templates(directory=BASE_DIR / "templates")
-    templates.env.filters["date_de"] = lambda d: d.strftime("%d.%m.%Y") if isinstance(d, dt.date) else ""
+    templates.env.filters["date_de"] = lambda d: localtime.de_date(d) if isinstance(d, dt.date) else ""
     tauglichkeiten = tuple(Choice(value, label) for value, label in settings.tauglichkeiten)
-    templates.env.globals.update(has_modules=has_modules, MODULES_MAX=MODULES_MAX,
+    templates.env.globals.update(has_modules=has_modules, is_youth=is_youth,
+                                 has_person_tauglichkeiten=has_person_tauglichkeiten,
+                                 MODULES_MAX=MODULES_MAX,
                                  MODULE_MINUTES=MODULE_MINUTES, static_url=static_url,
                                  TAUGLICHKEITEN=tauglichkeiten)
     app.state.store = store
@@ -508,6 +537,13 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         job = session.report_job
         if job and not job.finished:  # one report at a time; and the page lock is busy for minutes
             return RedirectResponse("/dienstbericht/fortschritt", status_code=303)
+        # fresh: report.js may fill in a draft this user left on the device. Unless it is the
+        # draft of the report entered last (its result page may never have been opened).
+        sent = job.token if job and job.result is not None else None
+        if request.cookies.get(DRAFT_COOKIE) == "1" and "ohne_entwurf" not in request.query_params:
+            # a draft is on the device: report.js sends it, and the form is built once, with it
+            return render(request, "report_restoring.html", session=session, sent_token=sent,
+                          draft_owner=draft_owner(settings.feueron_organisation, session.username))
         try:
             ctx = await report_context(session)
         except (AccessDenied, FeueronUnavailable) as exc:
@@ -516,9 +552,6 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         options = ctx["options"]
         values = {"datum": localtime.today().isoformat(), "verfasser": options.verfasser,
                   "abteilung": ctx["abteilung"]}
-        # fresh: report.js may fill in a draft this user left on the device. Unless it is the
-        # draft of the report entered last (its result page may never have been opened).
-        sent = job.token if job and job.result is not None else None
         return report_page(request, session, values=values, fresh=True, sent_token=sent, **ctx)
 
     @app.get("/dienstbericht/abteilung")
@@ -656,14 +689,14 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         job = ReportJob(draft=draft, form={"values": values, "chosen": chosen,
                                            "abteilung": get("abteilung"), "extra": extra},
                         token=token)
-        job.task = asyncio.create_task(enter_report(session, job))
+        job.task = asyncio.create_task(enter_report(session, job, draft))
         session.report_job = job
         return RedirectResponse("/dienstbericht/fortschritt", status_code=303)
 
-    async def enter_report(session: AppSession, job: ReportJob) -> None:
+    async def enter_report(session: AppSession, job: ReportJob, draft: ReportDraft) -> None:
         try:
-            job.result = await session.feueron.create_report(job.draft, job.progress)
-            log.info("Dienstbericht entered (%d part(s) missing)", len(job.result.missing))
+            job.result = result = await session.feueron.create_report(draft, job.progress)
+            log.info("Dienstbericht entered (%d part(s) missing)", len(result.missing))
         except ReportNotSaved as exc:
             reason = f" feueron meldet: {exc.reason}" if exc.reason else ""
             job.error = "feueron hat den Bericht nicht gespeichert." + reason

@@ -1,0 +1,238 @@
+"""Driving feueron's old Struts form pages (Dienstbuch) in a session's hidden page.
+
+Every method here is called with the session's ``_lock`` held; the session parks the page
+on ``about:blank`` afterwards.
+"""
+from __future__ import annotations
+
+import contextlib
+import logging
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, Protocol, TypeVar
+from urllib.parse import parse_qsl, urlencode, urlsplit
+
+from playwright.async_api import BrowserContext, Page
+from playwright.async_api import Error as PlaywrightError
+
+from ..config import Settings
+from . import selectors as S
+from .api import api_get
+from .errors import AccessDenied, FeueronUnavailable, NotFound, SessionExpired
+
+log = logging.getLogger(__name__)
+
+
+class _HasId(Protocol):
+    @property
+    def id(self) -> str: ...
+
+
+Row = TypeVar("Row", bound=_HasId)
+
+# JavaScript run inside one of feueron's old Struts pages: find the form whose
+# action ends with the given path, set fields by name (creating hidden inputs for
+# names the page does not have, adding missing <select> options), and, when a
+# submitName is given, submit it like feueron's own buttons do. Values are passed
+# as data (never built into the script). Returns "ok", "noform" or "badvalue:<names>".
+_FORM_JS = """
+([action, fields, submitName, strict]) => {
+  const form = Array.from(document.forms)
+    .find(f => (f.getAttribute('action') || '').split('?')[0].endsWith(action));
+  if (!form) return 'noform';
+  const bad = [];
+  const set = (name, value) => {
+    const els = Array.from(form.elements).filter(e => e.name === name);
+    if (!els.length) {
+      const input = document.createElement('input');
+      input.type = 'hidden'; input.name = name; input.value = value;
+      form.appendChild(input);
+      return;
+    }
+    for (const el of els) {
+      if (el.tagName === 'SELECT' && !Array.from(el.options).some(o => o.value === value)) {
+        if (strict && value !== '') { bad.push(name); return; }  // feueron does not offer it
+        el.add(new Option(value, value));  // clearing, or a picker search
+      }
+      el.value = value;
+    }
+  };
+  for (const [name, value] of Object.entries(fields)) set(name, value);
+  if (bad.length) return 'badvalue:' + bad.join(',');
+  if (submitName !== null) {
+    set('submitName', submitName);
+    HTMLFormElement.prototype.submit.call(form);
+  }
+  return 'ok';
+}
+"""
+
+
+class StepFailed(Exception):
+    """A page of feueron's report wizard did not end where expected.
+
+    `uncertain`: feueron answered with an HTTP error, so whether the step took
+    effect is unknown.
+    """
+
+    def __init__(self, reason: str = "", uncertain: bool = False):
+        super().__init__(reason)
+        self.reason = reason
+        self.uncertain = uncertain
+
+
+class StepSkipped(StepFailed):
+    """A step was left out before anything was sent; the following steps can go on."""
+
+
+async def is_logged_out(page: Page) -> bool:
+    """True when feueron shows its login form or its "Timeout" page."""
+    if S.LOGIN_PATH in page.url:
+        return True
+    if await page.locator(S.SEL_PASS).count() > 0:
+        return True
+    return (await page.title()).strip() in S.EXPIRED_TITLES
+
+
+class FeueronPages:
+    """One session's hidden page on feueron's form pages, and its JSON API."""
+
+    def __init__(self, settings: Settings, context: BrowserContext, page: Page):
+        self.settings = settings
+        self.context = context
+        self.page = page
+
+    async def api(self, path: str, params: dict[str, str] | None = None) -> Any:
+        return await api_get(self.context, self.settings, path, params)
+
+    async def content(self) -> str:
+        return await self.page.content()
+
+    async def check(self) -> None:
+        if await is_logged_out(self.page):
+            raise SessionExpired()
+
+    def path(self) -> str:
+        return urlsplit(self.page.url).path
+
+    async def goto(self, path: str, params: dict[str, str] | None = None) -> None:
+        url = self.settings.feueron_base_url + path
+        if params:
+            url += ("&" if "?" in url else "?") + urlencode(params)
+        await self.page.goto(url, wait_until="load")
+        await self.check()
+
+    async def error_text(self) -> str:
+        errors = self.page.locator(S.SEL_DBU_ERRORS)
+        with contextlib.suppress(PlaywrightError):
+            if await errors.count():
+                return " ".join((await errors.first.inner_text()).split())[:300]
+        return ""
+
+    async def submit(self, action: str, submit_name: str, fields: dict[str, str],
+                     expect: str, strict: bool = True) -> None:
+        """Fill the page's form like a user and press one of feueron's buttons.
+
+        strict: a dropdown value feueron does not offer stops the step before anything is
+        sent (a wrong value made feueron crash after saving). Only the read-only searches
+        of feueron's pickers are filled without this check."""
+        filled = await self.page.evaluate(_FORM_JS, [action, fields, None, strict])
+        if filled.startswith("badvalue:"):  # nothing was sent
+            log.warning("feueron does not offer the value for %s", filled.split(":", 1)[1])
+            raise StepFailed("feueron bietet einen gewählten Wert nicht an "
+                             f"({filled.split(':', 1)[1]})")
+        if filled != "ok":
+            await self.check()
+            raise StepFailed("Formular nicht gefunden")
+        async with self.page.expect_navigation(wait_until="load") as nav:
+            await self.page.evaluate(_FORM_JS, [action, {}, submit_name, strict])
+        response = await nav.value
+        await self.check()
+        if response is not None and response.status >= 400:
+            raise StepFailed(uncertain=True)
+        if not self.path().endswith(expect):
+            sent = ""
+            if response is not None and self.settings.debug_dir:
+                first = response.request
+                while first.redirected_from is not None:
+                    first = first.redirected_from
+                sent = first.post_data or ""
+            await self.debug_dump(submit_name, sent)
+            raise StepFailed(await self.error_text())
+
+    async def debug_dump(self, what: str, sent: str = "") -> None:
+        """Development only (FM_DEBUG_DIR): keep a copy of a page where a step went wrong."""
+        if not self.settings.debug_dir:
+            return
+        with contextlib.suppress(Exception):  # never let debugging break the step
+            folder = Path(self.settings.debug_dir)
+            folder.mkdir(parents=True, exist_ok=True)  # noqa: ASYNC240 - development only
+            name = time.strftime("%Y%m%d-%H%M%S-") + "".join(c for c in what if c.isalnum())[:30]
+            (folder / (name + ".html")).write_text(
+                f"<!-- {self.page.url} -->\n" + await self.page.content(), encoding="utf-8")
+            await self.page.screenshot(path=str(folder / (name + ".png")), full_page=True)
+            if sent:  # what the app sent, one field per line (the CSRF token left out)
+                lines = [f"{k}={v}" for k, v in parse_qsl(sent, keep_blank_values=True)
+                         if k != "OWASP-CSRFTOKEN"]
+                (folder / (name + ".sent.txt")).write_text("\n".join(lines) + "\n", encoding="utf-8")
+            log.warning("step %s went wrong: page saved in %s", what, folder)
+
+    async def open_new_report(self) -> None:
+        """Bring the page to feueron's empty "new report" form."""
+        await self.goto(S.DBU_START)
+        path = self.path()
+        if not path.endswith(S.DBU_NEW):
+            # feueron reopens the report used last; its "Neuer Bericht" button leads on
+            name = "/" + path.rsplit("/", 1)[-1]
+            if "ea-standard-Dbu-" not in name:
+                raise AccessDenied()  # no Dienstbuch for this user
+            await self.submit(name, "ea-new", {}, S.DBU_NEW)
+
+    async def pick(self, path: str, params: dict[str, str], fields: dict[str, str]) -> Any:
+        """Run one of feueron's picker searches and return its JSON hits."""
+        await self.goto(path, params)
+        await self.submit(path, "do_search", {**fields, "do_search": "Suche starten"}, path,
+                          strict=False)
+        return await self.api(path, S.PICK_LIST_PARAMS)
+
+    async def open_entry(self, path: str, entry_id: str) -> None:
+        """Select one entry of a report page's grid and open it for editing."""
+        await self.goto(path, {"action": "select", "id": entry_id})
+        if not self.path().endswith(path):
+            raise StepFailed()
+        await self.submit(path, "change", {}, path)
+
+    async def grid(self, path: str, list_params: dict[str, str],
+                   parse: Callable[[Any], tuple[list[Row], int]], what: str) -> list[Row]:
+        """All rows of one of the report's grids (rows have an `id`)."""
+        rows: list[Row] = []
+        seen: set[str] = set()
+        for page in range(50):
+            params = dict(list_params)
+            if page:  # UNVERIFIED: feueron sent all rows at once so far
+                params.update(pagenum=str(page), recordstartindex=str(page * 10),
+                              recordendindex=str(page * 10 + 10))
+            try:
+                entries, total = parse(await self.api(path, params))
+            except (ValueError, AccessDenied, NotFound, FeueronUnavailable):
+                raise StepFailed(f"{what} nicht lesbar") from None
+            fresh = [e for e in entries if e.id not in seen]
+            rows += fresh
+            seen.update(e.id for e in fresh)
+            if len(rows) >= total or not fresh:
+                break
+        return rows
+
+    async def end_editing(self) -> bool:
+        """Best effort: leave feueron's edit mode. True if feueron's session turned out to be over."""
+        name = "/" + self.path().rsplit("/", 1)[-1]
+        if "ea-standard-Dbu-" not in name:
+            return False
+        try:
+            await self.submit(name, "ea-edit-end", {}, name)
+        except SessionExpired:
+            return True
+        except (StepFailed, PlaywrightError):
+            pass
+        return False

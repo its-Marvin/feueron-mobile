@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block scripts %}<script src="{{ static_url('js/report.js') }}" defer></script>{% endblock %}
+{% block title %}Dienstbericht – feueron mobil{% endblock %}
+{% block content %}
+<h1 class="page-title">Neuer Dienstbericht</h1>
+{# A draft is kept on this device (report.js set the marker cookie). report.js sends it to
+   /dienstbericht/entwurf, which shows the form with it; without one for this account it opens
+   the empty form. The form is built only once, with one report token. #}
+{% if sent_token %}<div data-draft-sent="{{ sent_token }}" hidden></div>{% endif %}
+<form id="bericht" class="card section" data-draft-owner="{{ draft_owner }}" data-draft="fresh" data-draft-loading>
+  <input type="hidden" name="csrf_token" value="{{ session.csrf_token }}">
+  <p class="muted" role="status">Deine Eingaben von vorhin werden geladen …</p>
+  <noscript><p><a href="/dienstbericht/neu?ohne_entwurf=1">Leeres Formular öffnen</a></p></noscript>
+</form>
+{% endblock %}
