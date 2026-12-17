@@ -1,0 +1,3 @@
+{# The person page's sections (loaded by htmx after the master data), and their links in the jump bar. #}
+{% include "partials/person_sections_body.html" %}
+<span id="sprung-abschnitte" class="jump-group" hx-swap-oob="true">{% if sections %}{% for sec in sections.sections %}<a href="#{{ sec.anchor }}">{{ sec.title }}</a>{% endfor %}{% endif %}</span>

@@ -44,7 +44,8 @@ The routes only talk to the `FeueronGateway`/`FeueronSession` protocols, so test
 | POST | `/logout` | Session CSRF token; also logs out of feueron |
 | GET | `/personen?q=` | Full page (works without JS) |
 | GET | `/personen/suche?q=` | htmx partial; unauthenticated → `401` + `HX-Redirect` |
-| GET | `/personen/{id}` | Person detail (id must be digits) |
+| GET | `/personen/{id}` | Person detail: master data, one feueron request (id must be digits) |
+| GET | `/personen/{id}/abschnitte?q=` | htmx: partial with the person's list sections (a feueron request each) and their links in the jump bar (`hx-swap-oob`); errors stay on the page (200, "Erneut laden" only when feueron was unreachable). Without htmx (the page's `<noscript>` link): the whole person page with the sections in it |
 | GET | `/dienstbericht/neu` | Report form; choices come from feueron (cached 10 min per session) |
 | GET | `/dienstbericht/abteilung?abteilung=` | htmx partial: Dienstart/Thema and people of one Abteilung (people via `hx-swap-oob`) |
 | GET | `/dienstbericht/weitere?abteilung=&weitere=` | htmx partial: people of another Abteilung to add (appended; carries a hidden `weitere_abteilung`) |
@@ -76,6 +77,14 @@ The routes only talk to the `FeueronGateway`/`FeueronSession` protocols, so test
 - **Dienstbericht (writes to feueron)**: every value is checked against the choices feueron offered (Abteilung, Dienstart/Thema pair, modules, vehicles, people, places); ids are digits only; free text is NFC-normalised, stripped of control characters and length-limited. Values reach feueron's page only as data arguments of `page.evaluate` (`_FORM_JS`), never built into a script; a dropdown value the page does not offer stops the step before anything is sent (only the read-only picker searches skip this check). A one-time token per form stops a double tap or reload from creating the report twice. The session keeps the last 5 open and the last 20 used tokens: a used token gets "Bereits gesendet"; a token too old to be known (more forms opened since) brings the form back with a new token, since nothing was sent. When feueron's answer is unclear, the user is told to check feueron before sending again. The result page shows names (people, missing parts) only after checking that feueron's session lives; if feueron does not answer, it shows the report number and that parts are missing, nothing more. feueron's error text is shown to the user but never logged; logs only say how many parts are missing.
 - **Login redirects and drafts**: a page that needs a login sends the user to `/login?weiter=<path>` (the page itself; for htmx requests `HX-Current-URL`; for plain forms the page they belong to, `FORM_PAGES`, since the app sends no Referer). Only the app's own pages are accepted (`login_target`, an allowlist without query strings): no open redirect, and no search terms in URLs. An unsent report form is kept in the browser's `localStorage` (`report.js`), under an anonymous marker of the account (`draft_owner`, a hash of organisation and username). A fresh form posts it to `/dienstbericht/entwurf` only when the marker matches, so on a shared phone another account never sees it. The server keeps no drafts, and a draft is never sent to feueron without the user pressing "Absenden". A draft remembers its form's one-time report token: the progress and result pages name the token of the report they show, and only that draft is removed (once feueron has the report it must not come back as unsent; newer drafts and other accounts' drafts stay). A draft is marked as sent before its form leaves the phone, so a lost answer cannot make it look unsent; a form that comes back because nothing was saved (errors, a refusal from feueron) clears the mark. While a report's outcome is unclear, the form carries the mark itself (hidden `entwurf_gesendet`), and every restore shows the warning to check feueron first, until the draft is sent with a known outcome or discarded. All drafts go on logout and after 12 hours.
 - **Sessions entering a report** never expire for being idle (nobody may be polling: phone locked, or the session is ending because the account logged in elsewhere), since a report stopped half way stays unfinished in feueron. The maximum session age still applies.
+- **Person page**: the master data comes first (one request, never cached: it is also the check that
+  feueron's session lives); the list sections follow through htmx (`/personen/{id}/abschnitte`,
+  12 requests, a few at a time; without JavaScript a `<noscript>` link opens the page with them). The
+  sections are kept per session for 60 s and for at most 20 people (`PERSON_CACHE_SECONDS`,
+  `PERSON_CACHE_MAX` in `client.py`), so going back and forth from the search list costs 2 requests
+  instead of 13. A cached copy is shown only after `check_alive()`, so the app session still ends with
+  feueron's. Errors and partly failed sections are not kept. The cached data is personal data: it lives
+  only in the session's memory and goes with it.
 - **Static files** are linked with their content hash (`static_url`, `?v=`), so a phone never keeps running an outdated `report.js` or stylesheet from its cache.
 - **Misc**: OpenAPI and docs endpoints are disabled and the server header is suppressed. API responses are disposed right after parsing, so Playwright doesn't keep personal data in memory for the session's lifetime.
 - **Container**: runs as non-root `pwuser`; the compose file makes the filesystem read-only (except a `/tmp` tmpfs, which is also `HOME` for Chromium), drops all Linux capabilities and sets `no-new-privileges`. The base image is pinned by digest.
@@ -133,10 +142,21 @@ memory), so don't scale it to several replicas without sticky sessions.
 ## Continuous integration
 
 `.github/workflows/tests.yml` runs on every push to any branch, weekly, and before a release image
-is published: pytest on Python 3.12 and 3.13 (with Chromium for the Playwright tests), bandit, and
-`pip-audit` over the image's pinned requirements. Dependabot (`.github/dependabot.yml`) opens weekly update
+is published: pytest on Python 3.12 and 3.13 (with Chromium for the Playwright tests; coverage must
+stay at 95 % or more), bandit, ruff, mypy, and `pip-audit` over the image's pinned requirements. Those
+test jobs take the newest versions `pyproject.toml` allows, as an early warning. A further job tests
+exactly what the image ships: `docker/requirements-docker.txt` (hashes checked) on the image's Python
+3.12, with the test tools held to the same pins. Dependabot (`.github/dependabot.yml`) opens weekly update
 PRs for Python packages, the base image and the actions (pinned to commit SHAs). `playwright` is
 excluded: it has to move together with the base image tag.
+
+`.github/workflows/htmx.yml` checks the vendored htmx, which Dependabot and pip-audit don't see
+(`.github/scripts/check-htmx.sh`): weekly it fails when a newer htmx 2.x is out, and on every change
+to the file or `base.html` it checks that the SRI hash in `base.html` matches the file. To update
+htmx: download `htmx.min.js` of the new version from the release, replace
+`feueron_mobile/static/js/htmx.min.js`, and put its hash into the `integrity` attribute in
+`base.html` (`echo "sha384-$(openssl dgst -sha384 -binary feueron_mobile/static/js/htmx.min.js | openssl base64 -A)"`).
+Read the release notes first; a new major version (htmx 4) needs a review of what changed.
 
 `.github/workflows/docker.yml` builds the image for pull requests without publishing it: amd64
 only and without the GitHub Actions cache, so the check stays quick (arm64 is emulated, and

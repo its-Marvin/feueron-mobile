@@ -151,6 +151,8 @@ html { scroll-behavior: smooth; scroll-padding-top: calc(120px + env(safe-area-i
           border-radius: 999px; border: 1px solid var(--border); background: var(--surface);
           color: inherit; text-decoration: none; font-size: .9rem; white-space: nowrap; }
 .jump a:hover { border-color: var(--accent-text); }
+.jump-group { display: contents; }  /* the sections' links, added once they are loaded */
+#abschnitte.htmx-request .loading-sections { display: block; }  /* only while htmx loads them */
 .count { display: inline-block; min-width: 1.4em; padding: 0 .35em; border-radius: 999px; text-align: center;
          background: color-mix(in srgb, var(--text) 10%, transparent); color: var(--muted); letter-spacing: 0; }
 .entries { list-style: none; margin: 0; padding: 0; }

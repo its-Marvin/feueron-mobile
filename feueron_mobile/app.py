@@ -397,24 +397,62 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         ctx = await run_search(session, clean_query(q))
         return render(request, "partials/person_results.html", session=session, **ctx)
 
+    async def load_person(session: AppSession, person_id: str) -> tuple[dict, int]:
+        ctx: dict = {"person": None, "notice": None, "person_id": person_id}
+        if not person_id.isdigit() or len(person_id) > 12:
+            ctx["notice"] = "Diese Person gibt es nicht."
+            return ctx, 404
+        try:
+            ctx["person"] = await session.feueron.get_person(person_id)
+        except NotFound:
+            ctx["notice"] = "Diese Person gibt es nicht."
+            return ctx, 404
+        except AccessDenied:
+            ctx["notice"] = "Du darfst diese Person in feueron nicht sehen."
+            return ctx, 403
+        except FeueronUnavailable:
+            ctx["notice"] = "feueron ist gerade nicht erreichbar."
+            return ctx, 502
+        return ctx, 200
+
+    async def load_sections(session: AppSession, person_id: str) -> dict:
+        """The sections, or a notice in their place (retry: when trying again can help)."""
+        ctx: dict = {"sections": None, "sections_notice": None, "retry": False}
+        try:
+            ctx["sections"] = await session.feueron.get_person_sections(person_id)
+        except NotFound:
+            ctx["sections_notice"] = "Diese Person gibt es nicht."
+        except AccessDenied:
+            ctx["sections_notice"] = "Du darfst die weiteren Angaben dieser Person in feueron nicht sehen."
+        except FeueronUnavailable:
+            ctx["sections_notice"], ctx["retry"] = "feueron ist gerade nicht erreichbar.", True
+        return ctx
+
     @app.get("/personen/{person_id}")
     async def person_detail(request: Request, person_id: str, q: str | None = None) -> Response:
+        """The master data at once; the sections follow (htmx), see person_sections."""
         session = await current_session(request)
-        ctx: dict = {"session": session, "q": clean_query(q), "person": None, "notice": None}
-        status = 200
+        ctx, status = await load_person(session, person_id)
+        return render(request, "person.html", status, session=session, q=clean_query(q),
+                      today=localtime.today(), lazy=True, **ctx)
+
+    @app.get("/personen/{person_id}/abschnitte")
+    async def person_sections(request: Request, person_id: str, q: str | None = None) -> Response:
+        """The person page's sections (12 requests): an htmx partial, loaded by the page.
+
+        Without JavaScript (opened by the page's <noscript> link): the whole page with them."""
+        session = await current_session(request)
         if not person_id.isdigit() or len(person_id) > 12:
-            ctx["notice"], status = "Diese Person gibt es nicht.", 404
-        else:
-            try:
-                ctx["person"] = await session.feueron.get_person(person_id)
-            except NotFound:
-                ctx["notice"], status = "Diese Person gibt es nicht.", 404
-            except AccessDenied:
-                ctx["notice"], status = "Du darfst diese Person in feueron nicht sehen.", 403
-            except FeueronUnavailable:
-                ctx["notice"], status = "feueron ist gerade nicht erreichbar.", 502
-        ctx["today"] = localtime.today()
-        return render(request, "person.html", status, **ctx)
+            return Response("Diese Person gibt es nicht.", status_code=404, media_type="text/plain")
+        if not request.headers.get("HX-Request"):
+            ctx, status = await load_person(session, person_id)
+            if ctx["person"] is not None:
+                ctx.update(await load_sections(session, person_id))
+            return render(request, "person.html", status, session=session, q=clean_query(q),
+                          today=localtime.today(), lazy=False, **ctx)
+        # always 200: htmx swaps only successful answers, and a notice belongs on the page
+        return render(request, "partials/person_sections.html", session=session, person_id=person_id,
+                      **await load_sections(session, person_id))
 
     # --- Dienstbericht ----------------------------------------------------------
     async def report_context(session: AppSession, abteilung: str = "",

@@ -78,6 +78,10 @@ def test_results_link_to_detail_and_keep_query(client):
     assert 'href="/personen/1?q=max%20muster"' in r.text
 
 
+def sections(client, person_id="1"):
+    return client.get(f"/personen/{person_id}/abschnitte", headers={"HX-Request": "true"})
+
+
 def test_person_detail_page(client):
     login(client)
     r = client.get("/personen/1", params={"q": "max"})
@@ -87,8 +91,12 @@ def test_person_detail_page(client):
     assert 'href="tel:01711234567"' in t and 'href="mailto:max@example.org"' in t
     assert "17.05.1990" in t and "bis 7,5 t" in t and "seit 01.03.2008" in t
     assert 'href="/personen?q=max"' in t  # back link keeps the search
-    # comprehensive page: sections with entries + jump links, empty ones hidden
+    assert "Spind-Nr." in t and "Zuletzt in feueron geändert: 24.11.2026" in t
+    # the sections come afterwards (htmx), with their links for the jump bar
+    assert 'hx-get="/personen/1/abschnitte"' in t and "Leistungsabzeichen" not in t
+    t = sections(client).text
     assert "Leistungsabzeichen Stufe 2" in t and 'href="#abzeichen"' in t
+    assert 'id="sprung-abschnitte" class="jump-group" hx-swap-oob="true"' in t
     assert "Feuerwehrmann" in t and "01.03.2008 – 31.12.2014" in t
     # inactive entries are collapsed by default
     history = t.split('id="dienstgrade"')[1].split("</section>")[0]
@@ -107,7 +115,6 @@ def test_person_detail_page(client):
     assert "G25" not in status and "G25" in taugl.split("<details")[1]
     assert 'href="#fahrerlaubnisse"' in t and "X12AB34CD56" in t and "seit 02.04.2012" in t
     assert 'id="ehrungen"' not in t
-    assert "Spind-Nr." in t and "Zuletzt in feueron geändert: 24.11.2026" in t
 
 
 def test_person_detail_invalid_and_unknown_ids(client, gateway):
@@ -137,3 +144,59 @@ def test_person_list_without_query_ends_with_feueron_session(client, gateway):
     gateway.sessions[-1].mode = "expired"
     r = client.get("/personen")
     assert r.status_code == 303 and r.headers["location"] == "/login?grund=abgelaufen&weiter=%2Fpersonen"
+
+
+def test_person_sections_errors_stay_on_the_page(client, gateway):
+    login(client)
+    fake = gateway.sessions[0]
+    # trying again is offered only where it can help
+    for mode, text, retry in (("unavailable", "nicht erreichbar", True), ("denied", "nicht sehen", False)):
+        fake.sections_mode = mode
+        r = sections(client)
+        assert r.status_code == 200 and text in r.text and ("Erneut laden" in r.text) is retry
+    fake.sections_mode = "partial"
+    assert "Nicht geladen (feueron antwortete nicht): Ausweise" in sections(client).text
+    fake.sections_mode = ""
+    r = sections(client, "999")
+    assert r.status_code == 200 and "gibt es nicht" in r.text and "Erneut laden" not in r.text
+
+
+def test_person_sections_check_the_id(client, gateway):
+    login(client)
+    assert sections(client, "1x").status_code == 404
+    assert sections(client, "1234567890123").status_code == 404
+    assert client.get("/personen/1x/abschnitte").status_code == 404
+    assert gateway.sessions[0].section_loads == 0
+
+
+def test_person_page_without_javascript_offers_the_sections(client, gateway):
+    """Without JS the lazy part never loads: a <noscript> link leads to the page with them."""
+    login(client)
+    t = client.get("/personen/1", params={"q": "max"}).text
+    assert '<noscript><p class="card section"><a class="btn-secondary" ' \
+           'href="/personen/1/abschnitte?q=max">Weitere Angaben anzeigen</a>' in t
+    r = client.get("/personen/1/abschnitte", params={"q": "max"})  # what the link opens
+    assert r.status_code == 200
+    t = r.text
+    assert "Max Mustermann" in t and "Leistungsabzeichen Stufe 2" in t and 'href="/personen?q=max"' in t
+    # the jump links are in the page itself; nothing is loaded afterwards
+    assert '<span id="sprung-abschnitte" class="jump-group"><a href="#' in t
+    assert "hx-swap-oob" not in t and "hx-trigger" not in t and "noscript" not in t
+    # errors: of the person (no sections asked), or of the sections only
+    loads = gateway.sessions[0].section_loads
+    assert client.get("/personen/999/abschnitte").status_code == 404
+    assert gateway.sessions[0].section_loads == loads
+    gateway.sessions[0].sections_mode = "unavailable"
+    r = client.get("/personen/1/abschnitte")
+    assert r.status_code == 200 and "Max Mustermann" in r.text and "nicht erreichbar" in r.text
+    assert 'href="/personen/1/abschnitte" hx-get=' in r.text  # retry works without JS too
+
+
+def test_person_sections_need_a_session_and_end_with_feueron_session(client, gateway):
+    r = sections(client)
+    assert r.status_code == 401 and r.headers["HX-Redirect"].startswith("/login")
+    login(client)
+    gateway.sessions[0].mode = "expired"
+    r = client.get("/personen/1/abschnitte",
+                   headers={"HX-Request": "true", "HX-Current-URL": "http://testserver/personen/1"})
+    assert r.headers["HX-Redirect"] == "/login?grund=abgelaufen&weiter=%2Fpersonen%2F1"

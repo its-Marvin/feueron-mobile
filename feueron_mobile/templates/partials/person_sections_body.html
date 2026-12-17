@@ -1,0 +1,64 @@
+{# The sections of the person page: in the htmx partial, and inline on the page without JS. #}
+{% macro entry_list(entries) %}
+  <ul class="entries">
+    {% for e in entries %}
+    <li class="entry{% if not e.active %} entry-past{% endif %}">
+      <div class="entry-head">
+        <strong>{{ e.title }}</strong>
+        {% if e.when %}<span class="when">{{ e.when }}</span>{% endif %}
+      </div>
+      {% if e.facts %}
+      <dl class="facts facts-small">
+        {% for label, value in e.facts %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}
+      </dl>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+{% endmacro %}
+
+<div id="abschnitte">
+{% if sections_notice %}
+<p class="alert alert-error" role="status">{{ sections_notice }}
+  {% if retry %}<a class="btn-secondary" href="/personen/{{ person_id }}/abschnitte" hx-get="/personen/{{ person_id }}/abschnitte"
+     hx-target="#abschnitte" hx-swap="outerHTML">Erneut laden</a>{% endif %}</p>
+{% else %}
+
+{% for sec in sections.sections %}
+<section class="card section" id="{{ sec.anchor }}">
+  <h2>{{ sec.title }} <span class="count" title="aktuell">{{ sec.current|length }}</span></h2>
+  {% if sec.summary %}
+  <ul class="validity" aria-label="Aktueller Stand">
+    {% for v in sec.summary %}
+    <li class="validity-{{ v.state }}">
+      <span>{{ v.title }}</span>
+      <span class="when">{% if not v.until %}unbefristet{% elif v.state == "expired" %}abgelaufen {{ v.until|date_de }}{% elif v.state == "soon" %}läuft bald ab: {{ v.until|date_de }}{% else %}gültig bis {{ v.until|date_de }}{% endif %}</span>
+    </li>
+    {% endfor %}
+  </ul>
+  {% elif sec.current %}
+  {{ entry_list(sec.current) }}
+  {% else %}
+  <p class="muted none">Aktuell keine Einträge.</p>
+  {% endif %}
+  {% if sec.upcoming and not sec.summary %}
+  <details class="history">
+    <summary>{{ sec.upcoming|length }} künftige{{ "n" if sec.upcoming|length == 1 }} Eintr{{ "ag" if sec.upcoming|length == 1 else "äge" }} anzeigen</summary>
+    {{ entry_list(sec.upcoming) }}
+  </details>
+  {% endif %}
+  {% set hidden = sec.entries if sec.summary else sec.past %}
+  {% if hidden %}
+  <details class="history">
+    <summary>{% if sec.summary %}Verlauf anzeigen ({{ hidden|length }}){% else %}{{ hidden|length }} frühere{{ "n" if hidden|length == 1 }} Eintr{{ "ag" if hidden|length == 1 else "äge" }} anzeigen{% endif %}</summary>
+    {{ entry_list(hidden) }}
+  </details>
+  {% endif %}
+</section>
+{% endfor %}
+
+{% if sections.failed %}
+<p class="alert" role="status">Nicht geladen (feueron antwortete nicht): {{ sections.failed|join(", ") }}</p>
+{% endif %}
+{% endif %}
+</div>

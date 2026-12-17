@@ -99,7 +99,8 @@ Requirements from the owner: **no Java**, tests and README required. Security is
 - The lock of an account after 10 failures from anywhere stays and is not documented further: feueron
   locks the account itself after too many failures (owner).
 - Person page: short per-session cache and sections loaded lazily. A report longer than 12 h is an error.
-- CI: ruff + mypy (not strict); a weekly job checks the vendored htmx version.
+- CI: ruff + mypy (not strict); a weekly job checks the vendored htmx version. One test job installs
+  exactly the image's pinned requirements (`docker/requirements-docker.txt`).
 
 ## Rules that must not break
 
