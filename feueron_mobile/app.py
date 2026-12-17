@@ -21,6 +21,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.types import Scope
 
 from . import __version__, localtime
+from .components import SOURCE_URL, components
 from .config import Settings
 from .feueron import (
     AccessDenied,
@@ -277,6 +278,14 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
     async def manifest() -> FileResponse:
         return FileResponse(BASE_DIR / "static" / "manifest.webmanifest",
                             media_type="application/manifest+json")
+
+    groups = components()
+
+    @app.get("/komponenten")
+    async def components_page(request: Request) -> Response:
+        """Open to everyone (linked from the login page)."""
+        session = await store.get(request.cookies.get(session_cookie))
+        return render(request, "components.html", session=session, groups=groups, source_url=SOURCE_URL)
 
     @app.get("/")
     async def index(request: Request) -> Response:

@@ -175,3 +175,6 @@ Siehe [DEVELOPMENT.md](DEVELOPMENT.md) (englisch).
 ## Lizenz
 
 [MIT](LICENSE)
+
+Die verwendeten Open-Source-Komponenten mit ihren Lizenzen zeigt die App unter `/komponenten`
+(verlinkt unten auf der Anmeldeseite).

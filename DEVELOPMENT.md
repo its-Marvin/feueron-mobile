@@ -24,6 +24,7 @@ browser ──HTTPS──► FastAPI (Jinja + htmx) ──► SessionStore ─�
 | Module | Role |
 | --- | --- |
 | `feueron_mobile/app.py` | App factory `create_app(settings, gateway)`, routes, error mapping |
+| `feueron_mobile/components.py` | Open-source components for `/komponenten`: names, licenses, links; versions read at startup |
 | `feueron_mobile/sessions.py` | In-memory sessions: opaque id → feueron context, CSRF token, timestamps |
 | `feueron_mobile/security.py` | Security headers middleware, login throttling, token helpers |
 | `feueron_mobile/feueron/client.py` | `PlaywrightFeueronGateway` (one Chromium, the login) and `PlaywrightFeueronSession` (one context per user: person data, report choices with their cache, the page lock) |
@@ -44,6 +45,7 @@ The routes only talk to the `FeueronGateway`/`FeueronSession` protocols, so test
 | --- | --- | --- |
 | GET | `/` | Redirects to `/personen` or `/login` |
 | GET/POST | `/login?weiter=` | Double-submit CSRF cookie; throttled per IP and username, per IP and per username. `weiter`: the page to go back to after the login (only the app's own pages, `security.login_target`) |
+| GET | `/komponenten` | Open-source components with licenses; open without login (linked from the login page) |
 | POST | `/logout` | Session CSRF token; also logs out of feueron |
 | GET | `/personen?q=` | Full page (works without JS) |
 | GET | `/personen/suche?q=` | htmx partial; unauthenticated → `401` + `HX-Redirect` |
@@ -121,7 +123,9 @@ Everything Docker-related is in the [`docker/`](docker/) folder:
 The image installs only `requirements-docker.txt` and runs the app from `/app`, so a build
 installs exactly the reviewed versions. After changing dependencies in `pyproject.toml` or
 `requirements-docker.in`, regenerate it **in the base image** (same Python, same platform);
-`tests/test_packaging.py` fails while a dependency is missing from it:
+`tests/test_packaging.py` fails while a dependency is missing from it (and
+`tests/test_components.py` fails while `components.py` does not list exactly its packages: add
+a new one with its license and link):
 
 ```bash
 docker run --rm -v "$PWD":/src -w /src --entrypoint sh \
