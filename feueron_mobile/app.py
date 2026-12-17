@@ -289,8 +289,13 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
 
     @app.get("/")
     async def overview(request: Request) -> Response:
-        """The start page after a login: what the app can do."""
+        """The start page after a login (and the installed app's start_url): what the app can do.
+
+        Asks feueron whether its session lives, like /personen: the page must not say
+        "Angemeldet als ..." while feueron's session is over (SessionExpired ends both)."""
         session = await current_session(request)
+        with contextlib.suppress(FeueronUnavailable):  # the overview needs nothing from feueron
+            await session.feueron.check_alive()
         return render(request, "overview.html", session=session)
 
     def login_page(request: Request, error: str | None = None, status: int = 200,

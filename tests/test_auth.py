@@ -19,6 +19,21 @@ def test_the_start_page_after_login_is_the_overview(client):
     assert 'href="/komponenten"' in page.text
 
 
+def test_the_overview_ends_with_the_feueron_session(client, gateway):
+    login(client)
+    gateway.sessions[-1].mode = "expired"
+    r = client.get("/")
+    assert r.status_code == 303 and r.headers["location"] == "/login?grund=abgelaufen"
+    assert gateway.sessions[-1].closed and len(client.app.state.store) == 0
+
+
+def test_the_overview_shows_while_feueron_is_unreachable(client, gateway):
+    login(client)
+    gateway.sessions[-1].mode = "unreachable"
+    r = client.get("/")
+    assert r.status_code == 200 and "Übersicht" in r.text
+
+
 def test_login_page_shows_organisation_and_sets_csrf_cookie(client):
     r = client.get("/login")
     assert r.status_code == 200
@@ -34,7 +49,7 @@ def test_login_page_shows_the_version_at_the_bottom(client):
     footer = r.text.split('<footer class="page-footer">', 1)[1].split("</footer>", 1)[0]
     assert f"feueron mobil {__version__}" in footer
     login(client)
-    assert "page-footer" not in client.get("/personen").text  # only on the login page
+    assert "page-footer" not in client.get("/personen").text  # not on the working pages
 
 
 def test_login_success_sets_hardened_session_cookie(client, gateway):
