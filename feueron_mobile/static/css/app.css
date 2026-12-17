@@ -263,3 +263,12 @@ textarea { resize: vertical; line-height: 1.4; }
 
 /* --- overview ----------------------------------------------------------- */
 .features .list-text small { white-space: normal; }
+
+/* --- person filters ----------------------------------------------------- */
+.filters { margin-bottom: 1rem; padding: .25rem 1rem; }
+.filters summary { min-height: var(--tap); display: flex; align-items: center; gap: .5rem;
+                   cursor: pointer; font-weight: 600; }
+.filter-fields { display: grid; gap: .75rem; padding-bottom: 1rem; }
+@media (min-width: 40rem) { .filter-fields { grid-template-columns: 1fr 1fr; } }
+.filters .hint { margin: 0 0 1rem; }
+.result-count { margin: 0 0 .5rem; font-size: .9rem; }

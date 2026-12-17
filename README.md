@@ -28,6 +28,9 @@ Sie funktioniert auf dem Smartphone genauso wie auf Tablet und Desktop.
   oben links führt jederzeit dorthin zurück.
 - **Personensuche**: Vor- und/oder Nachname in beliebiger Reihenfolge, auch die Personalnummer.
   Umlaute sind egal: „Mueller“ findet „Müller“ (in feueron selbst nicht).
+- **Filter**: Personen nach Ortsfeuerwehr, Abteilung, Zug/Gruppe, Dienststellung und Funktion filtern, mit
+  oder ohne Namen, z. B. „alle aus der Gruppe Atemschutz in Musterdorf“. Zur Auswahl steht, was feueron für
+  die eigene Organisation kennt. Nach dem Blick auf eine Person führt „Zurück“ wieder zur gefilterten Liste.
 - **Personenansicht**: alles zu einer Person auf einer Seite. Kontakt mit Anruf- und Mail-Knopf ganz oben,
   dann Überblick (Dienstgrad, Funktion, Abteilung, Alter, Adresse) und eine Sprungleiste zu den Abschnitten:
   Abteilungen, Dienstgrade, Ausbildungen, Abzeichen, Ehrungen, Ausweise, Dienststellungen, Züge/Gruppen,

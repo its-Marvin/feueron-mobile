@@ -1,14 +1,15 @@
 {% if notice %}
 <p class="alert" role="status">{{ notice }}</p>
-{% elif q|length < 2 %}
-<p class="muted center">Mindestens 2 Zeichen eingeben – Vor- und/oder Nachname, Umlaute egal.</p>
+{% elif not searched %}
+<p class="muted center">Mindestens 2 Zeichen eingeben – Vor- und/oder Nachname, Umlaute egal{% if options %} – oder einen Filter wählen{% endif %}.</p>
 {% elif not persons %}
-<p class="muted center">Keine Person zu „{{ q }}“ gefunden.</p>
+<p class="muted center">Keine Person gefunden{% if q|length >= 2 %} zu „{{ q }}“{% endif %}{% if filters.active() %} mit diesen Filtern{% endif %}.</p>
 {% else %}
+<p class="muted result-count">{{ persons|length }} {{ "Person" if persons|length == 1 else "Personen" }}</p>
 <ul class="list">
   {% for p in persons %}
   <li>
-    <a class="list-item" href="/personen/{{ p.id }}?q={{ q|urlencode }}">
+    <a class="list-item" href="/personen/{{ p.id }}{% if search_qs %}?{{ search_qs }}{% endif %}">
       <span class="avatar" aria-hidden="true">{{ p.name[:1] }}</span>
       <span class="list-text">
         <strong>{{ p.name }}</strong>
@@ -19,5 +20,6 @@
   </li>
   {% endfor %}
 </ul>
-{% if persons|length >= 50 %}<p class="muted center">Nur die ersten 50 Treffer – Suche genauer eingeben.</p>{% endif %}
+{% if q|length >= 2 and persons|length >= 50 %}<p class="muted center">Nur die ersten 50 Treffer – Suche genauer eingeben.</p>
+{% elif persons|length >= 500 %}<p class="muted center">Nur die ersten 500 Treffer – Filter genauer wählen.</p>{% endif %}
 {% endif %}

@@ -6,7 +6,6 @@ admins) and [DEVELOPMENT.md](DEVELOPMENT.md) (technical); the changes of each ve
 
 ## Planned features
 
-- Persons: filters
 - Persons: exports
 - Persons: reports
 - Overview of expiring Tauglichkeiten, with filters

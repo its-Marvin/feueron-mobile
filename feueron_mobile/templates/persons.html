@@ -2,13 +2,39 @@
 {% block title %}Personen – feueron mobil{% endblock %}
 {% block content %}
 <h1 class="page-title">Personen</h1>
-<form method="get" action="/personen" class="search" role="search">
+<form id="suche" method="get" action="/personen" class="search" role="search">
   <input type="search" name="q" value="{{ q }}" placeholder="Name suchen…" aria-label="Name suchen"
-         minlength="2" maxlength="60" autocomplete="off" enterkeyhint="search"
-         hx-get="/personen/suche" hx-trigger="input changed delay:350ms, search"
-         hx-target="#results" hx-indicator="#results" hx-push-url="false">
+         maxlength="60" autocomplete="off" enterkeyhint="search"
+         hx-get="/personen/suche" hx-trigger="input changed delay:350ms, search" hx-include="#filter select"
+         hx-target="#results" hx-indicator="#results" hx-push-url="false" hx-sync="#suche:replace">
   <button type="submit" class="btn-primary">Suchen</button>
 </form>
+{% if options %}
+{% macro filter_select(name, label, values, current) %}
+  <label>{{ label }}
+    <select name="{{ name }}" form="suche" hx-get="/personen/suche" hx-trigger="change"
+            hx-include="#suche, #filter select" hx-target="#results" hx-indicator="#results"
+            hx-push-url="false" hx-sync="#suche:replace">
+      <option value="">Alle</option>
+      {% for v in values %}
+      {% set value = v[0] if v is not string else v %}{% set text = v[1] if v is not string else v %}
+      <option value="{{ value }}"{% if value == current %} selected{% endif %}>{{ text }}</option>
+      {% endfor %}
+    </select>
+  </label>
+{% endmacro %}
+<details id="filter" class="card filters"{% if filters.active() %} open{% endif %}>
+  <summary>Filter{% if filters.active() %} <span class="count">{{ filters.count() }} aktiv</span>{% endif %}</summary>
+  <div class="filter-fields">
+    {% if options.feuerwehren %}{{ filter_select("feuerwehr", "Ortsfeuerwehr", options.feuerwehren, filters.feuerwehr) }}{% endif %}
+    {% if options.abteilungen %}{{ filter_select("abteilung", "Abteilung", options.abteilungen, filters.abteilung) }}{% endif %}
+    {% if options.gruppen %}{{ filter_select("gruppe", "Zug / Gruppe", options.gruppen, filters.gruppe) }}{% endif %}
+    {% if options.dienststellungen %}{{ filter_select("dienststellung", "Dienststellung", options.dienststellungen, filters.dienststellung) }}{% endif %}
+    {% if options.funktionen %}{{ filter_select("funktion", "Funktion", options.funktionen, filters.funktion) }}{% endif %}
+  </div>
+  {% if filters.active() %}<p class="hint"><a href="/personen{% if q %}?q={{ q|urlencode }}{% endif %}">Filter zurücksetzen</a></p>{% endif %}
+</details>
+{% endif %}
 <div id="results" aria-live="polite">
   {% include "partials/person_results.html" %}
 </div>

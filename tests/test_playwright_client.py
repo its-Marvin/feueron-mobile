@@ -17,6 +17,7 @@ from playwright.async_api import Error as PlaywrightError
 from feueron_mobile.config import Settings
 from feueron_mobile.feueron import LoginFailed, PlaywrightFeueronGateway, SessionExpired
 from feueron_mobile.feueron.errors import FeueronUnavailable, NotFound
+from feueron_mobile.feueron.persons import PersonFilter
 
 from .fakes import STAMMDATEN
 
@@ -80,11 +81,30 @@ class FakeFeueron(BaseHTTPRequestHandler):
         if path == "/feueron/api/context-info":
             return self._json({"userId": "1", "organisation": {"id": "10", "name": "Musterdorf"}})
         if path == "/feueron/api/personen":
-            if query.get("organisationId") != "10":
+            if query.get("organisationId") not in ("10", "11"):
                 return self._json([], 400)
             term = query.get("search", "").lower()  # literal match, like feueron
-            return self._json([p for p in PEOPLE if term in
-                               f"{p['vorname']} {p['nachname']}".lower()])
+            found = [p for p in PEOPLE if term in f"{p['vorname']} {p['nachname']}".lower()]
+            if query.get("organisationId") == "11":  # one Ortsfeuerwehr below the login's
+                found = [p for p in found if p["id"] == "2"]
+            if query.get("gruppe"):  # exact names, like feueron
+                found = [p for p in found if query["gruppe"] == "Atemschutz" and p["id"] == "1"]
+            return self._json(found)
+        if path == "/feueron/api/personen/abteilungen-values":
+            return self._json([{"type": "SONSTIGES", "name": "Einsatzabteilung"}])
+        if path == "/feueron/api/personen/dienststellungen-used-values":
+            return self._json(["Zugführer"])
+        if path == "/feueron/api/personen/funktionen-used-values":
+            return self._json(["Gruppenleiter 1.Gruppe"])
+        if path == "/feueron/api/personen/gruppen-used-values":
+            return self._json(["Atemschutz"])
+        if path == "/feueron/api/organisationen-tree":
+            if query.get("fromOrganisationIdAndBelow") != "10":
+                return self._json({}, 400)
+            return self._json({"children": [{"organisationId": "10", "bezeichnung": "Musterdorf",
+                                             "selectable": True, "children": [
+                {"organisationId": "11", "bezeichnung": "Musterdorf-Nord, OF", "selectable": True,
+                 "children": []}]}]})
         if path == "/feueron/api/personen/1/stammdaten":
             return self._json(STAMMDATEN)
         if path == "/feueron/api/personen/1/abzeichen":
@@ -212,6 +232,36 @@ def test_search_and_detail_via_api(fake_server):
 
     asyncio.run(_with_gateway(_settings(fake_server), run))
     assert not any(".." in c for c in FakeFeueron.api_calls)
+
+
+def test_person_filters_via_api(fake_server):
+    FakeFeueron.api_calls.clear()
+
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        options = await session.person_filter_options()
+        assert options.abteilungen == ("Einsatzabteilung",) and options.gruppen == ("Atemschutz",)
+        assert options.feuerwehren == (("11", "Musterdorf-Nord, OF"),)
+        calls = len(FakeFeueron.api_calls)
+        assert await session.person_filter_options() == options  # kept for a while
+        assert len(FakeFeueron.api_calls) == calls
+        # a filter without a name: one request with the filter, everyone who matches
+        found = await session.search_persons("", PersonFilter(gruppe="Atemschutz"))
+        assert [p.name for p in found] == ["Max Müller"]
+        last = urllib.parse.urlsplit(FakeFeueron.api_calls[-1])
+        assert dict(urllib.parse.parse_qsl(last.query)) == {"organisationId": "10", "gruppe": "Atemschutz"}
+        # an Ortsfeuerwehr is the organisation; a name goes along with every spelling
+        found = await session.search_persons("mueller", PersonFilter(feuerwehr="11"))
+        assert [p.name for p in found] == ["Erika Mueller"]
+        assert all("organisationId=11" in c for c in FakeFeueron.api_calls[-2:])
+        calls = len(FakeFeueron.api_calls)
+        assert await session.search_persons("") == []  # neither: no request
+        assert len(FakeFeueron.api_calls) == calls
+        with pytest.raises(ValueError):
+            await session.search_persons("", PersonFilter(feuerwehr="1/../2"))
+        await session.close()
+
+    asyncio.run(_with_gateway(_settings(fake_server), run))
 
 
 def test_login_failure_is_detected(fake_server):

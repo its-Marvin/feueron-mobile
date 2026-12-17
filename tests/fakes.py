@@ -15,7 +15,7 @@ from feueron_mobile.feueron import (
     SessionExpired,
 )
 from feueron_mobile.feueron.dienstbericht import Choice, Member, ReportOptions, ReportResult, Topic
-from feueron_mobile.feueron.persons import PersonSections, detail_from_json
+from feueron_mobile.feueron.persons import NO_FILTER, FilterOptions, PersonFilter, PersonSections, detail_from_json
 from feueron_mobile.feueron.sections import SECTIONS, section_from_json
 
 STAMMDATEN = {
@@ -34,6 +34,16 @@ STAMMDATEN = {
     "lastChanged": {"editorFullName": "Gerätewart", "date": "2026-11-24T08:00:00.000Z"},
 }
 
+FILTER_OPTIONS = FilterOptions(
+    abteilungen=("Einsatzabteilung", "Jugendfeuerwehr"),
+    feuerwehren=(("11", "Musterdorf, OF"), ("12", "Beispielhausen, OF"), ("13", "– Drehleiter")),
+    dienststellungen=("Atemschutzbeauftragter",),
+    funktionen=("Gruppenleiter 1.Gruppe",),
+    gruppen=("Atemschutz", "JFW und Betreuer/innen"),
+)
+#: Who is in which filter value (person ids), for the fake's filtering.
+FILTER_MEMBERS = {"Atemschutz": {"1"}, "Einsatzabteilung": {"1", "2"}, "11": {"1", "2"}, "12": set()}
+
 GOOD_USER, GOOD_PASS = "max", "geheim"
 OTHER_USER = "erika"  # a second account (same password)
 
@@ -47,6 +57,8 @@ class FakeSession:
         self.mode = mode
         self.closed = False
         self.queries: list[str] = []
+        self.filters: list[PersonFilter] = []  # filters passed to search_persons
+        self.filter_options_mode = ""  # "denied" or "unavailable": loading the choices fails
         self.reports: list = []  # drafts passed to create_report
         self.report_outcome = "ok"  # ok | missing | not_saved | unavailable | ended | expired | denied
         self.report_delay = False  # True: create_report waits for report_release
@@ -63,14 +75,29 @@ class FakeSession:
         if self.mode == "unreachable":
             raise FeueronUnavailable("down")
 
-    async def search_persons(self, query: str):
+    async def search_persons(self, query: str, filters: PersonFilter = NO_FILTER):
         self.queries.append(query)
+        self.filters.append(filters)
         if self.mode == "expired":
             raise SessionExpired()
         if self.mode == "not_ready":
             raise FeatureNotReady()
         q = query.lower()
-        return [p for p in self.persons if q in p.name.lower()]
+        found = [p for p in self.persons if q in p.name.lower()]
+        for value in (filters.abteilung, filters.feuerwehr, filters.dienststellung, filters.funktion,
+                      filters.gruppe):
+            if value:
+                found = [p for p in found if p.id in FILTER_MEMBERS.get(value, set())]
+        return found
+
+    async def person_filter_options(self):
+        if self.mode == "expired":
+            raise SessionExpired()
+        if self.filter_options_mode == "denied":
+            raise AccessDenied()
+        if self.filter_options_mode == "unavailable":
+            raise FeueronUnavailable()
+        return FILTER_OPTIONS
 
     async def get_person(self, person_id: str):
         if self.mode == "expired":

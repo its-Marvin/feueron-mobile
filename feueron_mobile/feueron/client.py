@@ -51,10 +51,16 @@ from .errors import (
 )
 from .pages import FeueronPages, StepFailed, is_logged_out
 from .persons import (
+    MAX_FILTER_RESULTS,
+    MAX_RESULTS,
+    NO_FILTER,
+    FilterOptions,
     PersonDetail,
+    PersonFilter,
     PersonSections,
     PersonSummary,
     detail_from_json,
+    filter_options_from_json,
     merge_and_filter,
     search_terms,
 )
@@ -67,7 +73,9 @@ T = TypeVar("T")
 
 class FeueronSession(Protocol):
     async def check_alive(self) -> None: ...
-    async def search_persons(self, query: str) -> list[PersonSummary]: ...
+    async def search_persons(self, query: str,
+                             filters: PersonFilter = NO_FILTER) -> list[PersonSummary]: ...
+    async def person_filter_options(self) -> FilterOptions: ...
     async def get_person(self, person_id: str) -> PersonDetail: ...
     async def get_person_sections(self, person_id: str) -> PersonSections: ...
     async def report_options(self) -> ReportOptions: ...
@@ -136,16 +144,31 @@ class PlaywrightFeueronSession:
     async def check_alive(self) -> None:
         await self._api(S.API_CONTEXT_INFO)
 
-    async def search_persons(self, query: str) -> list[PersonSummary]:
+    async def search_persons(self, query: str,
+                             filters: PersonFilter = NO_FILTER) -> list[PersonSummary]:
+        """By name, by filters (validated against person_filter_options() by the caller), or both."""
+        organisation = filters.feuerwehr or self._organisation_id
+        if not organisation.isdigit():
+            raise ValueError("organisation id must be digits")
+        base = {"organisationId": organisation, **filters.api_params()}
         terms = search_terms(query)
-        if not terms:
+        if not terms and not filters.active():
             return []
         results = await asyncio.gather(*(
-            self._api(S.API_PERSON_SEARCH,
-                      {"organisationId": self._organisation_id, "search": term})
-            for term in terms
-        ))
-        return merge_and_filter(query, [r for r in results if isinstance(r, list)])
+            self._api(S.API_PERSON_SEARCH, {**base, "search": term}) for term in terms
+        )) if terms else [await self._api(S.API_PERSON_SEARCH, base)]
+        return merge_and_filter(query, [r for r in results if isinstance(r, list)],
+                                MAX_RESULTS if terms else MAX_FILTER_RESULTS)
+
+    async def person_filter_options(self) -> FilterOptions:
+        """The filters' choices: feueron's lists, kept like the report choices."""
+        async def load() -> FilterOptions:
+            lists = await asyncio.gather(
+                self._api(S.API_PERSON_ABTEILUNGEN), self._api(S.API_PERSON_DIENSTSTELLUNGEN),
+                self._api(S.API_PERSON_FUNKTIONEN), self._api(S.API_PERSON_GRUPPEN),
+                self._api(S.API_ORGANISATION_TREE, {"fromOrganisationIdAndBelow": self._organisation_id}))
+            return filter_options_from_json(*lists, root_id=self._organisation_id)
+        return await self._cached("person_filters", load)
 
     async def _person_cached(self, kind: str, person_id: str, load: Callable[[], Awaitable[T]],
                              keep: Callable[[T], bool] = lambda value: True) -> T:
