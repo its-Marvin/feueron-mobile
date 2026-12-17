@@ -231,9 +231,20 @@
     saveTimer = setTimeout(function () { saveDraft(false); }, 400);
   }
 
+  // The loading page cannot restore anything (storage blocked, no account): the empty form,
+  // and the marker goes so the next visit does not come here again.
+  function openEmptyForm() {
+    var secure = window.location.protocol === "https:" ? "; secure" : "";
+    document.cookie = "fm_entwurf=; path=/dienstbericht; max-age=0; samesite=strict" + secure;
+    window.location.replace("/dienstbericht/neu?ohne_entwurf=1");
+  }
+
   function setupDraft() {
     var store = storage();
-    if (!store) return;
+    if (!store) {
+      if (document.querySelector("form[data-draft-loading]")) openEmptyForm();
+      return;
+    }
     draftKeys(store).forEach(function (k) {  // old drafts of any account go
       var d = readDraft(store, k);
       if (!d || !(Date.now() - d.saved < DRAFT_MS)) store.removeItem(k);
@@ -264,13 +275,13 @@
     }
     markDrafts(store);
     var form = draftForm(), key = draftKey(form);
-    if (!form || !key) return;
-    var loading = form.hasAttribute("data-draft-loading");
-    if (loading && !(readDraft(store, key) || { entries: [] }).entries.length) {
+    var loading = !!form && form.hasAttribute("data-draft-loading");
+    if (loading && (!key || !(readDraft(store, key) || { entries: [] }).entries.length)) {
       // the marker was for another account's draft (or an old one): the empty form
-      window.location.replace("/dienstbericht/neu?ohne_entwurf=1");
+      openEmptyForm();
       return;
     }
+    if (!form || !key) return;
     form.addEventListener("submit", function (e) {  // kept until the report is in feueron
       if (e.defaultPrevented) return;  // a second tap (busy.js): nothing is sent
       clearTimeout(saveTimer);

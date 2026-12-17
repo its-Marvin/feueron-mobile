@@ -10,6 +10,7 @@
 <form id="bericht" class="card section" data-draft-owner="{{ draft_owner }}" data-draft="fresh" data-draft-loading>
   <input type="hidden" name="csrf_token" value="{{ session.csrf_token }}">
   <p class="muted" role="status">Deine Eingaben von vorhin werden geladen …</p>
-  <noscript><p><a href="/dienstbericht/neu?ohne_entwurf=1">Leeres Formular öffnen</a></p></noscript>
+  {# Always shown: also the way out when the script cannot run or read the draft. #}
+  <p><a href="/dienstbericht/neu?ohne_entwurf=1">Leeres Formular öffnen</a></p>
 </form>
 {% endblock %}

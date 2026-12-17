@@ -251,3 +251,30 @@ def test_a_kept_draft_builds_the_form_only_once(app_url):
             await browser.close()
 
     asyncio.run(run())
+
+
+def test_the_loading_page_opens_the_empty_form_when_storage_is_blocked(app_url):
+    """The marker cookie is there but the page cannot read localStorage (blocked by the
+    browser): no endless loading page; the empty form opens and the marker goes."""
+    async def run():
+        async with async_playwright() as p:
+            browser = await p.chromium.launch()
+            context = await browser.new_context()
+            page = await context.new_page()
+            errors = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            await page.goto(app_url + "/dienstbericht/neu")
+            await _login(page, GOOD_USER)
+            await context.add_cookies([{"name": "fm_entwurf", "value": "1", "domain": "127.0.0.1",
+                                        "path": "/dienstbericht"}])
+            await page.add_init_script(
+                "Object.defineProperty(window, 'localStorage',"
+                " {get() { throw new DOMException('blocked', 'SecurityError'); }});")
+            await page.goto(app_url + "/dienstbericht/neu")
+            await page.wait_for_url("**/dienstbericht/neu?ohne_entwurf=1")
+            await page.wait_for_selector("textarea[name=kurzbericht]")
+            assert not [c for c in await context.cookies() if c["name"] == "fm_entwurf"]
+            assert errors == []
+            await browser.close()
+
+    asyncio.run(run())
