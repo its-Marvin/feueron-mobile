@@ -61,7 +61,7 @@ def test_login_never_leads_elsewhere(client, weiter):
     assert "weiter" not in re.search(r'<form method="post" action="([^"]*)"', page.text).group(1)
     resp = client.post(f"/login?weiter={weiter}", data={
         "username": "max", "password": GOOD_PASS, "csrf_token": csrf_from(page.text)})
-    assert resp.headers["location"] == "/personen"
+    assert resp.headers["location"] == "/"
 
 
 def test_logged_in_user_goes_straight_to_the_target(client):

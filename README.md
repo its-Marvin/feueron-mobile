@@ -4,10 +4,28 @@ Eine **mobilfreundliche Oberfläche für [feueron](https://feueron.de)** – die
 Statt feueron 1:1 nachzubauen, zeigt die App nur das, was man unterwegs wirklich braucht: schnell, übersichtlich, mit dem Daumen bedienbar.
 Sie funktioniert auf dem Smartphone genauso wie auf Tablet und Desktop.
 
-> Status: **v1.0.0**. Anmeldung, Personensuche, Personenansicht und Dienstberichte funktionieren (siehe [ROADMAP.md](ROADMAP.md)).
+> Status: **v1.0.1**. Anmeldung, Personensuche, Personenansicht und Dienstberichte funktionieren.
+> Was geplant ist, steht in [ROADMAP.md](ROADMAP.md); was sich je Version geändert hat, in den
+> [Releases](https://github.com/its-Marvin/feueron-mobile/releases).
+
+## Warum feueron mobil?
+
+- **Für das Handy gemacht**: große Knöpfe, eine Spalte, Dunkelmodus; lässt sich wie eine App auf dem
+  Startbildschirm installieren.
+- **Weniger Klicks**: ein Dienstbericht ist ein Formular statt fünf feueron-Seiten, mit
+  Ausbildungsmodulen und Tauglichkeiten in einem Durchgang.
+- **Das Wichtige zuerst**: bei einer Person Telefon und Mail ganz oben, abgelaufene und beendete Einträge
+  eingeklappt, fällige Tauglichkeiten farbig markiert.
+- **Findet mehr**: „Mueller“ findet „Müller“, Vor- und Nachname in beliebiger Reihenfolge.
+- **Nichts geht verloren**: läuft die Sitzung beim Ausfüllen ab, steht der Bericht nach der neuen
+  Anmeldung wieder im Formular.
+- **Keine zusätzlichen Daten**: Anmeldung mit den eigenen feueron-Zugangsdaten und -Rechten. Der Server
+  speichert weder Zugangsdaten noch Inhalte.
 
 ## Funktionen
 
+- **Übersicht**: Nach der Anmeldung zeigt die Startseite alle Funktionen der App. Ein Tipp auf das Logo
+  oben links führt jederzeit dorthin zurück.
 - **Personensuche**: Vor- und/oder Nachname in beliebiger Reihenfolge, auch die Personalnummer.
   Umlaute sind egal: „Mueller“ findet „Müller“ (in feueron selbst nicht).
 - **Personenansicht**: alles zu einer Person auf einer Seite. Kontakt mit Anruf- und Mail-Knopf ganz oben,
@@ -49,7 +67,7 @@ Sie funktioniert auf dem Smartphone genauso wie auf Tablet und Desktop.
   Vorgaben.
 
 Wer einen Link direkt öffnet (z. B. auf den Dienstbericht) oder abgemeldet wurde, landet nach der
-Anmeldung wieder auf dieser Seite statt in der Personensuche.
+Anmeldung wieder auf dieser Seite statt auf der Übersicht.
 
 ## Wie funktioniert das?
 
@@ -175,3 +193,6 @@ Siehe [DEVELOPMENT.md](DEVELOPMENT.md) (englisch).
 ## Lizenz
 
 [MIT](LICENSE)
+
+Die verwendeten Open-Source-Komponenten mit ihren Lizenzen zeigt die App unter `/komponenten`
+(verlinkt unten auf der Anmeldeseite).

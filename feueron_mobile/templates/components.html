@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Open-Source-Komponenten – feueron mobil{% endblock %}
+{% block content %}
+<h1 class="page-title">Open-Source-Komponenten</h1>
+<section class="card section">
+  <p>feueron mobil {{ VERSION }} ist freie Software unter der <strong>MIT</strong>-Lizenz.
+    Quellcode: <a href="{{ source_url }}" rel="noopener">{{ source_url }}</a></p>
+  <p class="hint">Die App baut auf diesen Open-Source-Komponenten auf. Danke an alle, die daran mitarbeiten.</p>
+</section>
+{% for group in groups %}
+<section class="card section">
+  <h2>{{ group.title }}</h2>
+  <ul class="entries">
+    {% for c in group.components %}
+    <li class="entry">
+      <div class="entry-head">
+        <strong><a href="{{ c.url }}" rel="noopener">{{ c.name }}</a>{% if c.version %} {{ c.version }}{% endif %}</strong>
+        <span class="when">{{ c.license }}</span>
+      </div>
+      {% if c.purpose %}<small class="muted">{{ c.purpose }}</small>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% if group.note %}<p class="hint">{{ group.note }}</p>{% endif %}
+</section>
+{% endfor %}
+{% if not session %}<p><a class="back" href="/login">‹ Zur Anmeldung</a></p>{% endif %}
+{% endblock %}

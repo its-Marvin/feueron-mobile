@@ -20,7 +20,8 @@ from fastapi.templating import Jinja2Templates
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.types import Scope
 
-from . import localtime
+from . import __version__, localtime
+from .components import SOURCE_URL, components
 from .config import Settings
 from .feueron import (
     AccessDenied,
@@ -179,7 +180,7 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
                                  has_person_tauglichkeiten=has_person_tauglichkeiten,
                                  MODULES_MAX=MODULES_MAX,
                                  MODULE_MINUTES=MODULE_MINUTES, static_url=static_url,
-                                 TAUGLICHKEITEN=tauglichkeiten)
+                                 TAUGLICHKEITEN=tauglichkeiten, VERSION=__version__)
     app.state.store = store
     app.state.throttle = throttle
     app.state.pair_throttle = pair_throttle
@@ -278,10 +279,24 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         return FileResponse(BASE_DIR / "static" / "manifest.webmanifest",
                             media_type="application/manifest+json")
 
-    @app.get("/")
-    async def index(request: Request) -> Response:
+    groups = components()
+
+    @app.get("/komponenten")
+    async def components_page(request: Request) -> Response:
+        """Open to everyone (linked from the login page)."""
         session = await store.get(request.cookies.get(session_cookie))
-        return RedirectResponse("/personen" if session else "/login", status_code=303)
+        return render(request, "components.html", session=session, groups=groups, source_url=SOURCE_URL)
+
+    @app.get("/")
+    async def overview(request: Request) -> Response:
+        """The start page after a login (and the installed app's start_url): what the app can do.
+
+        Asks feueron whether its session lives, like /personen: the page must not say
+        "Angemeldet als ..." while feueron's session is over (SessionExpired ends both)."""
+        session = await current_session(request)
+        with contextlib.suppress(FeueronUnavailable):  # the overview needs nothing from feueron
+            await session.feueron.check_alive()
+        return render(request, "overview.html", session=session)
 
     def login_page(request: Request, error: str | None = None, status: int = 200,
                    username: str = "") -> HTMLResponse:
@@ -299,7 +314,7 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
     @app.get("/login")
     async def login_form(request: Request) -> Response:
         if await store.get(request.cookies.get(session_cookie)):
-            target = login_target(request.query_params.get("weiter")) or "/personen"
+            target = login_target(request.query_params.get("weiter")) or "/"
             return RedirectResponse(target, status_code=303)
         return login_page(request)
 
@@ -383,7 +398,7 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
             logins_running.release(key)
 
         # back to the page that needed the login (it travels in the form's URL)
-        target = login_target(request.query_params.get("weiter")) or "/personen"
+        target = login_target(request.query_params.get("weiter")) or "/"
         resp = RedirectResponse(target, status_code=303)
         set_cookie(resp, session_cookie, session.id)  # session cookie: no max_age
         delete_cookie(resp, login_csrf_cookie)

@@ -9,6 +9,31 @@ def test_root_redirects_to_login(client):
     assert r.status_code == 303 and r.headers["location"] == "/login"
 
 
+def test_the_start_page_after_login_is_the_overview(client):
+    r = login(client)
+    assert r.headers["location"] == "/"
+    page = client.get("/")
+    assert page.status_code == 200 and "<h1 class=\"page-title\">Übersicht</h1>" in page.text
+    assert 'href="/personen"' in page.text and 'href="/dienstbericht/neu"' in page.text
+    assert 'class="brand" href="/"' in client.get("/personen").text  # the icon leads back here
+    assert 'href="/komponenten"' in page.text
+
+
+def test_the_overview_ends_with_the_feueron_session(client, gateway):
+    login(client)
+    gateway.sessions[-1].mode = "expired"
+    r = client.get("/")
+    assert r.status_code == 303 and r.headers["location"] == "/login?grund=abgelaufen"
+    assert gateway.sessions[-1].closed and len(client.app.state.store) == 0
+
+
+def test_the_overview_shows_while_feueron_is_unreachable(client, gateway):
+    login(client)
+    gateway.sessions[-1].mode = "unreachable"
+    r = client.get("/")
+    assert r.status_code == 200 and "Übersicht" in r.text
+
+
 def test_login_page_shows_organisation_and_sets_csrf_cookie(client):
     r = client.get("/login")
     assert r.status_code == 200
@@ -18,9 +43,18 @@ def test_login_page_shows_organisation_and_sets_csrf_cookie(client):
     assert "HttpOnly" in cookie and "Secure" in cookie and "SameSite=strict" in cookie
 
 
+def test_login_page_shows_the_version_at_the_bottom(client):
+    from feueron_mobile import __version__
+    r = client.get("/login")
+    footer = r.text.split('<footer class="page-footer">', 1)[1].split("</footer>", 1)[0]
+    assert f"feueron mobil {__version__}" in footer
+    login(client)
+    assert "page-footer" not in client.get("/personen").text  # not on the working pages
+
+
 def test_login_success_sets_hardened_session_cookie(client, gateway):
     r = login(client)
-    assert r.status_code == 303 and r.headers["location"] == "/personen"
+    assert r.status_code == 303 and r.headers["location"] == "/"
     cookies = r.headers.get_list("set-cookie")
     sess = next(c for c in cookies if c.startswith(SESSION_COOKIE + "="))
     assert "HttpOnly" in sess and "Secure" in sess and "SameSite=strict" in sess

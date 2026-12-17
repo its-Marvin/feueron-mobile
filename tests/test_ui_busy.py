@@ -31,7 +31,7 @@ def test_login_button_is_busy_and_a_second_tap_sends_nothing(served):
                     [button.disabled, button.textContent, again.defaultPrevented]));
             })""")
             await page.click("form[action^='/login'] button[type=submit]")
-            await page.wait_for_url("**/personen", timeout=10_000)
+            await page.wait_for_url(url + "/", timeout=10_000)
             seen = await page.evaluate("() => JSON.parse(sessionStorage.getItem('seen'))")
             assert seen == [True, "Wird angemeldet …", True]
             assert gateway.login_calls == 1 and len(gateway.sessions) == 1
