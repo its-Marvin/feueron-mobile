@@ -20,7 +20,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.types import Scope
 
-from . import localtime
+from . import __version__, localtime
 from .config import Settings
 from .feueron import (
     AccessDenied,
@@ -179,7 +179,7 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
                                  has_person_tauglichkeiten=has_person_tauglichkeiten,
                                  MODULES_MAX=MODULES_MAX,
                                  MODULE_MINUTES=MODULE_MINUTES, static_url=static_url,
-                                 TAUGLICHKEITEN=tauglichkeiten)
+                                 TAUGLICHKEITEN=tauglichkeiten, VERSION=__version__)
     app.state.store = store
     app.state.throttle = throttle
     app.state.pair_throttle = pair_throttle

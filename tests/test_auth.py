@@ -18,6 +18,15 @@ def test_login_page_shows_organisation_and_sets_csrf_cookie(client):
     assert "HttpOnly" in cookie and "Secure" in cookie and "SameSite=strict" in cookie
 
 
+def test_login_page_shows_the_version_at_the_bottom(client):
+    from feueron_mobile import __version__
+    r = client.get("/login")
+    footer = r.text.split('<footer class="page-footer">', 1)[1].split("</footer>", 1)[0]
+    assert f"feueron mobil {__version__}" in footer
+    login(client)
+    assert "page-footer" not in client.get("/personen").text  # only on the login page
+
+
 def test_login_success_sets_hardened_session_cookie(client, gateway):
     r = login(client)
     assert r.status_code == 303 and r.headers["location"] == "/personen"
