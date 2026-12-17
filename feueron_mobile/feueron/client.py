@@ -48,6 +48,7 @@ from .errors import (
     FeueronUnavailable,
     LoginFailed,
     NotFound,
+    SessionExpired,
 )
 from .pages import FeueronPages, StepFailed, is_logged_out
 from .persons import (
@@ -161,13 +162,28 @@ class PlaywrightFeueronSession:
                                 MAX_RESULTS if terms else MAX_FILTER_RESULTS)
 
     async def person_filter_options(self) -> FilterOptions:
-        """The filters' choices: feueron's lists, kept like the report choices."""
+        """The filters' choices: feueron's lists, kept like the report choices.
+
+        Each list on its own: one the account may not read (403) or feueron no longer has (404)
+        only hides its own filter. An ended session or an unreachable feueron fails the whole
+        call, so a short outage is not kept for the cache's 10 minutes."""
         async def load() -> FilterOptions:
-            lists = await asyncio.gather(
+            answers = await asyncio.gather(
                 self._api(S.API_PERSON_ABTEILUNGEN), self._api(S.API_PERSON_DIENSTSTELLUNGEN),
                 self._api(S.API_PERSON_GRUPPEN),
-                self._api(S.API_ORGANISATION_TREE, {"fromOrganisationIdAndBelow": self._organisation_id}))
-            return filter_options_from_json(*lists, root_id=self._organisation_id)
+                self._api(S.API_ORGANISATION_TREE, {"fromOrganisationIdAndBelow": self._organisation_id}),
+                return_exceptions=True)
+            for error in (SessionExpired, FeueronUnavailable):  # the session's end first
+                for answer in answers:
+                    if isinstance(answer, error):
+                        raise answer
+            for answer in answers:
+                if isinstance(answer, BaseException) and not isinstance(answer, AccessDenied | NotFound):
+                    raise answer
+            abteilungen, dienststellungen, gruppen, tree = (
+                None if isinstance(a, BaseException) else a for a in answers)
+            return filter_options_from_json(abteilungen, dienststellungen, gruppen, tree,
+                                            root_id=self._organisation_id)
         return await self._cached("person_filters", load)
 
     async def _person_cached(self, kind: str, person_id: str, load: Callable[[], Awaitable[T]],

@@ -437,7 +437,7 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         """feueron's choices for the filters; None when they can't be loaded (no filters then)."""
         try:
             return await session.feueron.person_filter_options()
-        except (AccessDenied, FeueronUnavailable, FeatureNotReady):
+        except (AccessDenied, FeueronUnavailable, FeatureNotReady, NotFound):
             return None
 
     async def run_search(session: AppSession, q: str, wanted: PersonFilter, page: bool) -> dict:
@@ -475,7 +475,11 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         # the page has the filter section when its selects came along (also when all are empty):
         # the answer then updates the section's count and reset too
         filter_ui = any(k in request.query_params for k in FILTER_PARAMS)
-        return render(request, "partials/person_results.html", session=session, filter_ui=filter_ui, **ctx)
+        resp = render(request, "partials/person_results.html", session=session, filter_ui=filter_ui, **ctx)
+        # the address follows the search, so the back button and a reload bring it back as shown
+        # (the search is in the history anyway after "Zurück zur Suche"; never in the access log)
+        resp.headers["HX-Replace-Url"] = "/personen" + (f"?{ctx['search_qs']}" if ctx["search_qs"] else "")
+        return resp
 
     async def load_person(session: AppSession, person_id: str) -> tuple[dict, int]:
         ctx: dict = {"person": None, "notice": None, "person_id": person_id}

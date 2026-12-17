@@ -71,3 +71,40 @@ def test_filters_work_without_javascript(served):
             await browser.close()
 
     asyncio.run(run())
+
+
+def test_the_back_button_brings_back_the_filtered_list(served):
+    """The phone's back gesture, not the page's link: the list must come back as it was shown,
+    never as an unfiltered page with a hidden filter still in the dropdown."""
+    url, gateway = served
+
+    async def run():
+        async with async_playwright() as p:
+            browser = await p.chromium.launch()
+            page = await browser.new_page()
+            errors: list[str] = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            await _login(page, url)
+            await page.click("#filter summary")
+            await page.select_option("select[name=gruppe]", "Atemschutz")
+            await page.wait_for_url("**/personen?gruppe=Atemschutz")  # the address follows
+            await page.click("#results a.list-item")
+            await page.wait_for_url("**/personen/1?gruppe=Atemschutz")
+            await page.go_back()
+            await page.wait_for_url("**/personen?gruppe=Atemschutz")
+            await page.wait_for_selector("#results .result-count")
+            assert await page.eval_on_selector("#filter", "d => d.open")
+            assert await page.text_content("#filter-count") == "1 aktiv"
+            assert await page.input_value("select[name=gruppe]") == "Atemschutz"
+            # back to "Alle": the address loses the filter, and back again shows no hidden one
+            await page.select_option("select[name=gruppe]", "")
+            await page.wait_for_url(url + "/personen")
+            await page.click("a.brand")
+            await page.wait_for_url(url + "/")
+            await page.go_back()
+            await page.wait_for_url(url + "/personen")
+            assert await page.input_value("select[name=gruppe]") == ""
+            assert errors == []
+            await browser.close()
+
+    asyncio.run(run())

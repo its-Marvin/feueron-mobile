@@ -57,7 +57,7 @@ class FakeSession:
         self.closed = False
         self.queries: list[str] = []
         self.filters: list[PersonFilter] = []  # filters passed to search_persons
-        self.filter_options_mode = ""  # "denied" or "unavailable": loading the choices fails
+        self.filter_options_mode = ""  # "denied", "unavailable" or "notfound": loading the choices fails
         self.reports: list = []  # drafts passed to create_report
         self.report_outcome = "ok"  # ok | missing | not_saved | unavailable | ended | expired | denied
         self.report_delay = False  # True: create_report waits for report_release
@@ -95,6 +95,8 @@ class FakeSession:
             raise AccessDenied()
         if self.filter_options_mode == "unavailable":
             raise FeueronUnavailable()
+        if self.filter_options_mode == "notfound":
+            raise NotFound()
         return FILTER_OPTIONS
 
     async def get_person(self, person_id: str):

@@ -86,9 +86,12 @@ The routes only talk to the `FeueronGateway`/`FeueronSession` protocols, so test
   exact names, all must match; an Ortsfeuerwehr is the `organisationId` from
   `/api/organisationen-tree`). Every value from a request is checked against feueron's own choice lists
   (`FilterOptions.validate`; loaded once per session and kept 10 minutes like the report choices) before it
-  goes to feueron; anything else is dropped. Without the lists (no permission, feueron unreachable) the page
-  shows no filters and the name search still works. The filters travel in the links to a person and back
-  (`search_qs`), so "Zurück zur Suche" returns to the filtered list; like search terms, they never reach the
+  goes to feueron; anything else is dropped. A list the account may not read (403) or feueron no longer
+  has (404) hides only its own filter; when feueron is unreachable the page shows no filters (not cached)
+  and the name search still works. The filters travel in the links to a person and back
+  (`search_qs`), and each search answer replaces the address (`HX-Replace-Url`), so both "Zurück zur Suche"
+  and the browser's back button return to the filtered list (the dropdowns have `autocomplete="off"`: the
+  browser never restores a filter the page doesn't show); like search terms, they never reach the
   access log. feueron's own "Ort" filter (where people live) and its "Funktion" filter are not offered.
 - **Person page**: the master data comes first (one request, never cached: it is also the check that
   feueron's session lives); the list sections follow through htmx (`/personen/{id}/abschnitte`,

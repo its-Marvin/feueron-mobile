@@ -12,7 +12,7 @@
 {% if options %}
 {% macro filter_select(name, label, values, current) %}
   <label>{{ label }}
-    <select name="{{ name }}" form="suche" hx-get="/personen/suche" hx-trigger="change"
+    <select name="{{ name }}" form="suche" autocomplete="off" hx-get="/personen/suche" hx-trigger="change"
             hx-include="#suche, #filter select" hx-target="#results" hx-indicator="#results"
             hx-push-url="false" hx-sync="#suche:replace">
       <option value="">Alle</option>

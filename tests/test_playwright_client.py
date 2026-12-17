@@ -48,6 +48,7 @@ class FakeFeueron(BaseHTTPRequestHandler):
     ausweise_fails = True  # one section of person 1 fails (feueron error)
     polling = False  # the start page polls in the background, like feueron's own pages
     forward = ""  # "script"/"meta": a login is answered on login.do, which moves on by itself
+    status_of: dict[str, int] = {}  # API path -> an error status to answer it with
 
     def log_message(self, *args):  # silence
         pass
@@ -78,6 +79,8 @@ class FakeFeueron(BaseHTTPRequestHandler):
             return self._html(FakeFeueron.api_html)
         if not FakeFeueron.logged_in:
             return self._json({"error": "unauthorized"}, 401)
+        if path in FakeFeueron.status_of:
+            return self._json({}, FakeFeueron.status_of[path])
         if path == "/feueron/api/context-info":
             return self._json({"userId": "1", "organisation": {"id": "10", "name": "Musterdorf"}})
         if path == "/feueron/api/personen":
@@ -260,6 +263,58 @@ def test_person_filters_via_api(fake_server):
         await session.close()
 
     asyncio.run(_with_gateway(_settings(fake_server), run))
+
+
+@pytest.mark.parametrize("status", [403, 404])
+def test_a_choice_list_that_fails_hides_only_its_own_filter(fake_server, status):
+    FakeFeueron.status_of = {"/feueron/api/personen/gruppen-used-values": status}
+
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        options = await session.person_filter_options()
+        assert options.gruppen == () and options.abteilungen == ("Einsatzabteilung",)
+        assert options.feuerwehren == (("11", "Musterdorf-Nord, OF"),)
+        await session.close()
+
+    try:
+        asyncio.run(_with_gateway(_settings(fake_server), run))
+    finally:
+        FakeFeueron.status_of = {}
+
+
+def test_an_outage_while_loading_the_choices_is_not_kept(fake_server):
+    FakeFeueron.status_of = {"/feueron/api/personen/gruppen-used-values": 503}
+
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        with pytest.raises(FeueronUnavailable):
+            await session.person_filter_options()
+        FakeFeueron.status_of = {}  # feueron is back: the next page loads them
+        assert (await session.person_filter_options()).gruppen == ("Atemschutz",)
+        FakeFeueron.status_of = {"/feueron/api/organisationen-tree": 503}
+        assert (await session.person_filter_options()).gruppen == ("Atemschutz",)  # now kept
+        await session.close()
+
+    try:
+        asyncio.run(_with_gateway(_settings(fake_server), run))
+    finally:
+        FakeFeueron.status_of = {}
+
+
+def test_an_ended_session_while_loading_the_choices_ends_it(fake_server):
+    FakeFeueron.status_of = {"/feueron/api/personen/abteilungen-values": 403,
+                             "/feueron/api/organisationen-tree": 401}
+
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        with pytest.raises(SessionExpired):
+            await session.person_filter_options()
+        await session.close()
+
+    try:
+        asyncio.run(_with_gateway(_settings(fake_server), run))
+    finally:
+        FakeFeueron.status_of = {}
 
 
 def test_login_failure_is_detected(fake_server):

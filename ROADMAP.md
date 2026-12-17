@@ -27,6 +27,10 @@ marked `UNVERIFIED`.
 - How `/api/*` answers an expired session (assumed: 401, a redirect or HTML)
 - The person picker searched by Zug/Gruppe alone (without Abteilung), used for "JFW/KFW und Betreuer/innen"
 - Paging of the Personen grid (`pagenum`): so far all rows came at once
+- Whether `/api/personen` stops at some number of people: a filter without a name relies on getting
+  everyone (446 for the Samtgemeinde came in one answer; the app shows at most 500)
+- The person filters with an account that has fewer rights (a Jugendwart, a single Ortsfeuerwehr):
+  which choice lists it may read
 - Tauglichkeit für alle: that the bulk change leaves the other fields of Ausbilder entries untouched
   (the app compares the entries before and after)
 

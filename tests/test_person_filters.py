@@ -67,7 +67,7 @@ def test_the_person_page_leads_back_to_the_filtered_list(client):
 
 def test_without_the_choices_the_search_still_works(client, gateway):
     login(client)
-    for mode in ("denied", "unavailable"):
+    for mode in ("denied", "unavailable", "notfound"):
         gateway.sessions[-1].filter_options_mode = mode
         t = client.get("/personen").text
         assert 'id="filter"' not in t and "oder einen Filter wählen" not in t
@@ -103,3 +103,15 @@ def test_each_result_updates_the_count_and_the_reset(client):
     assert '<p id="filter-reset" class="filter-reset" hx-swap-oob="true"></p>' in t
     # a page without the filter section sends no selects: nothing out of band for it
     assert "hx-swap-oob" not in client.get("/personen/suche", params={"q": "max"}).text
+
+
+def test_the_address_follows_the_search(client):
+    """htmx swaps only the results: the address is replaced too, so the back button and a reload
+    show the search as it was (the dropdowns don't come back on their own: autocomplete off)."""
+    login(client)
+    r = client.get("/personen/suche", params={"q": "max", "gruppe": "Atemschutz", "abteilung": "",
+                                             "dienststellung": "", "feuerwehr": ""})
+    assert r.headers["HX-Replace-Url"] == "/personen?q=max&gruppe=Atemschutz"
+    r = client.get("/personen/suche", params={"q": "", "gruppe": "keine Gruppe"})  # dropped
+    assert r.headers["HX-Replace-Url"] == "/personen"
+    assert client.get("/personen").text.count('autocomplete="off"') >= 5  # the name and every select
