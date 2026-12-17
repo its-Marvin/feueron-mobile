@@ -10,6 +10,10 @@
 Stages 1–5 are released together as **v0.1.0**.
 **v0.1.1** hardens the login for public deployment (limits per client, IPv6 /64 and account; per-account
 session cap; no query strings in logs; image dependencies pinned with hashes).
+**v1.0.0** adds several Ausbildungsmodule per report (entered in the background with a progress page),
+Tauglichkeiten for everyone and for single people, drafts kept on the device across a new login, the
+return to the requested page after login, and the fixes of the code review (login limits for shared
+addresses, request limits, faster login and person page, cached static files, faster shutdown).
 
 ### Stage 1 (done)
 - [x] Login against feueron (organisation fixed by config), credentials never stored
