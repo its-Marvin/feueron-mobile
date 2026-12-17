@@ -472,7 +472,10 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
     async def persons_search(request: Request, q: str | None = None) -> Response:
         session = await current_session(request)
         ctx = await run_search(session, clean_query(q), filter_from(request.query_params), page=False)
-        return render(request, "partials/person_results.html", session=session, **ctx)
+        # the page has the filter section when its selects came along (also when all are empty):
+        # the answer then updates the section's count and reset too
+        filter_ui = any(k in request.query_params for k in FILTER_PARAMS)
+        return render(request, "partials/person_results.html", session=session, filter_ui=filter_ui, **ctx)
 
     async def load_person(session: AppSession, person_id: str) -> tuple[dict, int]:
         ctx: dict = {"person": None, "notice": None, "person_id": person_id}

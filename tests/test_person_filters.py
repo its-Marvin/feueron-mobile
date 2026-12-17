@@ -25,7 +25,8 @@ def test_a_filter_alone_lists_who_matches(client, gateway):
     assert gateway.sessions[-1].filters[-1] == PersonFilter(gruppe="Atemschutz")
     assert gateway.sessions[-1].queries[-1] == ""  # no name sent
     assert 'href="/personen/1?gruppe=Atemschutz"' in r.text
-    assert 'href="/personen">Filter zurücksetzen' in r.text
+    assert '<a class="btn-secondary" href="/personen">Alle Filter zurücksetzen</a>' in r.text
+    assert 'hx-swap-oob' not in r.text  # the whole page: no out-of-band parts
 
 
 def test_filters_and_a_name_together(client, gateway):
@@ -83,3 +84,19 @@ def test_an_expired_session_ends_with_the_filters_too(client, gateway):
     gateway.sessions[-1].mode = "expired"
     r = client.get("/personen", params={"gruppe": "Atemschutz"})
     assert r.status_code == 303 and r.headers["location"].startswith("/login?grund=abgelaufen")
+
+
+def test_each_result_updates_the_count_and_the_reset(client):
+    """A changed select reloads only the results: the summary's count and the reset come along."""
+    login(client)
+    every_select = {"feuerwehr": "", "abteilung": "", "gruppe": "", "dienststellung": "", "funktion": ""}
+    t = client.get("/personen/suche", params={**every_select, "q": "max", "gruppe": "Atemschutz",
+                                             "feuerwehr": "11"}).text
+    assert '<span id="filter-count" hx-swap-oob="true"><span class="count">2 aktiv</span></span>' in t
+    assert ('<p id="filter-reset" class="filter-reset" hx-swap-oob="true"><a class="btn-secondary" '
+            'href="/personen?q=max">Alle Filter zurücksetzen</a></p>') in t
+    t = client.get("/personen/suche", params={**every_select, "q": "max"}).text  # all back to "Alle"
+    assert '<span id="filter-count" hx-swap-oob="true"></span>' in t
+    assert '<p id="filter-reset" class="filter-reset" hx-swap-oob="true"></p>' in t
+    # a page without the filter section sends no selects: nothing out of band for it
+    assert "hx-swap-oob" not in client.get("/personen/suche", params={"q": "max"}).text

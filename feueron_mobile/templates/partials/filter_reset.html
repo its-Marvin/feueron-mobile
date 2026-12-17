@@ -1,0 +1,2 @@
+{# Clears every filter (a new page: the selects start empty); swapped out of band like the count. #}
+<p id="filter-reset" class="filter-reset"{% if oob %} hx-swap-oob="true"{% endif %}>{% if filters.active() %}<a class="btn-secondary" href="/personen{% if q %}?q={{ q|urlencode }}{% endif %}">Alle Filter zurücksetzen</a>{% endif %}</p>

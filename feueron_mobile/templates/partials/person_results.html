@@ -23,3 +23,4 @@
 {% if q|length >= 2 and persons|length >= 50 %}<p class="muted center">Nur die ersten 50 Treffer – Suche genauer eingeben.</p>
 {% elif persons|length >= 500 %}<p class="muted center">Nur die ersten 500 Treffer – Filter genauer wählen.</p>{% endif %}
 {% endif %}
+{% if filter_ui %}{% with oob = true %}{% include "partials/filter_count.html" %}{% include "partials/filter_reset.html" %}{% endwith %}{% endif %}

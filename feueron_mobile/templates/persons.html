@@ -24,7 +24,7 @@
   </label>
 {% endmacro %}
 <details id="filter" class="card filters"{% if filters.active() %} open{% endif %}>
-  <summary>Filter{% if filters.active() %} <span class="count">{{ filters.count() }} aktiv</span>{% endif %}</summary>
+  <summary>Filter {% with oob = false %}{% include "partials/filter_count.html" %}{% endwith %}</summary>
   <div class="filter-fields">
     {% if options.feuerwehren %}{{ filter_select("feuerwehr", "Ortsfeuerwehr", options.feuerwehren, filters.feuerwehr) }}{% endif %}
     {% if options.abteilungen %}{{ filter_select("abteilung", "Abteilung", options.abteilungen, filters.abteilung) }}{% endif %}
@@ -32,7 +32,7 @@
     {% if options.dienststellungen %}{{ filter_select("dienststellung", "Dienststellung", options.dienststellungen, filters.dienststellung) }}{% endif %}
     {% if options.funktionen %}{{ filter_select("funktion", "Funktion", options.funktionen, filters.funktion) }}{% endif %}
   </div>
-  {% if filters.active() %}<p class="hint"><a href="/personen{% if q %}?q={{ q|urlencode }}{% endif %}">Filter zurücksetzen</a></p>{% endif %}
+  {% with oob = false %}{% include "partials/filter_reset.html" %}{% endwith %}
 </details>
 {% endif %}
 <div id="results" aria-live="polite">

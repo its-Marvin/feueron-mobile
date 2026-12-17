@@ -267,8 +267,17 @@ textarea { resize: vertical; line-height: 1.4; }
 /* --- person filters ----------------------------------------------------- */
 .filters { margin-bottom: 1rem; padding: .25rem 1rem; }
 .filters summary { min-height: var(--tap); display: flex; align-items: center; gap: .5rem;
-                   cursor: pointer; font-weight: 600; }
+                   cursor: pointer; font-weight: 600; list-style: none; }
+.filters summary::-webkit-details-marker { display: none; }
+/* the fold-out chevron: points down when closed, up when open */
+.filters summary::after { content: ""; margin-left: auto; width: .55rem; height: .55rem;
+                          border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted);
+                          transform: translateY(-25%) rotate(45deg); transition: transform .15s; }
+.filters[open] summary::after { transform: translateY(25%) rotate(-135deg); }
+.filter-reset { margin: 0; }
+.filter-reset:not(:empty) { padding-bottom: 1rem; }
+.filter-reset a { display: flex; align-items: center; justify-content: center; min-height: var(--tap);
+                  border-radius: 10px; text-decoration: none; font-weight: 600; }
 .filter-fields { display: grid; gap: .75rem; padding-bottom: 1rem; }
 @media (min-width: 40rem) { .filter-fields { grid-template-columns: 1fr 1fr; } }
-.filters .hint { margin: 0 0 1rem; }
 .result-count { margin: 0 0 .5rem; font-size: .9rem; }

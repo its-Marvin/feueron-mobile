@@ -31,6 +31,8 @@ def test_a_filter_updates_the_list_and_the_way_back_keeps_it(served):
             await page.select_option("select[name=gruppe]", "Atemschutz")
             await page.wait_for_selector("#results .result-count")
             assert await page.text_content("#results .result-count") == "1 Person"
+            assert await page.text_content("#filter-count") == "1 aktiv"  # updated with the results
+            assert await page.is_visible("text=Alle Filter zurücksetzen")
             assert "Max Mustermann" in await page.text_content("#results")
             # a name on top of the filter
             await page.fill("input[name=q]", "erika")
@@ -43,6 +45,10 @@ def test_a_filter_updates_the_list_and_the_way_back_keeps_it(served):
             await page.wait_for_url("**/personen?gruppe=Atemschutz")
             assert await page.eval_on_selector("#filter", "d => d.open")
             assert await page.input_value("select[name=gruppe]") == "Atemschutz"
+            await page.click("text=Alle Filter zurücksetzen")
+            await page.wait_for_url(url + "/personen")
+            assert await page.input_value("select[name=gruppe]") == ""
+            assert await page.text_content("#filter-count") == ""
             assert errors == []  # no CSP violation either
             await browser.close()
 
