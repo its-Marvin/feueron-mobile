@@ -22,6 +22,9 @@ from .. import localtime
 from .sections import Section, format_value
 
 MAX_RESULTS = 50
+#: A filter without a name lists everyone who matches (feueron sent 446 for a Samtgemeinde).
+MAX_FILTER_RESULTS = 500
+FILTER_VALUE_MAX = 100
 MAX_VARIANTS = 4
 
 _UMLAUT_FOLD = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss"})
@@ -103,7 +106,8 @@ def summary_from_json(item: dict) -> PersonSummary | None:
     )
 
 
-def merge_and_filter(query: str, result_lists: list[list[dict]]) -> list[PersonSummary]:
+def merge_and_filter(query: str, result_lists: list[list[dict]],
+                     limit: int = MAX_RESULTS) -> list[PersonSummary]:
     words = [fold(w) for w in query.split()]
     seen: dict[str, PersonSummary] = {}
     for results in result_lists:
@@ -113,7 +117,98 @@ def merge_and_filter(query: str, result_lists: list[list[dict]]) -> list[PersonS
             person = summary_from_json(item)
             if person and person.id not in seen and all(w in person.search_text for w in words):
                 seen[person.id] = person
-    return sorted(seen.values(), key=lambda p: p.sort_key)[:MAX_RESULTS]
+    return sorted(seen.values(), key=lambda p: p.sort_key)[:limit]
+
+
+# --- filters --------------------------------------------------------------------
+# feueron's person list filters on the server (verified 2026-12-17, attended): /api/personen
+# takes abteilung, dienststellung and gruppe as exact names (all must match), and
+# organisationId for one Ortsfeuerwehr of the tree. Only values from feueron's own lists match
+# ("Gruppenleiter 1. Gruppe" found nobody, "Gruppenleiter 1.Gruppe" one person).
+
+
+@dataclass(frozen=True)
+class PersonFilter:
+    abteilung: str = ""
+    feuerwehr: str = ""  # an organisation id from the tree; "" = the whole login organisation
+    dienststellung: str = ""
+    gruppe: str = ""
+
+    def active(self) -> bool:
+        return any((self.abteilung, self.feuerwehr, self.dienststellung, self.gruppe))
+
+    def count(self) -> int:
+        return sum(1 for v in (self.abteilung, self.feuerwehr, self.dienststellung, self.gruppe) if v)
+
+    def api_params(self) -> dict[str, str]:
+        """The name filters as feueron's query parameters (the organisation goes separately)."""
+        params = {"abteilung": self.abteilung, "dienststellung": self.dienststellung,
+                  "gruppe": self.gruppe}
+        return {k: v for k, v in params.items() if v}
+
+
+NO_FILTER = PersonFilter()
+
+
+@dataclass(frozen=True)
+class FilterOptions:
+    abteilungen: tuple[str, ...] = ()
+    feuerwehren: tuple[tuple[str, str], ...] = ()  # (organisation id, label), below the login's
+    dienststellungen: tuple[str, ...] = ()
+    gruppen: tuple[str, ...] = ()
+
+    def validate(self, f: PersonFilter) -> PersonFilter:
+        """Only values feueron offers: anything else is dropped (it would only find nobody)."""
+        return PersonFilter(
+            abteilung=f.abteilung if f.abteilung in self.abteilungen else "",
+            feuerwehr=f.feuerwehr if any(f.feuerwehr == i for i, _ in self.feuerwehren) else "",
+            dienststellung=f.dienststellung if f.dienststellung in self.dienststellungen else "",
+            gruppe=f.gruppe if f.gruppe in self.gruppen else "",
+        )
+
+
+def _names(items: Any, key: str | None = None) -> tuple[str, ...]:
+    """A value list: unique, non-empty, sorted like a person would look for them."""
+    out: dict[str, None] = {}
+    for item in items if isinstance(items, list) else []:
+        if key:
+            value = _s(item.get(key)) if isinstance(item, dict) else ""
+        else:
+            value = _s(item)
+        if value and len(value) <= FILTER_VALUE_MAX:
+            out[value] = None
+    return tuple(sorted(out, key=fold))
+
+
+def _feuerwehren(tree: Any, root_id: str) -> tuple[tuple[str, str], ...]:
+    """The selectable organisations below the login's, in feueron's order; deeper ones indented."""
+    out: list[tuple[str, str]] = []
+
+    def walk(node: dict, depth: int) -> None:
+        for child in node.get("children") or []:
+            if not isinstance(child, dict):
+                continue
+            oid, label = _s(str(child.get("organisationId", ""))), _s(child.get("bezeichnung"))
+            if oid == root_id:  # the login's own organisation is "Alle", not an option
+                walk(child, depth)
+                continue
+            if oid.isdigit() and len(oid) <= 12 and label and child.get("selectable", True):
+                out.append((oid, "– " * depth + label))
+            walk(child, depth + 1)
+
+    if isinstance(tree, dict):
+        walk(tree, 0)
+    return tuple(out)
+
+
+def filter_options_from_json(abteilungen: Any, dienststellungen: Any, gruppen: Any,
+                             tree: Any, root_id: str) -> FilterOptions:
+    return FilterOptions(
+        abteilungen=_names(abteilungen, "name"),
+        feuerwehren=_feuerwehren(tree, root_id),
+        dienststellungen=_names(dienststellungen),
+        gruppen=_names(gruppen),
+    )
 
 
 # --- detail -------------------------------------------------------------------

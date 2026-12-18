@@ -1,0 +1,2 @@
+{# How many filters are set: in the summary, and swapped out of band with every search result. #}
+<span id="filter-count"{% if oob %} hx-swap-oob="true"{% endif %}>{% if filters.active() %}<span class="count">{{ filters.count() }} aktiv</span>{% endif %}</span>

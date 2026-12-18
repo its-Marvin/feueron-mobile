@@ -10,7 +10,7 @@ import logging
 import unicodedata
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 from fastapi import FastAPI, Form, Request
 from fastapi.exceptions import RequestValidationError
@@ -52,6 +52,7 @@ from .feueron.dienstbericht import (
     staff_gruppe,
     validate_draft,
 )
+from .feueron.persons import FILTER_VALUE_MAX, FilterOptions, PersonFilter
 from .security import (
     LOGIN_CSRF_COOKIE,
     Attempt,
@@ -117,14 +118,33 @@ class NotAuthenticated(Exception):
     pass
 
 
-def clean_query(raw: str | None) -> str:
+def clean_query(raw: str | None, limit: int = QUERY_MAX) -> str:
     """Normalise a search term; drop control characters, collapse whitespace."""
     if not raw:
         return ""
     text = unicodedata.normalize("NFC", raw)
     # control characters go, but whitespace (tab, newline) stays so split() makes it a space
     text = "".join(ch for ch in text if ch.isspace() or unicodedata.category(ch)[0] != "C")
-    return " ".join(text.split())[:QUERY_MAX]
+    return " ".join(text.split())[:limit]
+
+
+#: The person filters' query parameters (the app's own names).
+FILTER_PARAMS = ("abteilung", "dienststellung", "gruppe", "feuerwehr")  # in the page's order
+
+
+def filter_from(params: Any) -> PersonFilter:
+    """The filters as sent; checked against feueron's choices only when they are used."""
+    raw = {k: clean_query(params.get(k), FILTER_VALUE_MAX) for k in FILTER_PARAMS}
+    if not (raw["feuerwehr"].isdigit() and len(raw["feuerwehr"]) <= 12):
+        raw["feuerwehr"] = ""
+    return PersonFilter(**raw)
+
+
+def search_qs(q: str, filters: PersonFilter) -> str:
+    """The search as a query string, for links from a person back to the list."""
+    pairs = [("q", q)] if q else []
+    pairs += [(k, getattr(filters, k)) for k in FILTER_PARAMS if getattr(filters, k)]
+    return urlencode(pairs, quote_via=quote)
 
 
 def create_app(settings: Settings | None = None, gateway: FeueronGateway | None = None) -> FastAPI:
@@ -413,14 +433,27 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
             await store.destroy(session.id)
         return to_login(request, "abgemeldet", back=False)
 
-    async def run_search(session: AppSession, q: str) -> dict:
-        ctx: dict = {"q": q, "persons": [], "notice": None}
+    async def filter_options(session: AppSession) -> FilterOptions | None:
+        """feueron's choices for the filters; None when they can't be loaded (no filters then)."""
         try:
-            if len(q) < QUERY_MIN:
+            return await session.feueron.person_filter_options()
+        except (AccessDenied, FeueronUnavailable, FeatureNotReady, NotFound):
+            return None
+
+    async def run_search(session: AppSession, q: str, wanted: PersonFilter, page: bool) -> dict:
+        """A name (2+ characters), filters, or both. `page`: the whole page, which shows the
+        filters, so their choices are loaded even when none is set."""
+        options = await filter_options(session) if page or wanted.active() else None
+        filters = options.validate(wanted) if options else PersonFilter()
+        name = q if len(q) >= QUERY_MIN else ""
+        ctx: dict = {"q": q, "persons": [], "notice": None, "options": options, "filters": filters,
+                     "searched": bool(name) or filters.active(), "search_qs": search_qs(q, filters)}
+        try:
+            if not ctx["searched"]:
                 # no search, but the page must still end with the feueron session
                 await session.feueron.check_alive()
                 return ctx
-            ctx["persons"] = await session.feueron.search_persons(q)
+            ctx["persons"] = await session.feueron.search_persons(name, filters)
         except FeatureNotReady:
             ctx["notice"] = "Die Personensuche ist noch nicht mit feueron verbunden."
         except AccessDenied:
@@ -432,14 +465,21 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
     @app.get("/personen")
     async def persons(request: Request, q: str | None = None) -> Response:
         session = await current_session(request)
-        ctx = await run_search(session, clean_query(q))
+        ctx = await run_search(session, clean_query(q), filter_from(request.query_params), page=True)
         return render(request, "persons.html", session=session, **ctx)
 
     @app.get("/personen/suche")
     async def persons_search(request: Request, q: str | None = None) -> Response:
         session = await current_session(request)
-        ctx = await run_search(session, clean_query(q))
-        return render(request, "partials/person_results.html", session=session, **ctx)
+        ctx = await run_search(session, clean_query(q), filter_from(request.query_params), page=False)
+        # the page has the filter section when its selects came along (also when all are empty):
+        # the answer then updates the section's count and reset too
+        filter_ui = any(k in request.query_params for k in FILTER_PARAMS)
+        resp = render(request, "partials/person_results.html", session=session, filter_ui=filter_ui, **ctx)
+        # the address follows the search, so the back button and a reload bring it back as shown
+        # (the search is in the history anyway after "Zurück zur Suche"; never in the access log)
+        resp.headers["HX-Replace-Url"] = "/personen" + (f"?{ctx['search_qs']}" if ctx["search_qs"] else "")
+        return resp
 
     async def load_person(session: AppSession, person_id: str) -> tuple[dict, int]:
         ctx: dict = {"person": None, "notice": None, "person_id": person_id}
@@ -477,7 +517,8 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         """The master data at once; the sections follow (htmx), see person_sections."""
         session = await current_session(request)
         ctx, status = await load_person(session, person_id)
-        return render(request, "person.html", status, session=session, q=clean_query(q),
+        back = search_qs(clean_query(q), filter_from(request.query_params))
+        return render(request, "person.html", status, session=session, search_qs=back,
                       today=localtime.today(), lazy=True, **ctx)
 
     @app.get("/personen/{person_id}/abschnitte")
@@ -492,7 +533,8 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
             ctx, status = await load_person(session, person_id)
             if ctx["person"] is not None:
                 ctx.update(await load_sections(session, person_id))
-            return render(request, "person.html", status, session=session, q=clean_query(q),
+            back = search_qs(clean_query(q), filter_from(request.query_params))
+            return render(request, "person.html", status, session=session, search_qs=back,
                           today=localtime.today(), lazy=False, **ctx)
         # always 200: htmx swaps only successful answers, and a notice belongs on the page
         return render(request, "partials/person_sections.html", session=session, person_id=person_id,

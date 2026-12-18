@@ -17,6 +17,7 @@ from playwright.async_api import Error as PlaywrightError
 from feueron_mobile.config import Settings
 from feueron_mobile.feueron import LoginFailed, PlaywrightFeueronGateway, SessionExpired
 from feueron_mobile.feueron.errors import FeueronUnavailable, NotFound
+from feueron_mobile.feueron.persons import PersonFilter
 
 from .fakes import STAMMDATEN
 
@@ -47,6 +48,7 @@ class FakeFeueron(BaseHTTPRequestHandler):
     ausweise_fails = True  # one section of person 1 fails (feueron error)
     polling = False  # the start page polls in the background, like feueron's own pages
     forward = ""  # "script"/"meta": a login is answered on login.do, which moves on by itself
+    status_of: dict[str, int] = {}  # API path -> an error status to answer it with
 
     def log_message(self, *args):  # silence
         pass
@@ -77,14 +79,33 @@ class FakeFeueron(BaseHTTPRequestHandler):
             return self._html(FakeFeueron.api_html)
         if not FakeFeueron.logged_in:
             return self._json({"error": "unauthorized"}, 401)
+        if path in FakeFeueron.status_of:
+            return self._json({}, FakeFeueron.status_of[path])
         if path == "/feueron/api/context-info":
             return self._json({"userId": "1", "organisation": {"id": "10", "name": "Musterdorf"}})
         if path == "/feueron/api/personen":
-            if query.get("organisationId") != "10":
+            if query.get("organisationId") not in ("10", "11"):
                 return self._json([], 400)
             term = query.get("search", "").lower()  # literal match, like feueron
-            return self._json([p for p in PEOPLE if term in
-                               f"{p['vorname']} {p['nachname']}".lower()])
+            found = [p for p in PEOPLE if term in f"{p['vorname']} {p['nachname']}".lower()]
+            if query.get("organisationId") == "11":  # one Ortsfeuerwehr below the login's
+                found = [p for p in found if p["id"] == "2"]
+            if query.get("gruppe"):  # exact names, like feueron
+                found = [p for p in found if query["gruppe"] == "Atemschutz" and p["id"] == "1"]
+            return self._json(found)
+        if path == "/feueron/api/personen/abteilungen-values":
+            return self._json([{"type": "SONSTIGES", "name": "Einsatzabteilung"}])
+        if path == "/feueron/api/personen/dienststellungen-used-values":
+            return self._json(["Zugführer"])
+        if path == "/feueron/api/personen/gruppen-used-values":
+            return self._json(["Atemschutz"])
+        if path == "/feueron/api/organisationen-tree":
+            if query.get("fromOrganisationIdAndBelow") != "10":
+                return self._json({}, 400)
+            return self._json({"children": [{"organisationId": "10", "bezeichnung": "Musterdorf",
+                                             "selectable": True, "children": [
+                {"organisationId": "11", "bezeichnung": "Musterdorf-Nord, OF", "selectable": True,
+                 "children": []}]}]})
         if path == "/feueron/api/personen/1/stammdaten":
             return self._json(STAMMDATEN)
         if path == "/feueron/api/personen/1/abzeichen":
@@ -212,6 +233,88 @@ def test_search_and_detail_via_api(fake_server):
 
     asyncio.run(_with_gateway(_settings(fake_server), run))
     assert not any(".." in c for c in FakeFeueron.api_calls)
+
+
+def test_person_filters_via_api(fake_server):
+    FakeFeueron.api_calls.clear()
+
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        options = await session.person_filter_options()
+        assert options.abteilungen == ("Einsatzabteilung",) and options.gruppen == ("Atemschutz",)
+        assert options.feuerwehren == (("11", "Musterdorf-Nord, OF"),)
+        calls = len(FakeFeueron.api_calls)
+        assert await session.person_filter_options() == options  # kept for a while
+        assert len(FakeFeueron.api_calls) == calls
+        # a filter without a name: one request with the filter, everyone who matches
+        found = await session.search_persons("", PersonFilter(gruppe="Atemschutz"))
+        assert [p.name for p in found] == ["Max Müller"]
+        last = urllib.parse.urlsplit(FakeFeueron.api_calls[-1])
+        assert dict(urllib.parse.parse_qsl(last.query)) == {"organisationId": "10", "gruppe": "Atemschutz"}
+        # an Ortsfeuerwehr is the organisation; a name goes along with every spelling
+        found = await session.search_persons("mueller", PersonFilter(feuerwehr="11"))
+        assert [p.name for p in found] == ["Erika Mueller"]
+        assert all("organisationId=11" in c for c in FakeFeueron.api_calls[-2:])
+        calls = len(FakeFeueron.api_calls)
+        assert await session.search_persons("") == []  # neither: no request
+        assert len(FakeFeueron.api_calls) == calls
+        with pytest.raises(ValueError):
+            await session.search_persons("", PersonFilter(feuerwehr="1/../2"))
+        await session.close()
+
+    asyncio.run(_with_gateway(_settings(fake_server), run))
+
+
+@pytest.mark.parametrize("status", [403, 404])
+def test_a_choice_list_that_fails_hides_only_its_own_filter(fake_server, status):
+    FakeFeueron.status_of = {"/feueron/api/personen/gruppen-used-values": status}
+
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        options = await session.person_filter_options()
+        assert options.gruppen == () and options.abteilungen == ("Einsatzabteilung",)
+        assert options.feuerwehren == (("11", "Musterdorf-Nord, OF"),)
+        await session.close()
+
+    try:
+        asyncio.run(_with_gateway(_settings(fake_server), run))
+    finally:
+        FakeFeueron.status_of = {}
+
+
+def test_an_outage_while_loading_the_choices_is_not_kept(fake_server):
+    FakeFeueron.status_of = {"/feueron/api/personen/gruppen-used-values": 503}
+
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        with pytest.raises(FeueronUnavailable):
+            await session.person_filter_options()
+        FakeFeueron.status_of = {}  # feueron is back: the next page loads them
+        assert (await session.person_filter_options()).gruppen == ("Atemschutz",)
+        FakeFeueron.status_of = {"/feueron/api/organisationen-tree": 503}
+        assert (await session.person_filter_options()).gruppen == ("Atemschutz",)  # now kept
+        await session.close()
+
+    try:
+        asyncio.run(_with_gateway(_settings(fake_server), run))
+    finally:
+        FakeFeueron.status_of = {}
+
+
+def test_an_ended_session_while_loading_the_choices_ends_it(fake_server):
+    FakeFeueron.status_of = {"/feueron/api/personen/abteilungen-values": 403,
+                             "/feueron/api/organisationen-tree": 401}
+
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        with pytest.raises(SessionExpired):
+            await session.person_filter_options()
+        await session.close()
+
+    try:
+        asyncio.run(_with_gateway(_settings(fake_server), run))
+    finally:
+        FakeFeueron.status_of = {}
 
 
 def test_login_failure_is_detected(fake_server):

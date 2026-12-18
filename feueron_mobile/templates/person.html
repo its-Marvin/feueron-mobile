@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ person.name if person else "Person" }} – feueron mobil{% endblock %}
 {% block content %}
-<a class="back" href="/personen{% if q %}?q={{ q|urlencode }}{% endif %}">‹ Zurück zur Suche</a>
+<a class="back" href="/personen{% if search_qs %}?{{ search_qs }}{% endif %}">‹ Zurück zur Suche</a>
 
 {% if notice %}
 <p class="alert alert-error" role="alert">{{ notice }}</p>
@@ -54,7 +54,7 @@
 {% if lazy %}
 <div id="abschnitte" hx-get="/personen/{{ person_id }}/abschnitte" hx-trigger="load" hx-swap="outerHTML">
   <p class="card section loading loading-sections" role="status">Weitere Angaben werden geladen …</p>
-  <noscript><p class="card section"><a class="btn-secondary" href="/personen/{{ person_id }}/abschnitte{% if q %}?q={{ q|urlencode }}{% endif %}">Weitere Angaben anzeigen</a></p></noscript>
+  <noscript><p class="card section"><a class="btn-secondary" href="/personen/{{ person_id }}/abschnitte{% if search_qs %}?{{ search_qs }}{% endif %}">Weitere Angaben anzeigen</a></p></noscript>
 </div>
 {% else %}
 {% include "partials/person_sections_body.html" %}

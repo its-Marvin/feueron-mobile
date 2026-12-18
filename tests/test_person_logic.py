@@ -1,8 +1,11 @@
 import datetime as dt
 
 from feueron_mobile.feueron.persons import (
+    MAX_FILTER_RESULTS,
+    PersonFilter,
     detail_from_json,
     einsatzfahrer_label,
+    filter_options_from_json,
     fold,
     merge_and_filter,
     search_terms,
@@ -101,3 +104,64 @@ def test_search_terms_never_build_all_combinations():
     t = time.perf_counter()
     terms = search_terms("ae" * 30)
     assert len(terms) <= 4 and time.perf_counter() - t < 0.5
+
+
+# The shape of feueron's organisation tree (recorded 2026-12-17), with made-up names.
+TREE = {"selectable": False, "children": [
+    {"organisationId": "100", "bezeichnung": "Musterland, Samtgemeinde", "selectable": True, "children": [
+        {"organisationId": "110", "bezeichnung": "Übergeordnete Einheiten", "selectable": True, "children": [
+            {"organisationId": "111", "bezeichnung": "ELW", "selectable": True, "children": []},
+            {"organisationId": "112", "bezeichnung": "Gesperrt", "selectable": False, "children": []},
+        ]},
+        {"organisationId": "101", "bezeichnung": "Musterdorf, OF", "selectable": True, "children": []},
+        {"organisationId": "x1", "bezeichnung": "Keine Zahl", "selectable": True, "children": []},
+        {"organisationId": "102", "bezeichnung": "", "selectable": True, "children": []},
+    ]},
+]}
+
+
+def _options():
+    return filter_options_from_json(
+        [{"type": "SONSTIGES", "name": "Einsatzabteilung"}, {"type": "JUGEND", "name": "Jugendfeuerwehr"},
+         {"type": "X"}, "kaputt"],
+        ["Zugführer", "atemschutzbeauftragter", "Zugführer", "", None, "x" * 101],
+        ["Atemschutz"], TREE, root_id="100")
+
+
+def test_filter_choices_from_feuerons_lists():
+    o = _options()
+    assert o.abteilungen == ("Einsatzabteilung", "Jugendfeuerwehr")
+    assert o.dienststellungen == ("atemschutzbeauftragter", "Zugführer")  # unique, sorted, no junk
+    assert o.gruppen == ("Atemschutz",)
+    # below the login's organisation, deeper ones indented; not selectable or no id/name: left out
+    assert o.feuerwehren == (("110", "Übergeordnete Einheiten"), ("111", "– ELW"), ("101", "Musterdorf, OF"))
+
+
+def test_filter_choices_tolerate_unexpected_answers():
+    o = filter_options_from_json(None, {"a": 1}, "text", [], root_id="100")
+    assert o == type(o)()
+
+
+def test_only_offered_filter_values_are_kept():
+    o = _options()
+    f = o.validate(PersonFilter(abteilung="Einsatzabteilung", feuerwehr="101", dienststellung="Zugführer",
+                                gruppe="Atemschutz"))
+    assert f == PersonFilter(abteilung="Einsatzabteilung", feuerwehr="101", dienststellung="Zugführer",
+                             gruppe="Atemschutz")
+    # feueron matches exactly ("Gruppenleiter 1. Gruppe" found nobody): only listed values stay
+    assert o.validate(PersonFilter(dienststellung="zugführer", gruppe="Atemschutz ")) == PersonFilter()
+    assert o.validate(PersonFilter(feuerwehr="100")) == PersonFilter()  # the whole organisation: no filter
+    assert o.validate(PersonFilter(feuerwehr="112")) == PersonFilter()  # not selectable
+
+
+def test_filter_parameters_for_feueron():
+    f = PersonFilter(abteilung="Einsatzabteilung", feuerwehr="101", gruppe="Atemschutz")
+    assert f.api_params() == {"abteilung": "Einsatzabteilung", "gruppe": "Atemschutz"}
+    assert f.active() and f.count() == 3
+    assert not PersonFilter().active() and PersonFilter().api_params() == {}
+
+
+def test_a_filter_without_name_lists_everyone_up_to_the_filter_limit():
+    people = [p(str(i), "Vor", f"Name{i:04d}") for i in range(MAX_FILTER_RESULTS + 5)]
+    assert len(merge_and_filter("", [people], MAX_FILTER_RESULTS)) == MAX_FILTER_RESULTS
+    assert len(merge_and_filter("", [people])) == 50

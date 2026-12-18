@@ -119,6 +119,15 @@ Requirements from the owner: **no Java**, tests and README required. Security is
   `components.py`; a test ties it to `docker/requirements-docker.txt`.
 - After a login the start page is the overview (`/`), not the person search; the logo leads back there.
 
+## Decisions (2026-12-17, person filters)
+
+- Filters on the Personen page (folding "Filter" section), in this order: Abteilung, Zug/Gruppe,
+  Dienststellung, Ortsfeuerwehr. Ortsfeuerwehr goes last: only a login with Ortsfeuerwehren below it has
+  it, and the other fields must never move (owner). feueron has no Dienstgrad filter; filtering by
+  Dienstgrad would need every person's details, so it is left out. feueron's "Ort" (where people live) and
+  "Funktion" are left out too (owner, after testing).
+- Only values from feueron's own lists: feueron matches names exactly.
+
 ## Rules that must not break
 
 - Never store, log or echo feueron credentials. Never commit `.discovery/` (personal data).

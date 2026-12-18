@@ -35,6 +35,19 @@ API_CONTEXT_INFO = "/api/context-info"
 #: ?organisationId=<context org id>&search=<term>  -> [{id, vorname, nachname, ...}]
 #: The search is a literal substring match ("oe" does not find "ö").
 API_PERSON_SEARCH = "/api/personen"
+#: Filters of feueron's person list (verified 2026-12-17, attended): the same endpoint with
+#: abteilung, dienststellung and/or gruppe (exact names; all must match), with or
+#: without search, and organisationId of one organisation of the tree below the login's.
+#: feueron's "ort" filter is the place people live (63 people of two Ortsfeuerwehren): not used.
+#: The parameter names are in persons.PersonFilter.api_params(). feueron also filters by "funktion"
+#: (/api/personen/funktionen-used-values); the owner found it not needed.
+#: The filters' choices: [{type, name}] for the Abteilungen, plain [str] for the others.
+API_PERSON_ABTEILUNGEN = "/api/personen/abteilungen-values"
+API_PERSON_DIENSTSTELLUNGEN = "/api/personen/dienststellungen-used-values"
+API_PERSON_GRUPPEN = "/api/personen/gruppen-used-values"
+#: ?fromOrganisationIdAndBelow=<login org id> -> {children: [{organisationId, bezeichnung,
+#: selectable, children: [...]}]}; the first child is the login's own organisation.
+API_ORGANISATION_TREE = "/api/organisationen-tree"
 #: Master data incl. current rank, functions, departments, contact details, address.
 API_PERSON_STAMMDATEN = "/api/personen/{id}/stammdaten"
 #: One list per person tab; the endpoint names are in feueron/sections.py.

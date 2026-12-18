@@ -4,7 +4,7 @@ Eine **mobilfreundliche Oberfläche für [feueron](https://feueron.de)** – die
 Statt feueron 1:1 nachzubauen, zeigt die App nur das, was man unterwegs wirklich braucht: schnell, übersichtlich, mit dem Daumen bedienbar.
 Sie funktioniert auf dem Smartphone genauso wie auf Tablet und Desktop.
 
-> Status: **v1.0.1**. Anmeldung, Personensuche, Personenansicht und Dienstberichte funktionieren.
+> Status: **v1.1.0**. Anmeldung, Personensuche, Personenansicht und Dienstberichte funktionieren.
 > Was geplant ist, steht in [ROADMAP.md](ROADMAP.md); was sich je Version geändert hat, in den
 > [Releases](https://github.com/its-Marvin/feueron-mobile/releases).
 
@@ -28,6 +28,9 @@ Sie funktioniert auf dem Smartphone genauso wie auf Tablet und Desktop.
   oben links führt jederzeit dorthin zurück.
 - **Personensuche**: Vor- und/oder Nachname in beliebiger Reihenfolge, auch die Personalnummer.
   Umlaute sind egal: „Mueller“ findet „Müller“ (in feueron selbst nicht).
+- **Filter**: Personen nach Abteilung, Zug/Gruppe, Dienststellung und Ortsfeuerwehr filtern, mit
+  oder ohne Namen, z. B. „alle aus der Gruppe Atemschutz in Musterdorf“. Zur Auswahl steht, was feueron für
+  die eigene Organisation kennt. Nach dem Blick auf eine Person führt „Zurück“ wieder zur gefilterten Liste.
 - **Personenansicht**: alles zu einer Person auf einer Seite. Kontakt mit Anruf- und Mail-Knopf ganz oben,
   dann Überblick (Dienstgrad, Funktion, Abteilung, Alter, Adresse) und eine Sprungleiste zu den Abschnitten:
   Abteilungen, Dienstgrade, Ausbildungen, Abzeichen, Ehrungen, Ausweise, Dienststellungen, Züge/Gruppen,
