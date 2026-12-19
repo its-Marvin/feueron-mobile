@@ -128,6 +128,25 @@ Requirements from the owner: **no Java**, tests and README required. Security is
   "Funktion" are left out too (owner, after testing).
 - Only values from feueron's own lists: feueron matches names exactly.
 
+## Decisions (2026-12-18, Tauglichkeiten page)
+
+- A page Tauglichkeiten for the Einsatzabteilung only (owner), with an Ortsfeuerwehr dropdown when the login
+  has some. Two views: Übersicht (UVV, Sonder- und Wegerechte, Motorsäge, Atemschutz) and Atemschutz (its parts).
+- Atemschutz is valid while all four parts are: G26.3 or E ASG G3 (the one valid longest), Unterweisung,
+  Strecke (jährliche Belastungsübung (AS-ÜS)), Übung (Einsatzübung unter Atemschutz, the misspelled
+  "…Atemschutzt" feueron also has, or Einsatz unter Atemschutz). Names in `feueron/tauglichkeiten.py`.
+- The Atemschutz view lists only the Zug/Gruppe "Atemschutz" (owner); where feueron has no such Gruppe, people
+  with an Atemschutz entry. The Übersicht lists the whole Einsatzabteilung.
+- States as on the person page: green, orange within 90 days, red expired, grey none; tap/hover shows the dates.
+- Data from feueron's report "Tauglichkeiten Übersicht" (CSV, one request), not one request per person.
+- Einweisungsfahrten are left out for now: feueron does not record the vehicle. Idea (owner): the Dienstbericht
+  writes the vehicle into a field of the Tauglichkeit; old entries would be completed by hand.
+
+## Decisions (2026-12-18, top bar)
+
+- The top bar links Personen, Tauglichkeiten, Dienstbericht. Below 44rem they and Abmelden go behind a menu
+  button (a `<details>`, works without JS; `static/js/menu.js` only closes it on a tap outside or Esc).
+
 ## Rules that must not break
 
 - Never store, log or echo feueron credentials. Never commit `.discovery/` (personal data).

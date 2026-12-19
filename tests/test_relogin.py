@@ -11,7 +11,7 @@ from .conftest import csrf_from, login
 from .fakes import GOOD_PASS, OTHER_USER
 
 
-@pytest.mark.parametrize("path", ["/personen", "/personen/12", "/dienstbericht/neu",
+@pytest.mark.parametrize("path", ["/personen", "/personen/12", "/tauglichkeiten", "/dienstbericht/neu",
                                   "/dienstbericht/fortschritt"])
 def test_app_pages_are_login_targets(path):
     assert login_target(path) == path
@@ -20,7 +20,7 @@ def test_app_pages_are_login_targets(path):
 @pytest.mark.parametrize("path", [None, "", "/", "//evil.example/personen", "https://evil.example/",
                                   "/personen/abc", "/personen?q=Muster", "/dienstbericht",
                                   "/dienstbericht/neu/../../x", "/logout", "/personen/" + "1" * 13,
-                                  "\\\\evil.example", "/personen\n"])
+                                  "\\\\evil.example", "/personen\n", "/tauglichkeiten/tabelle"])
 def test_other_paths_are_not(path):
     assert login_target(path) is None
 

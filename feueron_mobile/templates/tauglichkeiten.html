@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}Tauglichkeiten – feueron mobil{% endblock %}
+{% block content %}
+<h1 class="page-title">Tauglichkeiten</h1>
+<p class="muted">Einsatzabteilung, aus der feueron-Auswertung „Tauglichkeiten Übersicht“.</p>
+{% macro choice(name, label, values, current, first=None) %}
+  <label>{{ label }}
+    <select name="{{ name }}" autocomplete="off" hx-get="/tauglichkeiten/tabelle" hx-trigger="change"
+            hx-include="#tg-wahl" hx-target="#tabelle" hx-indicator="#tabelle-bereich"
+            hx-sync="#tg-wahl:replace">
+      {% if first %}<option value="">{{ first }}</option>{% endif %}
+      {% for value, text in values %}
+      <option value="{{ value }}"{% if value == current %} selected{% endif %}>{{ text }}</option>
+      {% endfor %}
+    </select>
+  </label>
+{% endmacro %}
+<form id="tg-wahl" method="get" action="/tauglichkeiten/tabelle" class="card filters tg-wahl">
+  <div class="filter-fields">
+    {{ choice("ansicht", "Ansicht", view_choices, view.key) }}
+    {% if options and options.feuerwehren %}{{ choice("feuerwehr", "Ortsfeuerwehr", options.feuerwehren, feuerwehr, "Alle") }}{% endif %}
+  </div>
+  <noscript><p><button type="submit" class="btn-primary">Anzeigen</button></p></noscript>
+</form>
+<div id="tabelle-bereich">
+  <p class="loading tg-loading" role="status">Wird geladen …</p>
+  <div id="tabelle" aria-live="polite">
+    {% if lazy %}
+    <div hx-get="/tauglichkeiten/tabelle{% if qs %}?{{ qs }}{% endif %}" hx-trigger="load" hx-target="#tabelle"
+         hx-indicator="#tabelle-bereich">
+      <p class="card section loading-first" role="status">Tauglichkeiten werden geladen …</p>
+      <noscript><p class="card section"><a class="btn-secondary" href="/tauglichkeiten/tabelle{% if qs %}?{{ qs }}{% endif %}">Tauglichkeiten anzeigen</a></p></noscript>
+    </div>
+    {% else %}
+    {% include "partials/tauglichkeiten_table.html" %}
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

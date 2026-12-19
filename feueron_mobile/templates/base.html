@@ -14,6 +14,7 @@
   <link rel="stylesheet" href="{{ static_url('css/app.css') }}">
   <script src="{{ static_url('js/htmx.min.js') }}" integrity="sha384-2OatzQy1H+Zd/IIrjr1TcuDGqLXeHhbooAyJY1KdQMKnr4LZ22k31GBLdYKHmVjg" defer></script>
   <script src="{{ static_url('js/busy.js') }}" defer></script>
+  <script src="{{ static_url('js/menu.js') }}" defer></script>
   {% block scripts %}{% endblock %}
 </head>
 <body>
@@ -23,14 +24,29 @@
       <span>feueron <em>mobil</em></span>
     </a>
     {% if session %}
-    <nav class="mainnav" aria-label="Bereiche">
-      <a href="/personen">Personen</a>
-      <a href="/dienstbericht/neu">Dienstbericht</a>
-    </nav>
+    {% set here = request.url.path %}
+    {% macro nav_links() %}
+      {% for href, label, section in [("/personen", "Personen", "/personen"), ("/tauglichkeiten", "Tauglichkeiten", "/tauglichkeiten"), ("/dienstbericht/neu", "Dienstbericht", "/dienstbericht")] %}
+      <a href="{{ href }}"{% if here == section or here.startswith(section ~ "/") %} aria-current="page"{% endif %}>{{ label }}</a>
+      {% endfor %}
+    {% endmacro %}
+    {% macro logout_form() %}
     <form method="post" action="/logout" class="logout">
       <input type="hidden" name="csrf_token" value="{{ session.csrf_token }}">
       <button type="submit" class="btn-ghost" title="Abmelden ({{ session.username }})">Abmelden</button>
     </form>
+    {% endmacro %}
+    {# wide screens: the links in the bar; narrow ones: the same links behind a menu button #}
+    <nav class="mainnav nav-wide" aria-label="Bereiche">{{ nav_links() }}</nav>
+    <div class="nav-wide">{{ logout_form() }}</div>
+    <details class="menu" data-menu>
+      <summary aria-label="Menü"><span class="burger" aria-hidden="true"></span></summary>
+      <div class="menu-panel">
+        <nav aria-label="Bereiche">{{ nav_links() }}</nav>
+        <p class="menu-user">Angemeldet als {{ session.username }}</p>
+        {{ logout_form() }}
+      </div>
+    </details>
     {% endif %}
   </header>
   <main class="content">

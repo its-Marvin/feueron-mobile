@@ -33,6 +33,7 @@ browser ──HTTPS──► FastAPI (Jinja + htmx) ──► SessionStore ─�
 | `feueron_mobile/feueron/wizard.py` | `ReportWizard`: enters one report through all of feueron's report pages, with progress and the list of missing parts |
 | `feueron_mobile/feueron/selectors.py` | **All** feueron URLs, CSS selectors and API paths. Update this file when feueron changes |
 | `feueron_mobile/feueron/persons.py` | Pure logic: umlaut-tolerant search variants, result filtering, JSON → dataclasses |
+| `feueron_mobile/feueron/tauglichkeiten.py` | Pure logic for the Tauglichkeiten page: feueron's report CSV → entries, the views and their columns (`VIEWS`, feueron's names per column), state per person and column |
 | `feueron_mobile/feueron/sections.py` | Generic list sections of the person page (`SECTIONS`): title/date/facts extraction, current vs. past, validity summary |
 | `feueron_mobile/feueron/dienstbericht/` | Pure logic for reports: `models.py` (the report, its parts, rules per Abteilung), `validation.py` (the form against feueron's choices), `parsing.py` (feueron's wizard pages, pickers, grids and Dienstart/Thema menu). The package re-exports all of it |
 | `tools/discover.py` | Attended discovery: visible browser, you log in, records XHR/JSON and snapshots |
@@ -51,6 +52,8 @@ The routes only talk to the `FeueronGateway`/`FeueronSession` protocols, so test
 | GET | `/personen/suche?q=&<filters>` | htmx partial; unauthenticated → `401` + `HX-Redirect` |
 | GET | `/personen/{id}` | Person detail: master data, one feueron request (id must be digits) |
 | GET | `/personen/{id}/abschnitte?q=` | htmx: partial with the person's list sections (a feueron request each) and their links in the jump bar (`hx-swap-oob`); errors stay on the page (200, "Erneut laden" only when feueron was unreachable). Without htmx (the page's `<noscript>` link): the whole person page with the sections in it |
+| GET | `/tauglichkeiten?ansicht=&feuerwehr=` | The Tauglichkeiten page (view and Ortsfeuerwehr dropdowns); the table follows through htmx |
+| GET | `/tauglichkeiten/tabelle?ansicht=&feuerwehr=` | htmx: the table (feueron's report, people of the Einsatzabteilung); the answer replaces the address (`HX-Replace-Url`). Without htmx (the `<noscript>` link and the form's button): the whole page with it |
 | GET | `/dienstbericht/neu` | Report form; choices come from feueron (cached 10 min per session). With the draft marker cookie (`fm_entwurf=1`, set by `report.js`) a small loading page instead, which sends the draft to `/dienstbericht/entwurf`; `?ohne_entwurf=1` skips it |
 | GET | `/dienstbericht/abteilung?abteilung=` | htmx partial: Dienstart/Thema and people of one Abteilung (people via `hx-swap-oob`) |
 | GET | `/dienstbericht/weitere?abteilung=&weitere=` | htmx partial: people of another Abteilung to add (appended; carries a hidden `weitere_abteilung`) |
@@ -93,6 +96,20 @@ The routes only talk to the `FeueronGateway`/`FeueronSession` protocols, so test
   and the browser's back button return to the filtered list (the dropdowns have `autocomplete="off"`: the
   browser never restores a filter the page doesn't show); like search terms, they never reach the
   access log. feueron's own "Ort" filter (where people live) and its "Funktion" filter are not offered.
+- **Tauglichkeiten page**: one feueron report instead of one request per person. The app POSTs feueron's
+  own report request (`S.TAUGLICHKEITEN_REPORT`) to `/api/person-reports` from inside feueron's Personen
+  page with `XMLHttpRequest` (`FeueronPages.person_report`, `_POST_JS`, with the page lock, parked on
+  `about:blank` afterwards), so CSRFGuard's token goes along like with feueron's own requests; the body is
+  a data argument of `page.evaluate`. Only the view (`VIEW_BY_KEY`) and an Ortsfeuerwehr from feueron's
+  tree (`FilterOptions.feuerwehren`) are taken from the request; the Abteilung is always the Einsatzabteilung
+  (names from feueron's list, prefix `TAUGLICHKEIT_ABTEILUNGEN`). The Atemschutz view lists only the members of
+  the Zug/Gruppe `ATEMSCHUTZ_GRUPPE` (one more `/api/personen` request with `gruppe`, sent only when feueron's
+  Gruppen list has it); without it, only people with an Atemschutz entry. The CSV (at most 20 MB, 50,000 rows) is
+  read by column name; an unexpected one is `FeueronUnavailable`, an HTML answer is checked for feueron's
+  Timeout page. The report has names but no ids: rows are matched to `/api/personen` by folded
+  "Nachname, Vorname", and a name two people share is shown as unknown ("?") rather than guessed. Data is
+  kept like a person's sections (60 s, `check_alive()` before a cached copy is shown). The tooltips need
+  no JavaScript: the text is in the page for screen readers and shown on hover or focus (a tap).
 - **Person page**: the master data comes first (one request, never cached: it is also the check that
   feueron's session lives); the list sections follow through htmx (`/personen/{id}/abschnitte`,
   12 requests, a few at a time; without JavaScript a `<noscript>` link opens the page with them). The
@@ -287,6 +304,9 @@ feueron (attended sessions, owner's account) and what is only assumed (`UNVERIFI
 - Person search (also by first name) and the person page with every tab the account can see
 - Dienstbericht for the Einsatzabteilung, including a report with two Ausbildungsmodule (2026-12-14)
 - The person list's filters on `/api/personen` and their choice lists (2026-12-17)
+- The report "Tauglichkeiten Übersicht" (`/api/person-reports`, CSV, one Ortsfeuerwehr's Einsatzabteilung) and the
+  names of the Atemschutz and Motorkettensäge Tauglichkeiten in it (2026-12-18); requested by feueron's
+  own page there. The app's request from inside that page (`person_report`) is not yet tried live
 - A dropdown value feueron does not offer: feueron saved and then crashed, hence `strict` in
   `FeueronPages.submit()`
 - Tauglichkeit für alle, and AGT Übung as a person's own Tauglichkeit (2026-12-15)

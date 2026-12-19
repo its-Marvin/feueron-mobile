@@ -53,6 +53,7 @@ from .feueron.dienstbericht import (
     validate_draft,
 )
 from .feueron.persons import FILTER_VALUE_MAX, FilterOptions, PersonFilter
+from .feueron.tauglichkeiten import VIEW_BY_KEY, VIEWS, View, ambiguous_count, rows_for
 from .security import (
     LOGIN_CSRF_COOKIE,
     Attempt,
@@ -539,6 +540,65 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         # always 200: htmx swaps only successful answers, and a notice belongs on the page
         return render(request, "partials/person_sections.html", session=session, person_id=person_id,
                       **await load_sections(session, person_id))
+
+    # --- Tauglichkeiten -----------------------------------------------------------
+    VIEW_CHOICES = tuple((v.key, v.title) for v in VIEWS)
+
+    def tauglichkeit_choice(params: Any, options: FilterOptions | None) -> tuple[View, str]:
+        """The view and Ortsfeuerwehr as sent; only values the page offers."""
+        view = VIEW_BY_KEY.get(clean_query(params.get("ansicht"), 20)) or VIEWS[0]
+        wanted = clean_query(params.get("feuerwehr"), 12)
+        known = {i for i, _ in options.feuerwehren} if options else set()
+        return view, wanted if wanted in known else ""
+
+    def tauglichkeit_qs(view: View, feuerwehr: str) -> str:
+        pairs = [("ansicht", view.key)] if view is not VIEWS[0] else []
+        pairs += [("feuerwehr", feuerwehr)] if feuerwehr else []
+        return urlencode(pairs)
+
+    async def tauglichkeit_context(request: Request, session: AppSession) -> dict:
+        options = await filter_options(session)
+        view, feuerwehr = tauglichkeit_choice(request.query_params, options)
+        return {"options": options, "view_choices": VIEW_CHOICES, "view": view, "feuerwehr": feuerwehr,
+                "qs": tauglichkeit_qs(view, feuerwehr)}
+
+    async def load_tauglichkeiten(session: AppSession, view: View, feuerwehr: str) -> dict:
+        ctx: dict = {"rows": None, "notice": None, "retry": False, "ambiguous": 0}
+        try:
+            data = await session.feueron.tauglichkeiten(feuerwehr)
+        except NotFound:
+            ctx["notice"] = "In feueron gibt es keine Einsatzabteilung, die du sehen darfst."
+        except AccessDenied:
+            ctx["notice"] = "Du darfst die Auswertung „Tauglichkeiten Übersicht“ in feueron nicht abrufen."
+        except FeueronUnavailable:
+            ctx["notice"], ctx["retry"] = "feueron ist gerade nicht erreichbar.", True
+        else:
+            ctx["rows"] = rows_for(data, view, localtime.today())
+            ctx["ambiguous"] = ambiguous_count(ctx["rows"])
+            ctx["gruppe_known"] = not view.gruppe or view.gruppe in data.gruppen
+        return ctx
+
+    @app.get("/tauglichkeiten")
+    async def tauglichkeiten_page(request: Request) -> Response:
+        """The page; the table follows (htmx), as feueron builds a report for it."""
+        session = await current_session(request)
+        ctx = await tauglichkeit_context(request, session)
+        with contextlib.suppress(FeueronUnavailable):  # the table says so when it can't load
+            await session.feueron.check_alive()
+        return render(request, "tauglichkeiten.html", session=session, lazy=True, **ctx)
+
+    @app.get("/tauglichkeiten/tabelle")
+    async def tauglichkeiten_table(request: Request) -> Response:
+        """The table: an htmx partial; without JavaScript the whole page with it."""
+        session = await current_session(request)
+        ctx = await tauglichkeit_context(request, session)
+        ctx.update(await load_tauglichkeiten(session, ctx["view"], ctx["feuerwehr"]))
+        if not request.headers.get("HX-Request"):
+            return render(request, "tauglichkeiten.html", session=session, lazy=False, **ctx)
+        resp = render(request, "partials/tauglichkeiten_table.html", session=session, **ctx)
+        # the address follows the choice, so the back button and a reload bring it back
+        resp.headers["HX-Replace-Url"] = "/tauglichkeiten" + (f"?{ctx['qs']}" if ctx["qs"] else "")
+        return resp
 
     # --- Dienstbericht ----------------------------------------------------------
     async def report_context(session: AppSession, abteilung: str = "",

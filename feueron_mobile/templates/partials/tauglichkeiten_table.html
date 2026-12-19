@@ -1,0 +1,55 @@
+{% macro status_text(s) -%}
+{%- if s.state == "unknown" %}nicht zuzuordnen (gleicher Name)
+{%- elif s.partial %}unvollständig
+{%- elif s.state == "none" %}nicht vorhanden
+{%- elif s.state == "expired" %}abgelaufen am {{ s.until|date_de }}
+{%- elif s.state == "soon" %}läuft ab am {{ s.until|date_de }}
+{%- elif s.until %}gültig bis {{ s.until|date_de }}
+{%- else %}unbefristet{% endif -%}
+{%- endmacro %}
+{% set symbols = {"ok": "✓", "soon": "!", "expired": "✕", "none": "–", "unknown": "?"} %}
+{% macro icon(part, s) -%}
+<span class="tg tg-{{ s.state }}" tabindex="0">
+  <span class="tg-sym" aria-hidden="true">{{ symbols[s.state] }}</span>
+  <span class="tg-tip" role="tooltip"><strong>{{ part.title }}</strong>: {{ status_text(s) }}
+    {%- if s.parts %}<span class="tg-parts">{% for p, sub in s.parts %}<span class="tg-part tg-part-{{ sub.state }}">{{ p.title }}: {{ status_text(sub) }}</span>{% endfor %}</span>{% endif -%}
+  </span>
+</span>
+{%- endmacro %}
+{% if notice %}
+<p class="alert{% if not retry %} alert-error{% endif %}" role="status">{{ notice }}
+  {% if retry %}<a href="/tauglichkeiten{% if qs %}?{{ qs }}{% endif %}">Erneut versuchen</a>{% endif %}</p>
+{% elif not rows %}
+<p class="card section muted">{% if view.gruppe and gruppe_known %}In der Gruppe „{{ view.gruppe }}“ der Einsatzabteilung ist niemand eingetragen.{% elif view.gruppe %}In der Einsatzabteilung hat niemand einen Eintrag dazu.{% else %}In der Einsatzabteilung ist niemand eingetragen.{% endif %}</p>
+{% else %}
+<p class="result-count">{{ rows|length }} Person{{ "en" if rows|length != 1 }}{% if view.gruppe %}{% if gruppe_known %} der Gruppe „{{ view.gruppe }}“{% else %} mit einem Eintrag dazu{% endif %}{% endif %}</p>
+<div class="card tg-card">
+  <table class="tg-table">
+    <caption class="sr-only">Tauglichkeiten, Ansicht {{ view.title }}</caption>
+    <thead>
+      <tr>
+        <th scope="col">Name</th>
+        {% for part in view.parts %}<th scope="col" class="tg-head" title="{{ part.title }}">{{ part.label }}</th>{% endfor %}
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in rows %}
+      <tr>
+        <th scope="row">{% if row.person_id %}<a href="/personen/{{ row.person_id }}">{{ row.name }}</a>{% else %}{{ row.name }}{% endif %}</th>
+        {% for cell in row.cells %}<td>{{ icon(view.parts[loop.index0], cell) }}</td>{% endfor %}
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+<ul class="tg-legend" aria-label="Zeichenerklärung">
+  <li><span class="tg tg-ok"><span class="tg-sym" aria-hidden="true">✓</span></span> gültig</li>
+  <li><span class="tg tg-soon"><span class="tg-sym" aria-hidden="true">!</span></span> läuft in 90 Tagen ab</li>
+  <li><span class="tg tg-expired"><span class="tg-sym" aria-hidden="true">✕</span></span> abgelaufen</li>
+  <li><span class="tg tg-none"><span class="tg-sym" aria-hidden="true">–</span></span> nicht vorhanden</li>
+</ul>
+<p class="hint">Antippen zeigt die Daten.{% if view.key == "uebersicht" %} Atemschutz ist gültig, solange alle vier Teile gültig sind (Ansicht „Atemschutz“).{% endif %}</p>
+{% if ambiguous %}
+<p class="hint">{{ ambiguous }} Personen haben den gleichen Namen wie eine andere Person. Die feueron-Auswertung nennt keine Personalnummer, deshalb „?“.</p>
+{% endif %}
+{% endif %}
