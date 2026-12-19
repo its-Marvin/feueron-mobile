@@ -1,0 +1,155 @@
+"""Reading feueron's "Tauglichkeiten Übersicht" and judging each column."""
+from __future__ import annotations
+
+import datetime as dt
+
+import pytest
+
+from feueron_mobile.feueron.tauglichkeiten import (
+    AS_G26,
+    AS_UEBUNG,
+    ATEMSCHUTZ,
+    MOTORSAEGE,
+    UVV,
+    VIEW_BY_KEY,
+    Entry,
+    Row,
+    Status,
+    TauglichkeitenData,
+    entries_from_csv,
+    persons_from_json,
+    rows_for,
+    sort_rows,
+    status_of,
+)
+
+from .fakes import TG_PERSONS, tauglichkeiten_csv
+
+TODAY = dt.date(2026, 12, 18)
+
+
+def d(days: int) -> dt.date:
+    return TODAY + dt.timedelta(days=days)
+
+
+def test_the_report_is_read_by_column_name_in_either_encoding():
+    text = ("Name;Pos.;Von;Bis;Bezeichnung\r\n"
+            "Müller, Max;1;01.02.2026;31.01.2027;Unterweisung Atemschutz\r\n"
+            "kurz;2\r\n"  # too short: left out
+            ";3;01.02.2026;;Unterweisung Atemschutz\r\n"  # no name: left out
+            "Müller,  Max ;4;30.02.2026;kein Datum;G26.3 - Atemschutz\r\n")
+    for data in (text.encode("cp1252"), text.encode("utf-8"), b"\xef\xbb\xbf" + text.encode("utf-8")):
+        entries, names = entries_from_csv(data)
+        assert names == {"mueller, max": "Müller, Max"}
+        assert entries["mueller, max"] == (
+            Entry("Unterweisung Atemschutz", dt.date(2026, 2, 1), dt.date(2027, 1, 31)),
+            Entry("G26.3 - Atemschutz", None, None))  # dates that are none are left empty
+
+
+def test_an_unexpected_report_is_refused():
+    with pytest.raises(ValueError):
+        entries_from_csv(b"Pos.;Name;Titel\r\n1;A, B;C\r\n")
+    with pytest.raises(ValueError):
+        entries_from_csv(b"")
+
+
+def test_the_entry_valid_longest_counts():
+    entries = (Entry("G26.3 - Atemschutz", d(-1200), d(-5)),
+               Entry("E ASG (Eignung) Gruppe 3 (Atemschutzgeräte G3)", d(-5), d(1000)),
+               Entry("G26.3 - Atemschutz", d(10), d(2000)))  # not valid yet: doesn't count
+    s = status_of(AS_G26, entries, TODAY)
+    assert (s.state, s.until) == ("ok", d(1000))
+
+
+@pytest.mark.parametrize(("end", "state"), [(0, "soon"), (90, "soon"), (91, "ok"), (-1, "expired")])
+def test_states(end, state):
+    s = status_of(UVV, (Entry("Unterweisung UVV Feuerwehren", d(-100), d(end)),), TODAY)
+    assert (s.state, s.until) == (state, d(end))
+
+
+def test_without_end_date_it_stays_valid_and_other_kinds_dont_count():
+    entries = (Entry("Unterweisung Motorkettensägenführer/-in", d(-100), None),
+               Entry("Unterweisung UVV Feuerwehren", d(-100), d(100)))
+    assert status_of(MOTORSAEGE, entries, TODAY).state == "ok"
+    assert status_of(MOTORSAEGE, entries, TODAY).until is None
+    assert status_of(AS_UEBUNG, entries, TODAY).state == "none"
+
+
+def test_uebung_counts_either_spelling_and_an_einsatz():
+    for name in ("Einsatzübung unter Atemschutz", "Einsatzübung unter Atemschutzt", "Einsatz unter Atemschutz"):
+        assert status_of(AS_UEBUNG, (Entry(name, d(-1), d(200)),), TODAY).state == "ok"
+
+
+def test_atemschutz_needs_all_four_parts():
+    full = (Entry("G26.3 - Atemschutz", d(-1), d(400)), Entry("Unterweisung Atemschutz", d(-1), d(50)),
+            Entry("jährliche Belastungsübung (AS-ÜS)", d(-1), d(300)),
+            Entry("Einsatz unter Atemschutz", d(-1), d(-3)))
+    s = status_of(ATEMSCHUTZ, full, TODAY)
+    assert (s.state, s.until) == ("expired", d(-3))  # the worst part, and the first end
+    assert [sub.state for _, sub in s.parts] == ["ok", "soon", "ok", "expired"]
+    s = status_of(ATEMSCHUTZ, full[:3] + (Entry("Einsatz unter Atemschutz", d(-1), d(200)),), TODAY)
+    assert (s.state, s.until) == ("soon", d(50))
+    s = status_of(ATEMSCHUTZ, full[:3], TODAY)  # no Übung
+    assert (s.state, s.until, s.partial) == ("none", None, True)
+    s = status_of(ATEMSCHUTZ, (), TODAY)
+    assert (s.state, s.partial) == ("none", False)
+
+
+def test_rows_follow_the_person_list_and_add_names_only_the_report_has():
+    entries, names = entries_from_csv(tauglichkeiten_csv(TODAY))
+    data = TauglichkeitenData(persons_from_json([TG_PERSONS]), entries, names)
+    rows = rows_for(data, VIEW_BY_KEY["uebersicht"], TODAY)
+    assert [(r.name, r.person_id) for r in rows] == [
+        ("Fritz Extern", None), ("Erika Musterfrau", "2"), ("Max Mustermann", "1"), ("Hans Ohnefurcht", "3")]
+    assert [c.state for c in rows[2].cells] == ["ok", "soon", "expired", "ok"]
+    assert [c.state for c in rows[1].cells] == ["none", "none", "none", "soon"]
+    assert [c.state for c in rows[3].cells] == ["none"] * 4
+
+
+def test_the_atemschutz_view_lists_its_gruppe_or_else_who_has_an_entry():
+    entries, names = entries_from_csv(tauglichkeiten_csv(TODAY))
+    view = VIEW_BY_KEY["atemschutz"]
+    persons = persons_from_json([TG_PERSONS])
+    data = TauglichkeitenData(persons, entries, names, {"Atemschutz": frozenset({"1", "3"})})
+    assert [r.name for r in rows_for(data, view, TODAY)] == ["Max Mustermann", "Hans Ohnefurcht"]
+    data = TauglichkeitenData(persons, entries, names)  # feueron has no such Gruppe
+    assert [r.name for r in rows_for(data, view, TODAY)] == ["Erika Musterfrau", "Max Mustermann"]
+    # the overview stays with everyone
+    assert len(rows_for(data, VIEW_BY_KEY["uebersicht"], TODAY)) == 4
+
+
+def test_a_shared_name_is_not_guessed():
+    people = [{"id": "1", "vorname": "Max", "nachname": "Mustermann"},
+              {"id": "7", "vorname": "Max", "nachname": "Mustermann"}]
+    entries, names = entries_from_csv(tauglichkeiten_csv(TODAY))
+    rows = rows_for(TauglichkeitenData(persons_from_json([people]), entries, names),
+                    VIEW_BY_KEY["uebersicht"], TODAY)
+    shared = [r for r in rows if r.name == "Max Mustermann"]
+    assert len(shared) == 2
+    assert all(c.state == "unknown" for r in shared for c in r.cells)
+    assert all(sub.state == "unknown" for r in shared for _, sub in r.cells[3].parts)
+
+
+def test_only_valid_people_from_the_list():
+    people = persons_from_json([[{"id": "1/2", "vorname": "A", "nachname": "B"},
+                                 {"id": "5", "vorname": "", "nachname": ""}, "x",
+                                 {"id": "6", "vorname": "Eva", "nachname": "Zett"},
+                                 {"id": "6", "vorname": "Eva", "nachname": "Zett"}], None])
+    assert [(p.id, p.name, p.key) for p in people] == [("6", "Eva Zett", "zett, eva")]
+
+
+def test_sorting_by_a_part_puts_the_least_valid_first():
+    view = VIEW_BY_KEY["uebersicht"]
+
+    def row(name: str, status: Status) -> Row:
+        return Row(name, None, (status, Status("none"), Status("none"), Status("none")))
+    rows = (row("A", Status("ok")), row("B", Status("unknown")), row("C", Status("ok", d(400))),
+            row("D", Status("none")), row("E", Status("soon", d(20))), row("F", Status("expired", d(-3))),
+            row("G", Status("expired", d(-300))), row("H", Status("none")))
+
+    def names(key: str, descending: bool = False) -> str:
+        return "".join(r.name for r in sort_rows(rows, view, key, descending))
+    assert names("uvv") == "DHGFECAB"  # unbefristet last, a shared name below everything
+    assert names("uvv", descending=True) == "ACEFGDHB"  # same validity: still in name order
+    assert names("name") == "ABCDEFGH" and names("name", descending=True) == "HGFEDCBA"
+    assert names("strecke") == "ABCDEFGH"  # not a part of this view: by name

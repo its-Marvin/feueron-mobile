@@ -12,6 +12,7 @@ import time
 from collections import defaultdict, deque
 from collections.abc import Callable
 from dataclasses import dataclass
+from urllib.parse import parse_qsl, urlencode
 
 from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -202,16 +203,35 @@ def pair_key(client: str, user: str) -> str:
     return f"{client}\0{user}"
 
 
-#: Pages a login may lead back to. Only the app's own pages, without query strings:
-#: no open redirect, and no search terms (names) in the login URL.
-_LOGIN_TARGETS = re.compile(r"/(?:personen(?:/\d{1,12})?|dienstbericht/(?:neu|fortschritt))")
+#: Pages a login may lead back to. Only the app's own pages: no open redirect.
+_LOGIN_TARGETS = re.compile(r"/(?:personen(?:/\d{1,12})?|tauglichkeiten|dienstbericht/(?:neu|fortschritt))")
+
+#: Query strings only where they hold a choice, never free text (no search terms, i.e. names, in
+#: the login URL): the parameters allowed per page, each once, with a short value of [a-z0-9].
+_LOGIN_TARGET_PARAMS = {"/tauglichkeiten": frozenset({"ansicht", "feuerwehr", "sort", "richtung"})}
+_CHOICE_VALUE = re.compile(r"[a-z0-9]{1,20}")
 
 
-def login_target(path: str | None) -> str | None:
-    """`path` if a login may lead back to it, else None."""
-    if path and len(path) <= 40 and _LOGIN_TARGETS.fullmatch(path):
+def login_target(target: str | None) -> str | None:
+    """`target` (path, perhaps with a query string) if a login may lead back to it, else None."""
+    if not target or len(target) > 200:
+        return None
+    path, sep, query = target.partition("?")
+    if not _LOGIN_TARGETS.fullmatch(path):
+        return None
+    if not sep:
         return path
-    return None
+    allowed = _LOGIN_TARGET_PARAMS.get(path)
+    if allowed is None:
+        return None
+    try:
+        pairs = parse_qsl(query, strict_parsing=True, max_num_fields=len(allowed))
+    except ValueError:
+        return None
+    keys = [k for k, _ in pairs]
+    if len(set(keys)) != len(keys) or not all(k in allowed and _CHOICE_VALUE.fullmatch(v) for k, v in pairs):
+        return None
+    return f"{path}?{urlencode(pairs)}" if pairs else path
 
 
 def draft_owner(organisation: str, username: str) -> str:

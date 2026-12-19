@@ -66,6 +66,13 @@ from .persons import (
     search_terms,
 )
 from .sections import SECTIONS, Section, SectionDef, section_from_json
+from .tauglichkeiten import (
+    TAUGLICHKEIT_ABTEILUNGEN,
+    VIEWS,
+    TauglichkeitenData,
+    entries_from_csv,
+    persons_from_json,
+)
 from .wizard import Progress, ReportWizard
 
 log = logging.getLogger(__name__)
@@ -79,6 +86,7 @@ class FeueronSession(Protocol):
     async def person_filter_options(self) -> FilterOptions: ...
     async def get_person(self, person_id: str) -> PersonDetail: ...
     async def get_person_sections(self, person_id: str) -> PersonSections: ...
+    async def tauglichkeiten(self, feuerwehr: str = "") -> TauglichkeitenData: ...
     async def report_options(self) -> ReportOptions: ...
     async def report_abteilung(self, abteilung: str) -> tuple[tuple[Topic, ...], tuple[Member, ...]]: ...
     async def report_gruppe(self, gruppe: str) -> tuple[Member, ...]: ...
@@ -245,6 +253,41 @@ class PlaywrightFeueronSession:
             failed=tuple(s for s in sections if isinstance(s, str)),
         )
 
+    async def tauglichkeiten(self, feuerwehr: str = "") -> TauglichkeitenData:
+        """The Einsatzabteilung's people and feueron's report "Tauglichkeiten Übersicht" (one
+        request each, whatever the number of people). `feuerwehr`: one of
+        person_filter_options().feuerwehren (the caller validates it), else the login's own.
+        Kept briefly like a person's sections: switching views asks feueron once."""
+        organisation = feuerwehr or self._organisation_id
+        if not organisation.isdigit():
+            raise ValueError("organisation id must be digits")
+        options = await self.person_filter_options()
+        abteilungen = [a for a in options.abteilungen if a.startswith(TAUGLICHKEIT_ABTEILUNGEN)]
+        if not abteilungen:
+            raise NotFound()  # no Einsatzabteilung, or the account may not read the Abteilungen
+
+        # the Gruppen the views need, where feueron has them (names from its own list)
+        gruppen = sorted({v.gruppe for v in VIEWS if v.gruppe and v.gruppe in options.gruppen})
+
+        async def load() -> TauglichkeitenData:
+            lists = await asyncio.gather(*(
+                self._api(S.API_PERSON_SEARCH, {"organisationId": organisation, "abteilung": a})
+                for a in abteilungen))
+            members = await asyncio.gather(*(
+                self._api(S.API_PERSON_SEARCH, {"organisationId": organisation, "abteilung": a, "gruppe": g})
+                for g in gruppen for a in abteilungen))
+            body = {**S.TAUGLICHKEITEN_REPORT,
+                    "filterParameters": {"organisationId": organisation, "abteilung": abteilungen}}
+            data = await self._with_page(lambda p: p.person_report(body))
+            try:
+                entries, names = entries_from_csv(data)
+            except ValueError:
+                raise FeueronUnavailable("unexpected report from feueron") from None
+            per_gruppe = {g: frozenset(p.id for p in persons_from_json(
+                list(members[i * len(abteilungen):(i + 1) * len(abteilungen)])))
+                for i, g in enumerate(gruppen)}
+            return TauglichkeitenData(persons_from_json(list(lists)), entries, names, per_gruppe)
+        return await self._person_cached("tauglichkeiten", organisation, load)
 
     # --- Dienstbericht: feueron's old wizard pages, driven in the hidden page ------
     # Always with self._lock held; the page is parked on about:blank afterwards.

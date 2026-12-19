@@ -8,7 +8,9 @@ admins) and [DEVELOPMENT.md](DEVELOPMENT.md) (technical); the changes of each ve
 
 - Persons: exports
 - Persons: reports
-- Overview of expiring Tauglichkeiten, with filters
+- Tauglichkeiten: Einweisungsfahrten per vehicle. feueron's entries don't say which vehicle; the
+  Dienstbericht could write the vehicle into a field of the Tauglichkeit (older entries would be
+  completed by hand in feueron), and the Tauglichkeiten page would then show one column per vehicle
 - Dienstbericht: roles Fahrzeugführer and Maschinist
 - Dienstbericht: list and edit your own reports
 - Dienstbericht for a higher-level login (Samtgemeinde instead of Ortsfeuerwehr)
@@ -31,6 +33,11 @@ marked `UNVERIFIED`.
   everyone (446 for the Samtgemeinde came in one answer; the app shows at most 500)
 - The person filters with an account that has fewer rights (a Jugendwart, a single Ortsfeuerwehr):
   which choice lists it may read
+- Tauglichkeiten page: the exact names of "Unterweisung UVV Feuerwehren" and "Unterweisung Sonder- und
+  Wegerechte nach §§ 35 und 38 StVO" (taken from `FM_TAUGLICHKEITEN`; the recorded Ortsfeuerwehr had no
+  such entries), and whether the report needs CSRFGuard's token (the app sends the request from inside
+  feueron's Personen page, so it goes along either way)
+- The report "Tauglichkeiten Übersicht" with an account that has fewer rights
 - Tauglichkeit für alle: that the bulk change leaves the other fields of Ausbilder entries untouched
   (the app compares the entries before and after)
 

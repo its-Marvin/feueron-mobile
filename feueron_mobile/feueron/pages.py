@@ -5,6 +5,7 @@ on ``about:blank`` afterwards.
 """
 from __future__ import annotations
 
+import base64
 import contextlib
 import logging
 import time
@@ -18,7 +19,7 @@ from playwright.async_api import Error as PlaywrightError
 
 from ..config import Settings
 from . import selectors as S
-from .api import api_get
+from .api import api_get, looks_expired
 from .errors import AccessDenied, FeueronUnavailable, NotFound, SessionExpired
 
 log = logging.getLogger(__name__)
@@ -67,6 +68,37 @@ _FORM_JS = """
   return 'ok';
 }
 """
+
+
+# JavaScript run inside a feueron page: POST JSON to one of feueron's /api paths with
+# XMLHttpRequest, as feueron's own pages do (CSRFGuard's script adds its token to such
+# requests). The body is passed as data. Returns the status, content type, final URL and
+# the answer's bytes in base64 (feueron's CSV is not UTF-8, so no text decoding here).
+_POST_JS = """
+([url, body, timeout]) => new Promise((resolve) => {
+  const xhr = new XMLHttpRequest();
+  const failed = () => resolve({status: 0, type: '', url: '', body: ''});
+  xhr.open('POST', url);
+  xhr.responseType = 'arraybuffer';
+  xhr.timeout = timeout;
+  xhr.setRequestHeader('Content-Type', 'application/json');
+  xhr.onerror = failed;
+  xhr.ontimeout = failed;
+  xhr.onload = () => {
+    const bytes = new Uint8Array(xhr.response || new ArrayBuffer(0));
+    let text = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      text += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    }
+    resolve({status: xhr.status, type: xhr.getResponseHeader('Content-Type') || '',
+             url: xhr.responseURL || '', body: btoa(text)});
+  };
+  xhr.send(JSON.stringify(body));
+})
+"""
+
+#: The largest report accepted from feueron (base64 characters).
+MAX_REPORT_B64 = 20_000_000
 
 
 class StepFailed(Exception):
@@ -195,6 +227,36 @@ class FeueronPages:
         await self.submit(path, "do_search", {**fields, "do_search": "Suche starten"}, path,
                           strict=False)
         return await self.api(path, S.PICK_LIST_PARAMS)
+
+    async def person_report(self, body: dict[str, Any]) -> bytes:
+        """One of the Personen page's reports (a file), requested from inside that page."""
+        await self.goto(S.PERSON_REPORT_START)
+        if not self.path().endswith(S.PERSON_REPORT_PAGE):
+            raise AccessDenied()  # no Personalverwaltung for this user
+        answer = await self.page.evaluate(
+            _POST_JS, [self.settings.feueron_base_url + S.API_PERSON_REPORTS, body,
+                       self.settings.browser_timeout_ms])
+        status = int(answer.get("status") or 0)
+        if status == 0:
+            raise FeueronUnavailable("report request failed")
+        if status == 401 or S.LOGIN_PATH in str(answer.get("url") or ""):
+            raise SessionExpired()
+        if status == 403:
+            raise AccessDenied()
+        if status == 404:
+            raise NotFound()
+        if not 200 <= status < 300:
+            raise FeueronUnavailable(f"feueron answered {status}")
+        encoded = str(answer.get("body") or "")
+        if len(encoded) > MAX_REPORT_B64:
+            raise FeueronUnavailable("report too large")
+        data = base64.b64decode(encoded)
+        if "html" in str(answer.get("type") or "").lower():
+            # feueron's "Timeout" or login page instead of the file: the session is gone
+            if looks_expired(data.decode("utf-8", errors="replace")):
+                raise SessionExpired()
+            raise FeueronUnavailable("feueron answered without the report")
+        return data
 
     async def open_entry(self, path: str, entry_id: str) -> None:
         """Select one entry of a report page's grid and open it for editing."""

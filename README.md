@@ -4,7 +4,7 @@ Eine **mobilfreundliche Oberfläche für [feueron](https://feueron.de)** – die
 Statt feueron 1:1 nachzubauen, zeigt die App nur das, was man unterwegs wirklich braucht: schnell, übersichtlich, mit dem Daumen bedienbar.
 Sie funktioniert auf dem Smartphone genauso wie auf Tablet und Desktop.
 
-> Status: **v1.1.0**. Anmeldung, Personensuche, Personenansicht und Dienstberichte funktionieren.
+> Status: **v1.2.0**. Anmeldung, Personensuche, Personenansicht, Tauglichkeiten und Dienstberichte funktionieren.
 > Was geplant ist, steht in [ROADMAP.md](ROADMAP.md); was sich je Version geändert hat, in den
 > [Releases](https://github.com/its-Marvin/feueron-mobile/releases).
 
@@ -36,6 +36,17 @@ Sie funktioniert auf dem Smartphone genauso wie auf Tablet und Desktop.
   Abteilungen, Dienstgrade, Ausbildungen, Abzeichen, Ehrungen, Ausweise, Dienststellungen, Züge/Gruppen,
   Tauglichkeiten, Fahrerlaubnisse, persönliche Ausrüstung, Kleiderkammer. Es erscheint nur, was die eigene
   feueron-Berechtigung hergibt und was Einträge hat.
+- **Tauglichkeiten**: wer in der Einsatzabteilung was darf, alle auf einen Blick. Zwei Ansichten:
+  „Übersicht“ (Unterweisung UVV, Sonder- und Wegerechte, Motorkettensäge, Atemschutz) und „Atemschutz“
+  mit den vier Teilen: G26.3 bzw. Eignung Atemschutz (E ASG G3), Unterweisung, Strecke (jährliche
+  Belastungsübung) und Übung (Einsatzübung oder Einsatz unter Atemschutz). Die Ansicht „Atemschutz“ zeigt nur
+  die Mitglieder der Gruppe „Atemschutz“ (gibt es die in feueron nicht: alle mit einem Atemschutz-Eintrag).
+  Atemschutz ist gültig, solange alle vier Teile es sind. Je Person und Tauglichkeit ein Zeichen: grün gültig, orange läuft in 90 Tagen ab, rot
+  abgelaufen, grau nicht vorhanden. Antippen (oder mit der Maus darauf zeigen) zeigt die Daten.
+  Ein Tipp auf eine Spaltenüberschrift sortiert danach (zuerst, was fehlt oder zuerst abläuft), ein zweiter
+  dreht die Reihenfolge um. Wer
+  Ortsfeuerwehren unter sich hat, kann eine auswählen. Grundlage ist feuerons Auswertung „Tauglichkeiten
+  Übersicht“, die feueron in einem Rutsch liefert.
 - **Nur das Aktuelle**: beendete oder abgelaufene Einträge sind eingeklappt („frühere Einträge anzeigen“).
   Tauglichkeiten zeigen je Art den aktuellen Stand: rot abgelaufen, orange fällig in 90 Tagen, grün gültig.
   Abgelaufene bleiben dort zwei Jahre sichtbar, danach stehen sie nur noch im Verlauf.
