@@ -4,7 +4,7 @@ Eine **mobilfreundliche Oberfläche für [feueron](https://feueron.de)** – die
 Statt feueron 1:1 nachzubauen, zeigt die App nur das, was man unterwegs wirklich braucht: schnell, übersichtlich, mit dem Daumen bedienbar.
 Sie funktioniert auf dem Smartphone genauso wie auf Tablet und Desktop.
 
-> Status: **v1.1.0**. Anmeldung, Personensuche, Personenansicht, Tauglichkeiten und Dienstberichte funktionieren.
+> Status: **v1.2.0**. Anmeldung, Personensuche, Personenansicht, Tauglichkeiten und Dienstberichte funktionieren.
 > Was geplant ist, steht in [ROADMAP.md](ROADMAP.md); was sich je Version geändert hat, in den
 > [Releases](https://github.com/its-Marvin/feueron-mobile/releases).
 
