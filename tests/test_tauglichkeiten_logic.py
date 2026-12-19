@@ -13,10 +13,13 @@ from feueron_mobile.feueron.tauglichkeiten import (
     UVV,
     VIEW_BY_KEY,
     Entry,
+    Row,
+    Status,
     TauglichkeitenData,
     entries_from_csv,
     persons_from_json,
     rows_for,
+    sort_rows,
     status_of,
 )
 
@@ -133,3 +136,20 @@ def test_only_valid_people_from_the_list():
                                  {"id": "6", "vorname": "Eva", "nachname": "Zett"},
                                  {"id": "6", "vorname": "Eva", "nachname": "Zett"}], None])
     assert [(p.id, p.name, p.key) for p in people] == [("6", "Eva Zett", "zett, eva")]
+
+
+def test_sorting_by_a_part_puts_the_least_valid_first():
+    view = VIEW_BY_KEY["uebersicht"]
+
+    def row(name: str, status: Status) -> Row:
+        return Row(name, None, (status, Status("none"), Status("none"), Status("none")))
+    rows = (row("A", Status("ok")), row("B", Status("unknown")), row("C", Status("ok", d(400))),
+            row("D", Status("none")), row("E", Status("soon", d(20))), row("F", Status("expired", d(-3))),
+            row("G", Status("expired", d(-300))), row("H", Status("none")))
+
+    def names(key: str, descending: bool = False) -> str:
+        return "".join(r.name for r in sort_rows(rows, view, key, descending))
+    assert names("uvv") == "DHGFECAB"  # unbefristet last, a shared name below everything
+    assert names("uvv", descending=True) == "ACEFGDHB"  # same validity: still in name order
+    assert names("name") == "ABCDEFGH" and names("name", descending=True) == "HGFEDCBA"
+    assert names("strecke") == "ABCDEFGH"  # not a part of this view: by name

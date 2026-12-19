@@ -272,3 +272,29 @@ def rows_for(data: TauglichkeitenData, view: View, today: dt.date) -> tuple[Row,
 def ambiguous_count(rows: tuple[Row, ...]) -> int:
     """Rows that can't be filled in: their name is shared by another person."""
     return sum(1 for r in rows if r.cells and r.cells[0].state == "unknown")
+
+
+#: Sorting by name; any other sort key is the key of one of the view's parts.
+SORT_NAME = "name"
+
+#: A part's states from the least to the most valid.
+_VALIDITY = {"none": 0, "expired": 1, "soon": 2, "ok": 3}
+
+
+def sort_rows(rows: tuple[Row, ...], view: View, key: str, descending: bool = False) -> tuple[Row, ...]:
+    """The rows by name (as `rows_for` gives them), or by one part of the view.
+
+    By a part, ascending: nothing first, then expired, about to expire and valid, each by its
+    end date (unbefristet last). Rows that can't be filled in (shared name) stay at the bottom;
+    rows with the same validity keep their name order. An unknown key sorts by name."""
+    index = next((i for i, part in enumerate(view.parts) if part.key == key), None)
+    if index is None:
+        return tuple(reversed(rows)) if descending else rows
+
+    def validity(row: Row) -> tuple[int, dt.date]:
+        status = row.cells[index]
+        return _VALIDITY[status.state], status.until or dt.date.max
+
+    known = [r for r in rows if r.cells[index].state != "unknown"]
+    unknown = [r for r in rows if r.cells[index].state == "unknown"]
+    return (*sorted(known, key=validity, reverse=descending), *unknown)  # sorted() is stable

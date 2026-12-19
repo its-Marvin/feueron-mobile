@@ -70,6 +70,8 @@ Requirements from the owner: **no Java**, tests and README required. Security is
 ## Decisions (2026-12-15, login and drafts)
 
 - After a login the user goes back to the page that needed it (`?weiter=`, allowlist `login_target`).
+  Query strings only for a page's choice, never free text: the Tauglichkeiten view, Ortsfeuerwehr and order
+  (owner, 2026-12-19).
 - An unsent report form is kept on the device (`localStorage`), never on the server, and comes back only
   for the same account (`draft_owner` marker). Cleared after sending, on logout and after 12 hours.
 
@@ -138,6 +140,8 @@ Requirements from the owner: **no Java**, tests and README required. Security is
 - The Atemschutz view lists only the Zug/Gruppe "Atemschutz" (owner); where feueron has no such Gruppe, people
   with an Atemschutz entry. The Übersicht lists the whole Einsatzabteilung.
 - States as on the person page: green, orange within 90 days, red expired, grey none; tap/hover shows the dates.
+- Column headers sort (server side, `sort`/`richtung` in the address): by a Tauglichkeit the least valid first
+  (none, expired, by end date, unbefristet last), a second tap turns it round; shared names stay at the bottom.
 - Data from feueron's report "Tauglichkeiten Übersicht" (CSV, one request), not one request per person.
 - Einweisungsfahrten are left out for now: feueron does not record the vehicle. Idea (owner): the Dienstbericht
   writes the vehicle into a field of the Tauglichkeit; old entries would be completed by hand.

@@ -28,7 +28,7 @@ def test_the_overview_table(client, gateway):
     assert r.status_code == 200 and "<html" not in r.text
     assert r.headers["HX-Replace-Url"] == "/tauglichkeiten"
     assert "4 Personen" in r.text
-    assert 'title="Sonder- und Wegerechte">Sonder­rechte</th>' in r.text
+    assert 'title="Sonder- und Wegerechte">' in r.text and '>Sonder­rechte</a>' in r.text
     assert '<a href="/personen/1">Max Mustermann</a>' in r.text
     assert "<th scope=\"row\">Fritz Extern</th>" in r.text  # only in the report: no link
     row = r.text.split("Max Mustermann")[1].split("</tr>")[0]
@@ -42,7 +42,7 @@ def test_the_atemschutz_view_and_an_ortsfeuerwehr(client, gateway):
     login(client)
     r = client.get("/tauglichkeiten/tabelle", params={"ansicht": "atemschutz", "feuerwehr": "11"}, headers=HX)
     assert r.headers["HX-Replace-Url"] == "/tauglichkeiten?ansicht=atemschutz&feuerwehr=11"
-    assert ">G26.3</th>" in r.text and ">Übung</th>" in r.text and ">UVV</th>" not in r.text
+    assert ">G26.3</a>" in r.text and ">Übung</a>" in r.text and ">UVV</a>" not in r.text
     # only the Gruppe Atemschutz: not Hans (not in it) nor Fritz (only in the report, no id)
     assert "2 Personen der Gruppe „Atemschutz“" in r.text
     assert "Hans Ohnefurcht" not in r.text and "Fritz Extern" not in r.text
@@ -68,6 +68,60 @@ def test_unknown_choices_fall_back(client, gateway):
     r = client.get("/tauglichkeiten/tabelle", params={"ansicht": "x", "feuerwehr": "99"}, headers=HX)
     assert r.headers["HX-Replace-Url"] == "/tauglichkeiten"
     assert gateway.sessions[-1].tauglichkeit_calls == [""]  # only Ortsfeuerwehren feueron offers
+
+
+def order(text: str) -> list[str]:
+    names = ["Fritz Extern", "Erika Musterfrau", "Max Mustermann", "Hans Ohnefurcht"]
+    return sorted((n for n in names if n in text), key=text.index)
+
+
+def test_sorted_by_a_column(client):
+    login(client)
+    r = client.get("/tauglichkeiten/tabelle", params={"sort": "uvv"}, headers=HX)
+    assert r.headers["HX-Replace-Url"] == "/tauglichkeiten?sort=uvv"
+    # nothing first, then by end date; same validity in name order
+    assert order(r.text) == ["Erika Musterfrau", "Hans Ohnefurcht", "Max Mustermann", "Fritz Extern"]
+    head = r.text.split('aria-sort="ascending"')[1].split("</th>")[0]
+    assert ">UVV<" in head and "▲" in head and "sort=uvv&amp;richtung=ab" in head  # again: turned round
+    assert r.text.count("aria-sort") == 1 and r.text.count("tg-arrow") == 1
+    assert 'href="/tauglichkeiten/tabelle?sort=motorsaege"' in r.text
+    assert 'href="/tauglichkeiten/tabelle?"' in r.text  # Name: back to the default order
+    # the choice form keeps the order when the view or the Ortsfeuerwehr changes
+    assert '<span id="tg-sort" hx-swap-oob="true"><input type="hidden" name="sort" value="uvv"></span>' in r.text
+
+    r = client.get("/tauglichkeiten/tabelle", params={"sort": "uvv", "richtung": "ab"}, headers=HX)
+    assert r.headers["HX-Replace-Url"] == "/tauglichkeiten?sort=uvv&richtung=ab"
+    assert order(r.text) == ["Fritz Extern", "Max Mustermann", "Erika Musterfrau", "Hans Ohnefurcht"]
+    assert 'aria-sort="descending"' in r.text and "▼" in r.text
+    assert 'href="/tauglichkeiten/tabelle?sort=uvv"' in r.text
+
+
+def test_by_name_both_ways(client):
+    login(client)
+    r = client.get("/tauglichkeiten/tabelle", headers=HX)
+    assert order(r.text) == ["Fritz Extern", "Erika Musterfrau", "Max Mustermann", "Hans Ohnefurcht"]
+    assert 'href="/tauglichkeiten/tabelle?richtung=ab"' in r.text and "▲" in r.text
+    r = client.get("/tauglichkeiten/tabelle", params={"richtung": "ab"}, headers=HX)
+    assert order(r.text) == ["Hans Ohnefurcht", "Max Mustermann", "Erika Musterfrau", "Fritz Extern"]
+    assert 'aria-sort="descending"' in r.text and "▼" in r.text
+
+
+@pytest.mark.parametrize("params", [{"sort": "x"}, {"sort": "uvv", "ansicht": "atemschutz"}, {"richtung": "auf"}])
+def test_a_sort_the_view_lacks_is_by_name(client, params):
+    login(client)
+    r = client.get("/tauglichkeiten/tabelle", params=params, headers=HX)
+    assert "sort=" not in r.headers["HX-Replace-Url"] and "richtung" not in r.headers["HX-Replace-Url"]
+    assert '<span id="tg-sort" hx-swap-oob="true"></span>' in r.text
+
+
+def test_the_page_keeps_the_order(client):
+    login(client)
+    r = client.get("/tauglichkeiten", params={"sort": "atemschutz", "richtung": "ab"})
+    assert 'hx-get="/tauglichkeiten/tabelle?sort=atemschutz&amp;richtung=ab"' in r.text  # the table, sorted
+    fields = '<input type="hidden" name="sort" value="atemschutz"><input type="hidden" name="richtung" value="ab">'
+    assert fields in r.text
+    r = client.get("/tauglichkeiten/tabelle", params={"sort": "atemschutz"})  # without JavaScript
+    assert r.text.count('id="tg-sort"') == 1 and "hx-swap-oob" not in r.text
 
 
 def test_without_javascript_the_whole_page(client):

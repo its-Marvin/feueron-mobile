@@ -8,6 +8,7 @@ import functools
 import hashlib
 import logging
 import unicodedata
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
@@ -53,7 +54,15 @@ from .feueron.dienstbericht import (
     validate_draft,
 )
 from .feueron.persons import FILTER_VALUE_MAX, FilterOptions, PersonFilter
-from .feueron.tauglichkeiten import VIEW_BY_KEY, VIEWS, View, ambiguous_count, rows_for
+from .feueron.tauglichkeiten import (
+    SORT_NAME,
+    VIEW_BY_KEY,
+    VIEWS,
+    View,
+    ambiguous_count,
+    rows_for,
+    sort_rows,
+)
 from .security import (
     LOGIN_CSRF_COOKIE,
     Attempt,
@@ -89,6 +98,8 @@ DRAFT_COOKIE = "fm_entwurf"
 # Plain (non-htmx) forms and the page they are sent from, to lead back there after a login.
 # The browser sends no Referer (Referrer-Policy: no-referrer).
 FORM_PAGES = {"/dienstbericht": "/dienstbericht/neu", "/dienstbericht/entwurf": "/dienstbericht/neu"}
+#: Parts of a page that are opened as a page without JavaScript: a login leads back to the page.
+TABLE_PAGES = {"/tauglichkeiten/tabelle": "/tauglichkeiten"}
 
 
 @functools.cache
@@ -146,6 +157,28 @@ def search_qs(q: str, filters: PersonFilter) -> str:
     pairs = [("q", q)] if q else []
     pairs += [(k, getattr(filters, k)) for k in FILTER_PARAMS if getattr(filters, k)]
     return urlencode(pairs, quote_via=quote)
+
+
+@dataclass(frozen=True)
+class TgChoice:
+    """What the Tauglichkeiten page shows: view, Ortsfeuerwehr and order."""
+    view: View
+    feuerwehr: str = ""
+    sort: str = SORT_NAME  # "name" or the key of one of the view's parts
+    descending: bool = False
+
+    def qs(self, **change: Any) -> str:
+        """The query string of this choice (defaults left out), with `change` applied."""
+        c = replace(self, **change)
+        pairs = [("ansicht", c.view.key)] if c.view is not VIEWS[0] else []
+        pairs += [("feuerwehr", c.feuerwehr)] if c.feuerwehr else []
+        pairs += [("sort", c.sort)] if c.sort != SORT_NAME else []
+        pairs += [("richtung", "ab")] if c.descending else []
+        return urlencode(pairs)
+
+    def sort_qs(self, key: str) -> str:
+        """A header's link: sorts by it, ascending; the current one again turns the order round."""
+        return self.qs(sort=key, descending=key == self.sort and not self.descending)
 
 
 def create_app(settings: Settings | None = None, gateway: FeueronGateway | None = None) -> FastAPI:
@@ -227,14 +260,19 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         if request.headers.get("HX-Request"):
             url = request.headers.get("HX-Current-URL", "")  # the page, not the htmx fragment
         elif request.method == "GET":
-            return login_target(request.url.path)
+            path, query = request.url.path, request.url.query
+            # the Tauglichkeiten table without JavaScript: its page, with the same choice
+            path = TABLE_PAGES.get(path, path)
+            return login_target(f"{path}?{query}" if query else path) or login_target(path)
         else:  # a form sent from a page; no Referer arrives (Referrer-Policy: no-referrer)
             return FORM_PAGES.get(request.url.path)
         parts = urlsplit(url)
         if parts.netloc and parts.netloc != request.url.netloc:
             return None
         # a form shown after sending it (/dienstbericht, /dienstbericht/entwurf): its page
-        return login_target(FORM_PAGES.get(parts.path, parts.path))
+        path = FORM_PAGES.get(parts.path, parts.path)
+        # the choice in the page's address (Tauglichkeiten) comes along where allowed
+        return login_target(f"{path}?{parts.query}" if parts.query else path) or login_target(path)
 
     def to_login(request: Request, reason: str | None = None, back: bool = True) -> Response:
         params = {k: v for k, v in (("grund", reason), ("weiter", back and page_of(request)))
@@ -544,28 +582,28 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
     # --- Tauglichkeiten -----------------------------------------------------------
     VIEW_CHOICES = tuple((v.key, v.title) for v in VIEWS)
 
-    def tauglichkeit_choice(params: Any, options: FilterOptions | None) -> tuple[View, str]:
-        """The view and Ortsfeuerwehr as sent; only values the page offers."""
+    def tauglichkeit_choice(params: Any, options: FilterOptions | None) -> TgChoice:
+        """The choice as sent; only values the page offers."""
         view = VIEW_BY_KEY.get(clean_query(params.get("ansicht"), 20)) or VIEWS[0]
         wanted = clean_query(params.get("feuerwehr"), 12)
         known = {i for i, _ in options.feuerwehren} if options else set()
-        return view, wanted if wanted in known else ""
-
-    def tauglichkeit_qs(view: View, feuerwehr: str) -> str:
-        pairs = [("ansicht", view.key)] if view is not VIEWS[0] else []
-        pairs += [("feuerwehr", feuerwehr)] if feuerwehr else []
-        return urlencode(pairs)
+        sort = clean_query(params.get("sort"), 20)
+        if sort not in {part.key for part in view.parts}:
+            sort = SORT_NAME  # also a part of another view: after the view changed
+        return TgChoice(view, wanted if wanted in known else "", sort,
+                        clean_query(params.get("richtung"), 4) == "ab")
 
     async def tauglichkeit_context(request: Request, session: AppSession) -> dict:
         options = await filter_options(session)
-        view, feuerwehr = tauglichkeit_choice(request.query_params, options)
-        return {"options": options, "view_choices": VIEW_CHOICES, "view": view, "feuerwehr": feuerwehr,
-                "qs": tauglichkeit_qs(view, feuerwehr)}
+        choice = tauglichkeit_choice(request.query_params, options)
+        return {"options": options, "view_choices": VIEW_CHOICES, "view": choice.view,
+                "feuerwehr": choice.feuerwehr, "tg": choice, "qs": choice.qs()}
 
-    async def load_tauglichkeiten(session: AppSession, view: View, feuerwehr: str) -> dict:
+    async def load_tauglichkeiten(session: AppSession, choice: TgChoice) -> dict:
+        view = choice.view
         ctx: dict = {"rows": None, "notice": None, "retry": False, "ambiguous": 0}
         try:
-            data = await session.feueron.tauglichkeiten(feuerwehr)
+            data = await session.feueron.tauglichkeiten(choice.feuerwehr)
         except NotFound:
             ctx["notice"] = "In feueron gibt es keine Einsatzabteilung, die du sehen darfst."
         except AccessDenied:
@@ -573,7 +611,8 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         except FeueronUnavailable:
             ctx["notice"], ctx["retry"] = "feueron ist gerade nicht erreichbar.", True
         else:
-            ctx["rows"] = rows_for(data, view, localtime.today())
+            ctx["rows"] = sort_rows(rows_for(data, view, localtime.today()), view, choice.sort,
+                                    choice.descending)
             ctx["ambiguous"] = ambiguous_count(ctx["rows"])
             ctx["gruppe_known"] = not view.gruppe or view.gruppe in data.gruppen
         return ctx
@@ -592,10 +631,10 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         """The table: an htmx partial; without JavaScript the whole page with it."""
         session = await current_session(request)
         ctx = await tauglichkeit_context(request, session)
-        ctx.update(await load_tauglichkeiten(session, ctx["view"], ctx["feuerwehr"]))
+        ctx.update(await load_tauglichkeiten(session, ctx["tg"]))
         if not request.headers.get("HX-Request"):
             return render(request, "tauglichkeiten.html", session=session, lazy=False, **ctx)
-        resp = render(request, "partials/tauglichkeiten_table.html", session=session, **ctx)
+        resp = render(request, "partials/tauglichkeiten_table.html", session=session, oob=True, **ctx)
         # the address follows the choice, so the back button and a reload bring it back
         resp.headers["HX-Replace-Url"] = "/tauglichkeiten" + (f"?{ctx['qs']}" if ctx["qs"] else "")
         return resp

@@ -20,6 +20,7 @@
     {{ choice("ansicht", "Ansicht", view_choices, view.key) }}
     {% if options and options.feuerwehren %}{{ choice("feuerwehr", "Ortsfeuerwehr", options.feuerwehren, feuerwehr, "Alle") }}{% endif %}
   </div>
+  {% from "partials/tauglichkeiten_table.html" import sort_fields with context %}{{ sort_fields() }}
   <noscript><p><button type="submit" class="btn-primary">Anzeigen</button></p></noscript>
 </form>
 <div id="tabelle-bereich">

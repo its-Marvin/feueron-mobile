@@ -42,7 +42,9 @@ Sie funktioniert auf dem Smartphone genauso wie auf Tablet und Desktop.
   Belastungsübung) und Übung (Einsatzübung oder Einsatz unter Atemschutz). Die Ansicht „Atemschutz“ zeigt nur
   die Mitglieder der Gruppe „Atemschutz“ (gibt es die in feueron nicht: alle mit einem Atemschutz-Eintrag).
   Atemschutz ist gültig, solange alle vier Teile es sind. Je Person und Tauglichkeit ein Zeichen: grün gültig, orange läuft in 90 Tagen ab, rot
-  abgelaufen, grau nicht vorhanden. Antippen (oder mit der Maus darauf zeigen) zeigt die Daten. Wer
+  abgelaufen, grau nicht vorhanden. Antippen (oder mit der Maus darauf zeigen) zeigt die Daten.
+  Ein Tipp auf eine Spaltenüberschrift sortiert danach (zuerst, was fehlt oder zuerst abläuft), ein zweiter
+  dreht die Reihenfolge um. Wer
   Ortsfeuerwehren unter sich hat, kann eine auswählen. Grundlage ist feuerons Auswertung „Tauglichkeiten
   Übersicht“, die feueron in einem Rutsch liefert.
 - **Nur das Aktuelle**: beendete oder abgelaufene Einträge sind eingeklappt („frühere Einträge anzeigen“).

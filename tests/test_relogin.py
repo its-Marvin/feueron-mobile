@@ -25,6 +25,30 @@ def test_other_paths_are_not(path):
     assert login_target(path) is None
 
 
+@pytest.mark.parametrize("target", ["/tauglichkeiten?ansicht=atemschutz",
+                                    "/tauglichkeiten?ansicht=atemschutz&feuerwehr=11&sort=g26&richtung=ab"])
+def test_the_tauglichkeiten_choice_comes_along(target):
+    assert login_target(target) == target
+    assert login_target("/tauglichkeiten?") == "/tauglichkeiten"
+
+
+@pytest.mark.parametrize("target", [
+    "/personen?q=muster",  # only a choice, and only where the page has one
+    "/dienstbericht/neu?ansicht=x",
+    "/tauglichkeiten?q=muster",  # names never
+    "/tauglichkeiten?sort=Mustermann",
+    "/tauglichkeiten?feuerwehr=Musterdorf%20OF",
+    "/tauglichkeiten?sort=uvv&sort=g26",
+    "/tauglichkeiten?sort=" + "a" * 21,
+    "/tauglichkeiten?sort",
+    "/tauglichkeiten?sort=uvv;weiter=//evil.example",
+    "/tauglichkeiten?sort=uvv#x",
+    "/tauglichkeiten?" + "&".join(f"sort{i}=a" for i in range(5)),
+])
+def test_other_query_strings_are_not(target):
+    assert login_target(target) is None
+
+
 def test_draft_owner_is_per_account_and_anonymous():
     a = draft_owner("Musterstadt, FF", "Max")
     assert a == draft_owner("Musterstadt, FF", " max ")  # same account, other spelling
@@ -76,6 +100,31 @@ def test_htmx_request_leads_back_to_its_page(client):
     resp = client.get("/personen/suche?q=x", headers={
         "HX-Request": "true", "HX-Current-URL": "https://evil.example/dienstbericht/neu"})
     assert resp.headers["HX-Redirect"] == "/login"
+
+
+def test_the_tauglichkeiten_choice_survives_a_login(client):
+    resp = client.get("/tauglichkeiten?ansicht=atemschutz&sort=g26&richtung=ab")
+    weiter = "%2Ftauglichkeiten%3Fansicht%3Datemschutz%26sort%3Dg26%26richtung%3Dab"
+    assert resp.headers["location"] == f"/login?weiter={weiter}"
+    page = client.get(resp.headers["location"])
+    assert 'action="/login?weiter=/tauglichkeiten%3Fansicht%3Datemschutz%26sort%3Dg26%26richtung%3Dab"' in page.text
+    resp = client.post(f"/login?weiter={weiter}", data={
+        "username": "max", "password": GOOD_PASS, "csrf_token": csrf_from(page.text)})
+    assert resp.headers["location"] == "/tauglichkeiten?ansicht=atemschutz&sort=g26&richtung=ab"
+
+
+def test_the_tauglichkeiten_table_leads_back_to_the_page_with_its_choice(client):
+    # htmx: the page's address; without JavaScript: the table's own address
+    resp = client.get("/tauglichkeiten/tabelle?sort=uvv", headers={
+        "HX-Request": "true", "HX-Current-URL": "https://testserver/tauglichkeiten?feuerwehr=11&sort=uvv"})
+    assert resp.headers["HX-Redirect"] == "/login?weiter=%2Ftauglichkeiten%3Ffeuerwehr%3D11%26sort%3Duvv"
+    resp = client.get("/tauglichkeiten/tabelle?ansicht=atemschutz")
+    assert resp.headers["location"] == "/login?weiter=%2Ftauglichkeiten%3Fansicht%3Datemschutz"
+    # a query that isn't a choice: the page alone; the person search's names never
+    resp = client.get("/personen?q=Mustermann")
+    assert resp.headers["location"] == "/login?weiter=%2Fpersonen"
+    resp = client.get("/tauglichkeiten?q=Mustermann")
+    assert resp.headers["location"] == "/login?weiter=%2Ftauglichkeiten"
 
 
 @pytest.mark.parametrize("path", ["/dienstbericht", "/dienstbericht/entwurf"])
