@@ -100,7 +100,10 @@ The routes only talk to the `FeueronGateway`/`FeueronSession` protocols, so test
   own report request (`S.TAUGLICHKEITEN_REPORT`) to `/api/person-reports` from inside feueron's Personen
   page with `XMLHttpRequest` (`FeueronPages.person_report`, `_POST_JS`, with the page lock, parked on
   `about:blank` afterwards), so CSRFGuard's token goes along like with feueron's own requests; the body is
-  a data argument of `page.evaluate`. Only the view (`VIEW_BY_KEY`) and an Ortsfeuerwehr from feueron's
+  a data argument of `page.evaluate`. The script refuses a report over `MAX_REPORT_BYTES` before it
+  leaves the browser. Fails closed on dates: only an empty "Bis" is unbefristet; an entry with a date that
+  is not dd.mm.yyyy is left out (grey or red, never green), and a report whose dates are mostly unreadable
+  is refused as unexpected (`FeueronUnavailable`). Only the view (`VIEW_BY_KEY`) and an Ortsfeuerwehr from feueron's
   tree (`FilterOptions.feuerwehren`) are taken from the request; the Abteilung is always the Einsatzabteilung
   (names from feueron's list, prefix `TAUGLICHKEIT_ABTEILUNGEN`). The Atemschutz view lists only the members of
   the Zug/Gruppe `ATEMSCHUTZ_GRUPPE` (one more `/api/personen` request with `gruppe`, sent only when feueron's

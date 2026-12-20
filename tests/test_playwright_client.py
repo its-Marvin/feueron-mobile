@@ -599,3 +599,48 @@ def test_no_einsatzabteilung_no_report(fake_server):
         await session.close()
 
     asyncio.run(_with_gateway(_settings(fake_server), run))
+
+
+@pytest.mark.parametrize("error", [AccessDenied, NotFound])
+def test_the_filter_lists_failing_is_not_the_reports_fault(fake_server, error):
+    FakeFeueron.reports.clear()
+
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+
+        async def fails():
+            raise error()
+        session.person_filter_options = fails
+        with pytest.raises(FeueronUnavailable):  # not "no Einsatzabteilung" nor "report not allowed"
+            await session.tauglichkeiten()
+        assert FakeFeueron.reports == []
+        await session.close()
+
+    asyncio.run(_with_gateway(_settings(fake_server), run))
+
+
+def test_a_report_too_large_stays_in_the_browser(fake_server, monkeypatch):
+    from feueron_mobile.feueron import pages
+    monkeypatch.setattr(pages, "MAX_REPORT_BYTES", 100)
+    FakeFeueron.report_answer = (201, "text/csv", REPORT_CSV + b"x" * 200)
+
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        calls = []
+        evaluate = session._page.evaluate
+
+        async def spy(script, arg=None):
+            result = await evaluate(script, arg)
+            calls.append(result)
+            return result
+        session._page.evaluate = spy
+        try:
+            with pytest.raises(FeueronUnavailable, match="too large"):
+                await session.tauglichkeiten()
+        finally:
+            FakeFeueron.report_answer = None
+        answers = [c for c in calls if isinstance(c, dict) and "tooLarge" in c]
+        assert answers and answers[0]["body"] == ""  # nothing of it was sent on
+        await session.close()
+
+    asyncio.run(_with_gateway(_settings(fake_server), run))

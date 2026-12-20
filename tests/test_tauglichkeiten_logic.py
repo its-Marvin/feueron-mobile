@@ -37,13 +37,13 @@ def test_the_report_is_read_by_column_name_in_either_encoding():
             "Müller, Max;1;01.02.2026;31.01.2027;Unterweisung Atemschutz\r\n"
             "kurz;2\r\n"  # too short: left out
             ";3;01.02.2026;;Unterweisung Atemschutz\r\n"  # no name: left out
-            "Müller,  Max ;4;30.02.2026;kein Datum;G26.3 - Atemschutz\r\n")
+            "Müller,  Max ;4;;;G26.3 - Atemschutz\r\n")
     for data in (text.encode("cp1252"), text.encode("utf-8"), b"\xef\xbb\xbf" + text.encode("utf-8")):
         entries, names = entries_from_csv(data)
         assert names == {"mueller, max": "Müller, Max"}
         assert entries["mueller, max"] == (
             Entry("Unterweisung Atemschutz", dt.date(2026, 2, 1), dt.date(2027, 1, 31)),
-            Entry("G26.3 - Atemschutz", None, None))  # dates that are none are left empty
+            Entry("G26.3 - Atemschutz", None, None))  # empty dates stay empty (unreadable ones: below)
 
 
 def test_an_unexpected_report_is_refused():
@@ -65,6 +65,41 @@ def test_the_entry_valid_longest_counts():
 def test_states(end, state):
     s = status_of(UVV, (Entry("Unterweisung UVV Feuerwehren", d(-100), d(end)),), TODAY)
     assert (s.state, s.until) == (state, d(end))
+
+
+def _report(*rows: tuple[str, str, str]) -> bytes:
+    lines = ["Pos.;Name;Bezeichnung;Von;Bis;Ort;Auflagen Stichwort"]
+    lines += [f"{n};Mustermann, Max;{title};{start};{end};;" for n, (title, start, end) in enumerate(rows, 1)]
+    return "\r\n".join(lines).encode("cp1252")
+
+
+@pytest.mark.parametrize("end", ["31.12.25", "2025-12-31", "31.12.2025 00:00", "unbefristet", "31.02.2025"])
+def test_an_end_date_that_cant_be_read_never_counts_as_valid(end):
+    usual = [("Unterweisung UVV Feuerwehren", "01.01.2026", "31.12.2027")] * 3  # the format is still dd.mm.yyyy
+    entries, _ = entries_from_csv(_report(("G26.3 - Atemschutz", "01.01.2024", end), *usual))
+    g26 = status_of(AS_G26, entries["mustermann, max"], TODAY)
+    assert g26.state == "none"  # left out: grey, never "unbefristet"
+    assert status_of(UVV, entries["mustermann, max"], TODAY).state == "ok"
+
+
+def test_an_unreadable_end_date_does_not_hide_an_older_expired_entry():
+    entries, _ = entries_from_csv(_report(("G26.3 - Atemschutz", "01.01.2022", "31.12.2025"),
+                                          ("G26.3 - Atemschutz", "01.01.2025", "31.12.25"),
+                                          ("Unterweisung UVV Feuerwehren", "01.01.2026", "")))
+    assert status_of(AS_G26, entries["mustermann, max"], TODAY).state == "expired"
+    assert status_of(UVV, entries["mustermann, max"], TODAY).state == "ok"  # empty: unbefristet
+
+
+def test_a_start_date_that_cant_be_read_leaves_the_entry_out():
+    entries, _ = entries_from_csv(_report(("G26.3 - Atemschutz", "gestern", "31.12.2027"),
+                                          *[("Unterweisung UVV Feuerwehren", "01.01.2026", "31.12.2027")] * 2))
+    assert status_of(AS_G26, entries["mustermann, max"], TODAY).state == "none"
+
+
+def test_a_report_with_mostly_unreadable_dates_is_refused():
+    with pytest.raises(ValueError, match="date format"):  # feueron changed its format: say so
+        entries_from_csv(_report(("G26.3 - Atemschutz", "2024-01-01", "2025-12-31"),
+                                 ("Unterweisung UVV Feuerwehren", "2026-01-01", "")))
 
 
 def test_without_end_date_it_stays_valid_and_other_kinds_dont_count():

@@ -163,6 +163,7 @@ def entries_from_csv(data: bytes) -> tuple[dict[str, tuple[Entry, ...]], dict[st
     width = max(i_name, i_title, i_from, i_to) + 1
     found: dict[str, list[Entry]] = {}
     names: dict[str, str] = {}
+    dated = unreadable = 0  # date fields with a value; of these, ones that aren't dd.mm.yyyy
     for n, row in enumerate(reader):
         if n >= MAX_ROWS:
             break
@@ -171,9 +172,20 @@ def entries_from_csv(data: bytes) -> tuple[dict[str, tuple[Entry, ...]], dict[st
         name, title = _SPACES.sub(" ", row[i_name]).strip(), _SPACES.sub(" ", row[i_title]).strip()
         if not name or not title:
             continue
+        # Only an empty "Bis" is unbefristet. A date that can't be read must never count as
+        # valid: the entry is left out (grey or red, never green).
+        raw = (row[i_from].strip(), row[i_to].strip())
+        start, end = _de_date(raw[0]), _de_date(raw[1])
+        bad = sum(1 for text, date in zip(raw, (start, end), strict=True) if text and date is None)
+        dated += sum(1 for text in raw if text)
+        unreadable += bad
+        if bad:
+            continue
         key = name_key(name)
         names.setdefault(key, name)
-        found.setdefault(key, []).append(Entry(title, _de_date(row[i_from]), _de_date(row[i_to])))
+        found.setdefault(key, []).append(Entry(title, start, end))
+    if unreadable and unreadable * 2 >= dated:  # mostly unreadable: feueron changed the format
+        raise ValueError("unexpected date format")
     return {k: tuple(v) for k, v in found.items()}, names
 
 

@@ -261,7 +261,12 @@ class PlaywrightFeueronSession:
         organisation = feuerwehr or self._organisation_id
         if not organisation.isdigit():
             raise ValueError("organisation id must be digits")
-        options = await self.person_filter_options()
+        try:
+            options = await self.person_filter_options()
+        except (AccessDenied, NotFound):
+            # The lists fail one by one (a missing list is empty), so this is not expected; if it
+            # happens it must not read as "no Einsatzabteilung" or "report not allowed".
+            raise FeueronUnavailable("filter lists") from None
         abteilungen = [a for a in options.abteilungen if a.startswith(TAUGLICHKEIT_ABTEILUNGEN)]
         if not abteilungen:
             raise NotFound()  # no Einsatzabteilung, or the account may not read the Abteilungen

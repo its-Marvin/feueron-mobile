@@ -75,7 +75,7 @@ _FORM_JS = """
 # requests). The body is passed as data. Returns the status, content type, final URL and
 # the answer's bytes in base64 (feueron's CSV is not UTF-8, so no text decoding here).
 _POST_JS = """
-([url, body, timeout]) => new Promise((resolve) => {
+([url, body, timeout, maxBytes]) => new Promise((resolve) => {
   const xhr = new XMLHttpRequest();
   const failed = () => resolve({status: 0, type: '', url: '', body: ''});
   xhr.open('POST', url);
@@ -86,6 +86,9 @@ _POST_JS = """
   xhr.ontimeout = failed;
   xhr.onload = () => {
     const bytes = new Uint8Array(xhr.response || new ArrayBuffer(0));
+    if (bytes.length > maxBytes) {  // checked here: too much never crosses into Python
+      return resolve({status: xhr.status, type: '', url: '', body: '', tooLarge: true});
+    }
     let text = '';
     for (let i = 0; i < bytes.length; i += 0x8000) {
       text += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
@@ -97,8 +100,8 @@ _POST_JS = """
 })
 """
 
-#: The largest report accepted from feueron (base64 characters).
-MAX_REPORT_B64 = 20_000_000
+#: The largest report accepted from feueron (bytes; checked in the browser, before it is sent on).
+MAX_REPORT_BYTES = 15_000_000
 
 
 class StepFailed(Exception):
@@ -235,10 +238,12 @@ class FeueronPages:
             raise AccessDenied()  # no Personalverwaltung for this user
         answer = await self.page.evaluate(
             _POST_JS, [self.settings.feueron_base_url + S.API_PERSON_REPORTS, body,
-                       self.settings.browser_timeout_ms])
+                       self.settings.browser_timeout_ms, MAX_REPORT_BYTES])
         status = int(answer.get("status") or 0)
         if status == 0:
             raise FeueronUnavailable("report request failed")
+        if answer.get("tooLarge"):
+            raise FeueronUnavailable("report too large")
         if status == 401 or S.LOGIN_PATH in str(answer.get("url") or ""):
             raise SessionExpired()
         if status == 403:
@@ -248,7 +253,7 @@ class FeueronPages:
         if not 200 <= status < 300:
             raise FeueronUnavailable(f"feueron answered {status}")
         encoded = str(answer.get("body") or "")
-        if len(encoded) > MAX_REPORT_B64:
+        if len(encoded) > (MAX_REPORT_BYTES + 2) // 3 * 4:  # the script's check, should it be bypassed
             raise FeueronUnavailable("report too large")
         data = base64.b64decode(encoded)
         if "html" in str(answer.get("type") or "").lower():
