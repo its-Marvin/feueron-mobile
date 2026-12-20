@@ -141,6 +141,9 @@ Requirements from the owner: **no Java**, tests and README required. Security is
   with an Atemschutz entry. The Übersicht lists the whole Einsatzabteilung.
 - States as on the person page: green, orange within 90 days, red expired, grey none; tap/hover shows the dates.
 - Fail closed (review of #13): only an empty "Bis" is unbefristet; an unreadable date never counts as valid.
+- Confirmed by the owner (2026-12-20): the report's Abteilung filter lists only current members; an empty "Bis"
+  is feueron's unbefristet; the four-part Atemschutz rule (G26.3 or E ASG G3, the later counts) is checked
+  with the Wehr's Atemschutz side.
 - Column headers sort (server side, `sort`/`richtung` in the address): by a Tauglichkeit the least valid first
   (none, expired, by end date, unbefristet last), a second tap turns it round; shared names stay at the bottom.
 - Data from feueron's report "Tauglichkeiten Übersicht" (CSV, one request), not one request per person.
