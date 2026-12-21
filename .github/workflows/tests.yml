@@ -1,6 +1,6 @@
 name: Tests
 
-# Every push to a branch (main included). The Docker workflow also calls this
+# Every push to a branch (main included), and on request. The Docker workflow also calls this
 # before it publishes a release image. The weekly run catches newly published
 # vulnerabilities in the dependencies even when nothing is pushed.
 on:
@@ -9,6 +9,8 @@ on:
   schedule:
     - cron: "17 5 * * 1"
   workflow_call:
+  # started by the weekly lock update on its branch (a push by a workflow starts none)
+  workflow_dispatch:
 
 permissions:
   contents: read

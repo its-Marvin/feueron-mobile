@@ -155,6 +155,13 @@ Requirements from the owner: **no Java**, tests and README required. Security is
 - The top bar links Personen, Tauglichkeiten, Dienstbericht. Below 44rem they and Abmelden go behind a menu
   button (a `<details>`, works without JS; `static/js/menu.js` only closes it on a tap outside or Esc).
 
+## Decisions (2026-12-21, dependency updates)
+
+- Dependabot's pip updates are off: they compiled `docker/requirements-docker.txt` without `pyproject.toml`
+  (#15). The workflow `lock.yml` regenerates the lock weekly in the base image and proposes it (owner).
+- A new base image from Dependabot needs `playwright` in `requirements-docker.in` bumped and the lock
+  regenerated in that image, in the same PR.
+
 ## Rules that must not break
 
 - Never store, log or echo feueron credentials. Never commit `.discovery/` (personal data).

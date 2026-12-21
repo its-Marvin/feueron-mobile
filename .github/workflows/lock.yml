@@ -1,0 +1,29 @@
+name: Docker dependencies
+
+# Weekly: regenerate the Docker image's pinned requirements with the newest allowed
+# versions and propose them (see .github/scripts/update-lock.sh). Replaces Dependabot's
+# pip updates, which broke the lock file (it left out pyproject.toml).
+on:
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write       # push the branch deps/lock-update
+  pull-requests: write  # open the pull request
+  issues: write         # or an issue, where Actions may not open pull requests
+  actions: write        # start the Tests workflow on the branch
+
+concurrency:
+  group: docker-lock
+  cancel-in-progress: false
+
+jobs:
+  lock:
+    name: Update the pinned requirements
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: .github/scripts/update-lock.sh
+        env:
+          GH_TOKEN: ${{ github.token }}

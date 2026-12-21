@@ -124,7 +124,7 @@ The routes only talk to the `FeueronGateway`/`FeueronSession` protocols, so test
 - **Static files** are linked with their content hash (`static_url`, `?v=`), so a phone never keeps running an outdated `report.js` or stylesheet from its cache. Asked for with the current hash they are cached for a year (`immutable`); otherwise `no-cache`. Only static files are gzip-compressed: pages carry the CSRF token next to text a user controls, and compressing them would allow BREACH-style guessing of the token.
 - **Misc**: OpenAPI and docs endpoints are disabled and the server header is suppressed. API responses are disposed right after parsing, so Playwright doesn't keep personal data in memory for the session's lifetime.
 - **Container**: runs as non-root `pwuser`; the compose file makes the filesystem read-only (except a `/tmp` tmpfs, which is also `HOME` for Chromium), drops all Linux capabilities and sets `no-new-privileges`. The base image is pinned by digest.
-- **OWASP Top 10 (2021) mapping**: A01 auth on every data route; A02 HTTPS-only cookies and HSTS; A03 autoescaping and no SQL; A04 rate limiting and session caps; A05 strict headers, no debug endpoints; A06 `pip-audit` in CI (weekly too), Dependabot, actions pinned to SHAs; A07 throttling per client and per account, session rotation, per-account session cap and timeouts; A08 SRI on vendored JS, image dependencies pinned with hashes; A09 failed logins logged by IP, never with credentials, no query strings in access logs; A10 the app only contacts the configured `FEUERON_BASE_URL`.
+- **OWASP Top 10 (2021) mapping**: A01 auth on every data route; A02 HTTPS-only cookies and HSTS; A03 autoescaping and no SQL; A04 rate limiting and session caps; A05 strict headers, no debug endpoints; A06 `pip-audit` in CI (weekly too), weekly lock updates and Dependabot, actions pinned to SHAs; A07 throttling per client and per account, session rotation, per-account session cap and timeouts; A08 SRI on vendored JS, image dependencies pinned with hashes; A09 failed logins logged by IP, never with credentials, no query strings in access logs; A10 the app only contacts the configured `FEUERON_BASE_URL`.
 
 ## Tests
 
@@ -160,7 +160,7 @@ a new one with its license and link):
 
 ```bash
 docker run --rm -v "$PWD":/src -w /src --entrypoint sh \
-  mcr.microsoft.com/playwright/python:v1.66.0-noble -c '
+  mcr.microsoft.com/playwright/python:v1.66.1-noble -c '
   pip install -q --target /tmp/pt pip-tools && PYTHONPATH=/tmp/pt python -m piptools compile \
     --generate-hashes --allow-unsafe --strip-extras \
     --output-file docker/requirements-docker.txt pyproject.toml docker/requirements-docker.in'
@@ -190,8 +190,17 @@ stay at 95 % or more), bandit, ruff, mypy, and `pip-audit` over the image's pinn
 test jobs take the newest versions `pyproject.toml` allows, as an early warning. A further job tests
 exactly what the image ships: `docker/requirements-docker.txt` (hashes checked) on the image's Python
 3.12, with the test tools held to the same pins. Dependabot (`.github/dependabot.yml`) opens weekly update
-PRs for Python packages, the base image and the actions (pinned to commit SHAs). `playwright` is
-excluded: it has to move together with the base image tag.
+PRs for the base image and the actions (pinned to commit SHAs). When it proposes a new base image, bump
+`playwright` in `requirements-docker.in` to the same version and regenerate the lock in the new image
+(above); `tests/test_packaging.py` fails until both match.
+
+Python packages are not Dependabot's: it compiled `requirements-docker.txt` without `pyproject.toml` and
+dropped the app's dependencies. Instead `.github/workflows/lock.yml` (weekly, or by hand) regenerates the
+lock with `--upgrade` in the base image (`.github/scripts/update-lock.sh`). When something changed it
+pushes the branch `deps/lock-update`, starts the Tests workflow on it (a push by a workflow starts none;
+a dispatch does) and opens a PR. Where Actions may not open PRs (Settings → Actions → General → Workflow
+permissions → "Allow GitHub Actions to create and approve pull requests"), it opens an issue with a
+link to open the PR instead.
 
 `.github/workflows/htmx.yml` checks the vendored htmx, which Dependabot and pip-audit don't see
 (`.github/scripts/check-htmx.sh`): weekly it fails when a newer htmx 2.x is out, and on every change
