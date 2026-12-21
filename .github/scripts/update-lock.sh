@@ -114,7 +114,7 @@ propose() {
   git config user.email "$BOT_EMAIL"
   git commit -q -m "Update the pinned dependencies of the Docker image" -- "${FILES[@]#*:}"
   if [ "$target" = "$BRANCH" ]; then
-    git push -q --force origin "$BRANCH"
+    git push -q --force-with-lease origin "$BRANCH"
   else
     git push -q origin "HEAD:$target"
   fi
