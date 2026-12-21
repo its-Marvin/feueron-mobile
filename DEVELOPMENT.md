@@ -124,7 +124,7 @@ The routes only talk to the `FeueronGateway`/`FeueronSession` protocols, so test
 - **Static files** are linked with their content hash (`static_url`, `?v=`), so a phone never keeps running an outdated `report.js` or stylesheet from its cache. Asked for with the current hash they are cached for a year (`immutable`); otherwise `no-cache`. Only static files are gzip-compressed: pages carry the CSRF token next to text a user controls, and compressing them would allow BREACH-style guessing of the token.
 - **Misc**: OpenAPI and docs endpoints are disabled and the server header is suppressed. API responses are disposed right after parsing, so Playwright doesn't keep personal data in memory for the session's lifetime.
 - **Container**: runs as non-root `pwuser`; the compose file makes the filesystem read-only (except a `/tmp` tmpfs, which is also `HOME` for Chromium), drops all Linux capabilities and sets `no-new-privileges`. The base image is pinned by digest.
-- **OWASP Top 10 (2021) mapping**: A01 auth on every data route; A02 HTTPS-only cookies and HSTS; A03 autoescaping and no SQL; A04 rate limiting and session caps; A05 strict headers, no debug endpoints; A06 `pip-audit` in CI (weekly too), weekly lock updates and Dependabot, actions pinned to SHAs; A07 throttling per client and per account, session rotation, per-account session cap and timeouts; A08 SRI on vendored JS, image dependencies pinned with hashes; A09 failed logins logged by IP, never with credentials, no query strings in access logs; A10 the app only contacts the configured `FEUERON_BASE_URL`.
+- **OWASP Top 10 (2021) mapping**: A01 auth on every data route; A02 HTTPS-only cookies and HSTS; A03 autoescaping and no SQL; A04 rate limiting and session caps; A05 strict headers, no debug endpoints; A06 `pip-audit` in CI (weekly too), weekly lock updates and Dependabot, actions pinned to SHAs; A07 throttling per client and per account, session rotation, per-account session cap and timeouts; A08 SRI on vendored JS, image dependencies pinned with hashes and installed as wheels only, the lock update's tools pinned with hashes and run without a write token; A09 failed logins logged by IP, never with credentials, no query strings in access logs; A10 the app only contacts the configured `FEUERON_BASE_URL`.
 
 ## Tests
 
@@ -148,7 +148,7 @@ Everything Docker-related is in the [`docker/`](docker/) folder:
 | `docker-compose.build.yml` | Override that builds the image from the checkout instead of pulling it |
 | `.env.example` | Template for `.env` (organisation, version, port, proxy) |
 | `Dockerfile`, `Dockerfile.dockerignore` | The image, on top of Microsoft's Playwright Python image (Chromium included); built with the repository root as context |
-| `requirements-docker.in` | `playwright` pinned to the base image's version; bump both together |
+| `requirements-docker.in` | `playwright` pinned to the base image's version (`update-lock.sh compile` sets it) |
 | `requirements-docker.txt` | Everything the image installs, pinned with hashes (`pip install --require-hashes`); generated, don't edit by hand |
 
 The image installs only `requirements-docker.txt` and runs the app from `/app`, so a build
@@ -159,12 +159,16 @@ installs exactly the reviewed versions. After changing dependencies in `pyprojec
 a new one with its license and link):
 
 ```bash
-docker run --rm -v "$PWD":/src -w /src --entrypoint sh \
-  mcr.microsoft.com/playwright/python:v1.66.1-noble -c '
-  pip install -q --target /tmp/pt pip-tools && PYTHONPATH=/tmp/pt python -m piptools compile \
-    --generate-hashes --allow-unsafe --strip-extras \
-    --output-file docker/requirements-docker.txt pyproject.toml docker/requirements-docker.in'
+.github/scripts/update-lock.sh compile            # only what the changed inputs need
+.github/scripts/update-lock.sh compile --upgrade  # the newest allowed versions
 ```
+
+The script runs pip-compile in the base image the Dockerfile pins, with the tools from
+`.github/pip-tools.txt` (pip-tools and setuptools, pinned with hashes; `--no-build-isolation`, so
+no build backend is fetched unpinned) and wheels only (`--only-binary :all:`, so no package's
+`setup.py` runs; the lock carries that option, so the image build installs wheels only too). The
+checkout is mounted read-only and only the generated files are copied back. It also sets `playwright`
+in `requirements-docker.in` to the base image's version.
 
 ```bash
 cd docker
@@ -190,17 +194,26 @@ stay at 95 % or more), bandit, ruff, mypy, and `pip-audit` over the image's pinn
 test jobs take the newest versions `pyproject.toml` allows, as an early warning. A further job tests
 exactly what the image ships: `docker/requirements-docker.txt` (hashes checked) on the image's Python
 3.12, with the test tools held to the same pins. Dependabot (`.github/dependabot.yml`) opens weekly update
-PRs for the base image and the actions (pinned to commit SHAs). When it proposes a new base image, bump
-`playwright` in `requirements-docker.in` to the same version and regenerate the lock in the new image
-(above); `tests/test_packaging.py` fails until both match.
+PRs for the base image and the actions (pinned to commit SHAs). When it proposes a new base image,
+start the workflow "Docker dependencies" by hand on Dependabot's branch (Actions → Docker dependencies
+→ Run workflow): it sets `playwright` in `requirements-docker.in` to the new image's version,
+regenerates the lock in that image and commits both to the branch. `tests/test_packaging.py` fails
+until both match.
 
 Python packages are not Dependabot's: it compiled `requirements-docker.txt` without `pyproject.toml` and
 dropped the app's dependencies. Instead `.github/workflows/lock.yml` (weekly, or by hand) regenerates the
-lock with `--upgrade` in the base image (`.github/scripts/update-lock.sh`). When something changed it
-pushes the branch `deps/lock-update`, starts the Tests workflow on it (a push by a workflow starts none;
-a dispatch does) and opens a PR. Where Actions may not open PRs (Settings → Actions → General → Workflow
-permissions → "Allow GitHub Actions to create and approve pull requests"), it opens an issue with a
-link to open the PR instead.
+lock with `--upgrade` in the base image (`.github/scripts/update-lock.sh`), the tools in
+`.github/pip-tools.txt` included; a new version of them is used only once that PR is merged. The
+workflow has two jobs, so that code from PyPI never runs next to a token that can write: `compile` runs pip-tools with
+read-only permissions and no stored credentials and hands over only the generated files (an
+artifact); `propose` runs only git and gh. When something changed, `propose` pushes the branch
+`deps/lock-update` and opens a PR. It does not force-push over commits on that branch that it didn't
+make (a code change a new version needs, for example); it skips that week with a warning instead.
+Where Actions may not open PRs (Settings → Actions → General → Workflow permissions → "Allow GitHub Actions to create and approve pull requests"), it opens an issue with a
+link to open the PR instead. Either way it starts Tests and Docker image on the branch by
+`workflow_dispatch`: a push or a PR made with the workflow's own token starts no workflow, and the
+image build (the lock installed with hashes in the real base image) is the check that matters most
+for such a PR. The dispatched runs show up as checks on the PR.
 
 `.github/workflows/htmx.yml` checks the vendored htmx, which Dependabot and pip-audit don't see
 (`.github/scripts/check-htmx.sh`): weekly it fails when a newer htmx 2.x is out, and on every change

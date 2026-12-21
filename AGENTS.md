@@ -159,8 +159,12 @@ Requirements from the owner: **no Java**, tests and README required. Security is
 
 - Dependabot's pip updates are off: they compiled `docker/requirements-docker.txt` without `pyproject.toml`
   (#15). The workflow `lock.yml` regenerates the lock weekly in the base image and proposes it (owner).
-- A new base image from Dependabot needs `playwright` in `requirements-docker.in` bumped and the lock
-  regenerated in that image, in the same PR.
+- A new base image from Dependabot: run "Docker dependencies" by hand on Dependabot's branch; it bumps
+  `playwright` in `requirements-docker.in` and commits the lock regenerated in that image to the branch.
+- Review of #16: code from PyPI never runs next to a token that can write. `lock.yml` has a read-only
+  `compile` job (pip-tools hash-pinned in `.github/pip-tools.txt`, `--no-build-isolation`, wheels only,
+  checkout mounted read-only) and a `propose` job that runs only git and gh. It dispatches Tests and Docker
+  image on what it pushes, and never force-pushes over commits it didn't make.
 
 ## Rules that must not break
 

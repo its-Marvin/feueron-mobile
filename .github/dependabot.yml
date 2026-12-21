@@ -4,7 +4,8 @@ version: 2
 updates:
   # No pip updates: Dependabot compiles docker/requirements-docker.txt without pyproject.toml
   # and drops the app's dependencies. The workflow "Docker dependencies" (lock.yml) does it.
-  # The base image below: playwright in docker/requirements-docker.in must follow its tag.
+  # The base image below: on its PR, run "Docker dependencies" by hand on Dependabot's branch;
+  # it sets playwright in docker/requirements-docker.in to the new tag and regenerates the lock.
   - package-ecosystem: docker
     directory: /docker
     schedule:
