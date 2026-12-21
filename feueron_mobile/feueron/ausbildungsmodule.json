@@ -1,0 +1,243 @@
+{
+  "source": "feueron /api/personen/{id}/ausbildungsmodule of a person with QS1 and QS2 done (attended, 2026-12-21): the modules and the minutes each requires",
+  "stages": [
+    {
+      "name": "MGA - QS1 - Einsatzfähigkeit",
+      "level": 1,
+      "total_minutes": 1620,
+      "modules": [
+        {
+          "name": "MGA - 1.2 Unfallversicherung",
+          "theorie_minutes": 45,
+          "praxis_minutes": 45,
+          "kats_minutes": 0,
+          "total_minutes": 90
+        },
+        {
+          "name": "MGA - 3.1 Fahrzeugkunde - Theorie",
+          "theorie_minutes": 45,
+          "praxis_minutes": 0,
+          "kats_minutes": 0,
+          "total_minutes": 45
+        },
+        {
+          "name": "MGA - 4.1 Persönliche Ausrüstung und erweitere Ausrüstung",
+          "theorie_minutes": 0,
+          "praxis_minutes": 45,
+          "kats_minutes": 0,
+          "total_minutes": 45
+        },
+        {
+          "name": "MGA - 4.2 Löschgeräte, Schläuche, Armaturen",
+          "theorie_minutes": 45,
+          "praxis_minutes": 45,
+          "kats_minutes": 0,
+          "total_minutes": 90
+        },
+        {
+          "name": "MGA - 4.3 Geräte für die einfache technische Hilfeleistung",
+          "theorie_minutes": 45,
+          "praxis_minutes": 90,
+          "kats_minutes": 0,
+          "total_minutes": 135
+        },
+        {
+          "name": "MGA - 4.4 Rettungsgeräte - Knoten und Stiche",
+          "theorie_minutes": 0,
+          "praxis_minutes": 90,
+          "kats_minutes": 0,
+          "total_minutes": 90
+        },
+        {
+          "name": "MGA - 4.5 Rettungsgeräte - Leitern",
+          "theorie_minutes": 45,
+          "praxis_minutes": 90,
+          "kats_minutes": 0,
+          "total_minutes": 135
+        },
+        {
+          "name": "MGA - 4.6 Rettungsgeräte - Sonstige",
+          "theorie_minutes": 0,
+          "praxis_minutes": 90,
+          "kats_minutes": 0,
+          "total_minutes": 90
+        },
+        {
+          "name": "MGA - 4.7 Beleuchtungs- und Warngerät",
+          "theorie_minutes": 45,
+          "praxis_minutes": 90,
+          "kats_minutes": 0,
+          "total_minutes": 135
+        },
+        {
+          "name": "MGA - 5.1 Erste Hilfe",
+          "theorie_minutes": 405,
+          "praxis_minutes": 0,
+          "kats_minutes": 0,
+          "total_minutes": 405
+        },
+        {
+          "name": "MGA - 5.2 Physische und psychische Belastungen",
+          "theorie_minutes": 0,
+          "praxis_minutes": 0,
+          "kats_minutes": 135,
+          "total_minutes": 135
+        },
+        {
+          "name": "MGA - 6.0 Verhalten bei Gefahr",
+          "theorie_minutes": 90,
+          "praxis_minutes": 90,
+          "kats_minutes": 45,
+          "total_minutes": 225
+        }
+      ]
+    },
+    {
+      "name": "MGA - QS2 - Truppmitglied",
+      "level": 2,
+      "total_minutes": 4813,
+      "modules": [
+        {
+          "name": "MGA - 1.1 Organisation der Feuerwehr",
+          "theorie_minutes": 45,
+          "praxis_minutes": 0,
+          "kats_minutes": 0,
+          "total_minutes": 45
+        },
+        {
+          "name": "MGA - 2.0 Brennen und Löschen",
+          "theorie_minutes": 90,
+          "praxis_minutes": 45,
+          "kats_minutes": 0,
+          "total_minutes": 135
+        },
+        {
+          "name": "MGA - 3.2 Fahrzeugkunde - Praxis",
+          "theorie_minutes": 0,
+          "praxis_minutes": 135,
+          "kats_minutes": 0,
+          "total_minutes": 135
+        },
+        {
+          "name": "MGA - 5.3 Erste Hilfe Fortbildung",
+          "theorie_minutes": 0,
+          "praxis_minutes": 405,
+          "kats_minutes": 0,
+          "total_minutes": 405
+        },
+        {
+          "name": "MGA - 7.0 Rettung",
+          "theorie_minutes": 0,
+          "praxis_minutes": 405,
+          "kats_minutes": 45,
+          "total_minutes": 450
+        },
+        {
+          "name": "MGA - 8.1 Einheiten im Löscheinsatz - Praxis",
+          "theorie_minutes": 45,
+          "praxis_minutes": 675,
+          "kats_minutes": 0,
+          "total_minutes": 720
+        },
+        {
+          "name": "MGA - 8.2 Einsatzübung",
+          "theorie_minutes": 0,
+          "praxis_minutes": 1215,
+          "kats_minutes": 135,
+          "total_minutes": 1350
+        },
+        {
+          "name": "MGA - 9.1 Einheiten im Hilfeleistungseinsatz",
+          "theorie_minutes": 90,
+          "praxis_minutes": 135,
+          "kats_minutes": 0,
+          "total_minutes": 225
+        },
+        {
+          "name": "MGA - 9.2 Einsatzübung",
+          "theorie_minutes": 45,
+          "praxis_minutes": 180,
+          "kats_minutes": 135,
+          "total_minutes": 360
+        },
+        {
+          "name": "MGA - 10.1 ABC-Gefahrstoffe - Kennzeichnung",
+          "theorie_minutes": 135,
+          "praxis_minutes": 0,
+          "kats_minutes": 0,
+          "total_minutes": 135
+        },
+        {
+          "name": "MGA - 10.2 ABC-Gefahrstoffe - Gefahren und Verhalten im Einsatz",
+          "theorie_minutes": 90,
+          "praxis_minutes": 45,
+          "kats_minutes": 0,
+          "total_minutes": 135
+        },
+        {
+          "name": "MGA - 11.1 Rechtsgrundlagen (Funk)",
+          "theorie_minutes": 22,
+          "praxis_minutes": 0,
+          "kats_minutes": 0,
+          "total_minutes": 22
+        },
+        {
+          "name": "MGA - 11.2 Grundlagen des Digitalfunks",
+          "theorie_minutes": 22,
+          "praxis_minutes": 0,
+          "kats_minutes": 0,
+          "total_minutes": 22
+        },
+        {
+          "name": "MGA - 11.3 Gerätekunde und -bedienung",
+          "theorie_minutes": 22,
+          "praxis_minutes": 0,
+          "kats_minutes": 0,
+          "total_minutes": 22
+        },
+        {
+          "name": "MGA - 11.4 Grundsätze des Sprechfunkbetriebes",
+          "theorie_minutes": 22,
+          "praxis_minutes": 0,
+          "kats_minutes": 0,
+          "total_minutes": 22
+        },
+        {
+          "name": "MGA - 11.5 Sprechfunkbetrieb - Praxis",
+          "theorie_minutes": 0,
+          "praxis_minutes": 90,
+          "kats_minutes": 0,
+          "total_minutes": 90
+        },
+        {
+          "name": "MGA - 12.0 Objektkunde",
+          "theorie_minutes": 0,
+          "praxis_minutes": 225,
+          "kats_minutes": 0,
+          "total_minutes": 225
+        },
+        {
+          "name": "MGA - 13.1 Grundlagen des Zivil- und Katastrophenschutzes",
+          "theorie_minutes": 0,
+          "praxis_minutes": 0,
+          "kats_minutes": 90,
+          "total_minutes": 90
+        },
+        {
+          "name": "MGA - 13.2 Besondere Gefahren im Zivilschutz, Kampfmittel",
+          "theorie_minutes": 0,
+          "praxis_minutes": 0,
+          "kats_minutes": 135,
+          "total_minutes": 135
+        },
+        {
+          "name": "MGA - 13.3 Sonderfahrzeuge",
+          "theorie_minutes": 0,
+          "praxis_minutes": 0,
+          "kats_minutes": 90,
+          "total_minutes": 90
+        }
+      ]
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 {# The Ausbildungsfortschritt: in place of its button (htmx), or inline on the page without JS. #}
 <div id="fortschritt">
-{% set finished = progress.stages|rejectattr("open")|list if progress else [] %}
+{% set finished = progress.stages|selectattr("finished")|list if progress else [] %}
 {% if finished %}
 {# fully done stages are hidden until asked for: a checkbox and its label, no JavaScript needed #}
 <input type="checkbox" id="abgeschlossene" class="sr-only toggle-done">
@@ -18,24 +18,34 @@
 {% else %}
 {% if finished and finished|length == progress.stages|length %}<p class="muted none all-done">Alle aufgeführten Stufen sind abgeschlossen.</p>{% endif %}
 {% for st in progress.stages %}
-<div class="stage-group{% if not st.open %} stage-done{% endif %}">
+{# a QS stage whose level is not passed, with every listed module done #}
+{% set waiting = st.unpassed and not st.open %}
+<div class="stage-group{% if st.finished %} stage-done{% endif %}">
 <div class="stage-head">
-  <h4 class="stage">{{ st.name }}{% if st.percent is not none %} <span class="stage-percent">{{ st.percent }} % erledigt</span>{% endif %}</h4>
-  {% if st.percent is not none %}<progress class="stage-bar" max="100" value="{{ st.percent }}">{{ st.percent }} %</progress>{% endif %}
+  <h4 class="stage">{{ st.name }}{% if waiting %} <span class="stage-percent">nicht abgeschlossen</span>{% elif st.percent is not none %} <span class="stage-percent">{{ st.percent }} % erledigt</span>{% endif %}</h4>
+  {% if st.percent is not none and not waiting %}<progress class="stage-bar" max="100" value="{{ st.percent }}">{{ st.percent }} %</progress>{% endif %}
+  {% if waiting %}
+  {% if st.catalogued %}
+  <p class="stage-count">Alle {{ st.done|length }} Module sind absolviert; in feueron ist die Stufe noch nicht als bestanden eingetragen.</p>
+  {% else %}
+  <p class="stage-count">{% if st.done|length == 1 %}Das eingetragene Modul ist absolviert{% else %}Alle {{ st.done|length }} eingetragenen Module sind absolviert{% endif %}; weitere Module dieser Stufe sind in feueron noch nicht eingetragen.</p>
+  {% endif %}
+  {% else %}
   <p class="stage-count">{{ st.done|length }} absolviert · {{ st.open|length }} offen{% if st.missing %} · noch {{ st.missing|minutes }} von {{ st.required|minutes }}{% endif %}</p>
+  {% endif %}
 </div>
 {% if st.open %}
 <ul class="entries modules" aria-label="{{ st.name }}: offen">
   {% for m in st.open %}
-  <li class="entry">
+  <li class="entry{% if not m.started %} not-started{% endif %}">
     <div class="entry-head">
       <strong>{{ m.title }}</strong>
-      {% if m.required %}<span class="when">{{ m.credited|minutes }} von {{ m.required|minutes }}</span>{% endif %}
+      {% if m.required %}<span class="when">{{ m.percent }} %{% if m.started %} · {{ m.credited|minutes }} von {{ m.required|minutes }}{% else %} · nicht begonnen{% endif %}</span>{% endif %}
     </div>
-    {% if m.required %}<progress class="module-bar" max="{{ m.required }}" value="{{ m.credited }}">{{ (100 * m.credited / m.required)|round|int }} %</progress>{% endif %}
+    {% if m.required %}<progress class="module-bar" max="{{ m.required }}" value="{{ m.credited }}">{{ m.percent }} %</progress>{% endif %}
     {% if m.parts %}
     <dl class="facts facts-small">
-      {% for p in m.parts %}<dt>{{ p.label }}</dt><dd>{{ p.done|minutes }} von {{ p.required|minutes }}{% if p.missing %} <span class="missing">· fehlt {{ p.missing|minutes }}</span>{% endif %}</dd>{% endfor %}
+      {% for p in m.parts %}<dt>{{ p.label }}</dt><dd>{% if m.started %}{{ p.done|minutes }} von {{ p.required|minutes }}{% if p.missing %} <span class="missing">· fehlt {{ p.missing|minutes }}</span>{% endif %}{% else %}{{ p.required|minutes }}{% endif %}</dd>{% endfor %}
     </dl>
     {% endif %}
     {% if m.required and m.credited >= m.required %}<p class="hint">Zeit erreicht, in feueron noch nicht absolviert.</p>{% endif %}
@@ -52,6 +62,7 @@
 {% endif %}
 </div>
 {% endfor %}
-<p class="hint">Module, für die noch nichts eingetragen ist, führt feueron hier nicht auf; sie fehlen auch in der Prozentzahl.</p>
+{% set partial = progress.stages|rejectattr("catalogued")|rejectattr("level")|rejectattr("finished")|list %}
+{% if partial %}<p class="hint">{{ partial|map(attribute="name")|join(", ") }}: Module, für die noch nichts eingetragen ist, führt feueron hier nicht auf; sie fehlen auch in der Prozentzahl.</p>{% endif %}
 {% endif %}
 </div>

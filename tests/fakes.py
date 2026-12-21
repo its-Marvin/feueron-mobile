@@ -173,7 +173,7 @@ class FakeSession:
                               progress_after=after[-1] if after else "")
 
     async def get_person_modules(self, person_id: str):
-        from feueron_mobile.feueron.ausbildung import progress_from_json
+        from feueron_mobile.feueron.ausbildung import basic_levels, progress_from_json
         self.module_loads += 1
         if self.mode == "expired":
             raise SessionExpired()
@@ -183,7 +183,8 @@ class FakeSession:
             raise FeueronUnavailable()
         if self.modules_mode == "notfound" or person_id != "1":
             raise NotFound()
-        return progress_from_json(MODULES_JSON)
+        # like the client: the levels the person has passed (the trainee: QS1)
+        return progress_from_json(MODULES_JSON, basic_levels(TRAINEE_AUSBILDUNGEN) or set())
 
     async def tauglichkeiten(self, feuerwehr: str = ""):
         from feueron_mobile import localtime

@@ -31,7 +31,7 @@ from playwright.async_api import TimeoutError as PlaywrightTimeout
 from ..config import Settings
 from . import selectors as S
 from .api import api_get
-from .ausbildung import ModuleProgress, in_training, progress_from_json
+from .ausbildung import ModuleProgress, basic_levels, in_training, progress_from_json
 from .dienstbericht import (
     Member,
     ReportDraft,
@@ -272,8 +272,22 @@ class PlaywrightFeueronSession:
         if not person_id.isdigit():  # never put user input into an API path unchecked
             raise NotFound()
 
+        ausbildungen = next(d for d in SECTIONS if d.endpoint == "ausbildungen")
+
+        async def passed_levels() -> set[int]:
+            """The levels passed; none when unreadable: a QS stage is then never shown as finished."""
+            try:
+                data = await self._api(S.API_PERSON_SECTION.format(id=person_id, endpoint=ausbildungen.endpoint),
+                                       ausbildungen.params or None)
+            except (AccessDenied, NotFound, FeueronUnavailable):
+                return set()
+            return basic_levels(data) or set()
+
         async def load() -> ModuleProgress:
-            return progress_from_json(await self._api(S.API_PERSON_MODULES.format(id=person_id)))
+            # the Ausbildungen alongside: fast, and they tell whether a QS stage is really finished
+            modules, passed = await asyncio.gather(
+                self._api(S.API_PERSON_MODULES.format(id=person_id)), passed_levels())
+            return progress_from_json(modules, passed)
         return await self._person_cached("modules", person_id, load)
 
     async def tauglichkeiten(self, feuerwehr: str = "") -> TauglichkeitenData:

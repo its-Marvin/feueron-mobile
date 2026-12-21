@@ -178,10 +178,20 @@ Requirements from the owner: **no Java**, tests and README required. Security is
   the stages are highlighted blocks, the modules below them smaller and indented (owner).
 - Stages with open modules come first, fully done ones (e.g. QS1) below them, hidden until "Abgeschlossene
   anzeigen" (right of the heading) is tapped (owner). A checkbox and CSS, no JavaScript.
+- Review of #17: a QS1/QS2 stage counts as finished only once its level is passed (Ausbildungen tab), since
+  feueron lists only the modules entered so far; until then it stays on top as "nicht abgeschlossen".
+  A stage with an open module never shows 100 %.
+- Answers to the review of #17 (owner): feueron's module list came well below the 20 s request timeout for
+  everyone checked, so no timeout of its own. Only the Einsatzabteilung: the Jugendfeuerwehr's people have
+  no such tabs in feueron.
 - The overview groups the person's modules by Qualifikationsstufe (QS1, QS2, then e.g. Ergänzungsmodule):
-  open ones with minutes done/required per kind, done ones with their date. Only feueron's own data: no
-  module catalogue in the app and no further discovery for it (owner); modules without any entry are not
-  listed, and the page says so.
+  open ones with minutes done/required per kind, done ones with their date.
+- Module catalogue (owner, in #17, replacing "only feueron's own data"): the modules of QS1 and QS2 with
+  their minutes and each stage's precomputed total are in `feueron/ausbildungsmodule.json`, taken from a
+  person with both levels done (attended, 2026-12-21: 12 + 20 modules, 27 h and 80 h 13 min). For a level
+  not passed, the modules nobody entered are listed as not started (0 %) and the stage's percentage uses
+  the catalogue's total. A level passed lists only what was entered. Ergänzungsmodule stay as feueron
+  lists them (only those with an entry), and the page says so.
 
 ## Rules that must not break
 

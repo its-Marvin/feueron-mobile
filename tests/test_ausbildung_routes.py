@@ -56,7 +56,11 @@ def test_the_overview_by_stage(client, gateway):
     assert "Praxis</dt><dd>3 h 20 min von 3 h</dd>" in t
     assert "4 h 15 min von 6 h" in t and '<progress class="module-bar" max="360" value="255">' in t
     assert "Zeit erreicht, in feueron noch nicht absolviert." in t  # 4.2: feueron's status decides
-    assert "führt feueron hier nicht auf" in t
+    # QS2 (not passed) lists the catalogue's modules nobody entered yet, after 9.2
+    assert t.count("· nicht begonnen</span>") == 19 and t.index("9.2 Einsatzübung") < t.index("nicht begonnen")
+    assert "1.1 Organisation der Feuerwehr</strong>" in t and "Theorie</dt><dd>45 min</dd>" in t
+    assert "noch 75 h 58 min von 80 h 13 min" in t  # QS2: 9.2 is 105 of 360 open, the other 19 all (4453)
+    assert "führt feueron hier nicht auf" not in t  # the Ergänzungsmodule are done; QS1/QS2 are complete
     assert gateway.sessions[0].module_loads == 1
 
 
@@ -132,7 +136,41 @@ def test_no_toggle_without_finished_stages_and_a_note_when_all_are(client, gatew
     assert "toggle-done" not in t and "stage-done" not in t
 
     async def all_done(person_id):
-        return ausbildung.progress_from_json([m for m in MODULES_JSON if m["status"] == "ABSOLVIERT"])
+        return ausbildung.progress_from_json([m for m in MODULES_JSON if m["status"] == "ABSOLVIERT"], {1, 2})
     fake.get_person_modules = all_done
     t = progress(client).text
     assert "Alle aufgeführten Stufen sind abgeschlossen." in t and t.count("stage-done") == 2
+
+
+def test_a_stage_whose_level_is_missing_is_not_shown_as_finished(client, gateway):
+    # QS1 not passed, and the only QS1 module entered is absolviert: more are still to come
+    from feueron_mobile.feueron import ausbildung
+
+    from .fakes import MODULES_JSON
+    login(client)
+
+    async def modules(person_id):
+        # without the catalogue: a stage feueron lists only with its entered modules
+        return ausbildung.progress_from_json([m for m in MODULES_JSON if m["status"] == "ABSOLVIERT"],
+                                             stages_of={})
+    gateway.sessions[0].get_person_modules = modules
+    t = progress(client).text
+    qs1 = t.index("QS1 – Einsatzfähigkeit")
+    assert t.count("stage-done") == 1 and qs1 < t.index("stage-done")  # only the Ergänzungsmodule hide
+    assert "nicht abgeschlossen" in t and "100 % erledigt" not in t[:t.index("stage-done")]
+    assert "Das eingetragene Modul ist absolviert; weitere Module dieser Stufe sind in feueron noch" in t
+    assert "Alle aufgeführten Stufen sind abgeschlossen." not in t
+
+
+def test_open_ergaenzungsmodule_say_that_only_entered_modules_are_listed(client, gateway):
+    from feueron_mobile.feueron import ausbildung
+
+    from .fakes import MODULES_JSON
+    login(client)
+    extra = dict(MODULES_JSON[4], status="IN_ARBEIT")
+
+    async def modules(person_id):
+        return ausbildung.progress_from_json([extra], {1, 2})
+    gateway.sessions[0].get_person_modules = modules
+    t = progress(client).text
+    assert "Ergänzungsmodule: Module, für die noch nichts eingetragen ist, führt feueron hier nicht auf" in t

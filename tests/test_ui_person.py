@@ -102,7 +102,9 @@ def test_ausbildungsfortschritt_loads_when_tapped(served):
             await page.wait_for_selector("#fortschritt .stage")
             text = await page.text_content("#ausbildungsfortschritt")
             assert "QS1 – Einsatzfähigkeit" in text and "fehlt 45 min" in text
-            assert await page.locator("#fortschritt .module-bar").count() == 3  # the open modules
+            # the open modules: QS1's two, QS2's 9.2 and its 19 modules not started (catalogue)
+            assert await page.locator("#fortschritt .module-bar").count() == 22
+            assert await page.locator("#fortschritt .not-started").count() == 19
             assert await page.locator("#fortschritt .stage-bar").count() == 3  # one per stage
             assert "71 % erledigt" in text
             # fully done stages only on request

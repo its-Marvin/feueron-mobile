@@ -40,11 +40,14 @@ Sie funktioniert auf dem Smartphone genauso wie auf Tablet und Desktop.
   fehlt (Stufe 1: QS1 oder Truppmannausbildung Teil 1, Stufe 2: QS2 oder Teil 2; die alte Grundausbildung
   zählt für beide), zeigt ein Knopf im Abschnitt Ausbildungen, welche Ausbildungsmodule absolviert sind und
   welche noch offen, nach Qualifikationsstufe (QS1, QS2, Ergänzungsmodule); Stufen mit offenen Modulen
-  stehen oben; ganz erledigte sind ausgeblendet und erscheinen mit „Abgeschlossene anzeigen“. Je Stufe steht, wie viel Prozent
-  erledigt sind (geforderte Zeit minus offene Zeit, geteilt durch die geforderte Zeit), bei offenen Modulen
-  je Art (Theorie, Praxis, KatS), wie viel Zeit erbracht ist und wie viel noch fehlt. feueron lädt diese
-  Liste langsam; sie wird erst auf Knopfdruck geholt. Module, für die noch nichts eingetragen ist, kennt
-  feueron bei der Person nicht; sie fehlen auch in der Prozentzahl.
+  stehen oben; ganz erledigte sind ausgeblendet und erscheinen mit „Abgeschlossene anzeigen“. Für eine
+  noch nicht bestandene Stufe QS1 oder QS2 stehen alle ihre Module da, auch die noch nicht begonnenen (mit
+  0 %); die Liste der Module und ihre Zeiten liegen in der App (`feueron_mobile/feueron/ausbildungsmodule.json`).
+  QS1 oder QS2 gilt erst als erledigt, wenn die Stufe bestanden ist. Je Stufe steht, wie viel Prozent
+  erledigt sind (geforderte Zeit der ganzen Stufe minus offene Zeit, geteilt durch die geforderte Zeit),
+  bei offenen Modulen je Art (Theorie, Praxis, KatS), wie viel Zeit erbracht ist und wie viel noch fehlt.
+  feueron lädt diese Liste langsam; sie wird erst auf Knopfdruck geholt. Bei Ergänzungsmodulen führt
+  feueron nur Module auf, für die schon etwas eingetragen ist.
 - **Tauglichkeiten**: wer in der Einsatzabteilung was darf, alle auf einen Blick. Zwei Ansichten:
   „Übersicht“ (Unterweisung UVV, Sonder- und Wegerechte, Motorkettensäge, Atemschutz) und „Atemschutz“
   mit den vier Teilen: G26.3 bzw. Eignung Atemschutz (E ASG G3), Unterweisung, Strecke (jährliche

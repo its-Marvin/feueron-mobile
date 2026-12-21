@@ -34,7 +34,7 @@ browser ──HTTPS──► FastAPI (Jinja + htmx) ──► SessionStore ─�
 | `feueron_mobile/feueron/selectors.py` | **All** feueron URLs, CSS selectors and API paths. Update this file when feueron changes |
 | `feueron_mobile/feueron/persons.py` | Pure logic: umlaut-tolerant search variants, result filtering, JSON → dataclasses |
 | `feueron_mobile/feueron/tauglichkeiten.py` | Pure logic for the Tauglichkeiten page: feueron's report CSV → entries, the views and their columns (`VIEWS`, feueron's names per column), state per person and column |
-| `feueron_mobile/feueron/ausbildung.py` | Pure logic for the Ausbildungsfortschritt: who is still in training (`in_training`), a person's Ausbildungsmodule → stages with open and done modules |
+| `feueron_mobile/feueron/ausbildung.py` | Pure logic for the Ausbildungsfortschritt: who is still in training (`in_training`), a person's Ausbildungsmodule → stages with open and done modules; the QS1/QS2 catalogue comes from `ausbildungsmodule.json` |
 | `feueron_mobile/feueron/sections.py` | Generic list sections of the person page (`SECTIONS`): title/date/facts extraction, current vs. past, validity summary |
 | `feueron_mobile/feueron/dienstbericht/` | Pure logic for reports: `models.py` (the report, its parts, rules per Abteilung), `validation.py` (the form against feueron's choices), `parsing.py` (feueron's wizard pages, pickers, grids and Dienstart/Thema menu). The package re-exports all of it |
 | `tools/discover.py` | Attended discovery: visible browser, you log in, records XHR/JSON and snapshots |
@@ -123,7 +123,16 @@ The routes only talk to the `FeueronGateway`/`FeueronSession` protocols, so test
   one Lerneinheit; its status decides what counts as done (an unknown status counts as open), the minutes
   per kind only show what is missing. Each stage shows its done share, `(required - open) / required`
   minutes over its listed modules (an absolviert module counts in full, extra minutes of one kind don't
-  make up for another), rounded down so that 100 % means nothing is open. The button sits in the
+  make up for another), rounded down and capped at 99 % while a module is open (one may require no
+  minutes). With the modules the Ausbildungen are loaded again (fast, in parallel): a QS1/QS2 stage whose
+  level the person hasn't passed is never finished, as more of its modules may come (`Stage.unpassed`);
+  it stays on top and says so instead of "100 %". Unreadable Ausbildungen count as nothing passed. Only
+  finished stages go below and are hidden. For a QS1/QS2 level not passed, the catalogue
+  (`feueron/ausbildungsmodule.json`: modules, minutes per kind, totals per module and stage) adds the
+  modules nobody entered as not started (`Module.started`), after the started ones, and the stage's
+  required minutes are the catalogue's total (plus any entered module it doesn't know). Modules match by
+  name. A test checks the file's totals. To update it, record a person with both levels done (`tools/discover.py`)
+  and take only names, stages and required minutes from `/api/personen/{id}/ausbildungsmodule`. The button sits in the
   Ausbildungen section; a trainee without Ausbildungen gets that section with only the button
   (`PersonSections.progress_after` says where it goes).
 - **Person page**: the master data comes first (one request, never cached: it is also the check that

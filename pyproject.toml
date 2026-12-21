@@ -23,7 +23,7 @@ build-backend = "setuptools.build_meta"
 include = ["feueron_mobile*"]
 
 [tool.setuptools.package-data]
-feueron_mobile = ["templates/**/*", "static/**/*"]
+feueron_mobile = ["templates/**/*", "static/**/*", "feueron/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

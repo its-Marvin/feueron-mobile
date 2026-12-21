@@ -670,6 +670,7 @@ def test_ausbildungsfortschritt_for_a_trainee_only_when_asked_for(fake_server):
         assert not any("ausbildungsmodule" in c for c in FakeFeueron.api_calls)  # not before asked
         progress = await session.get_person_modules("2")
         assert [s.name for s in progress.stages][:2] == ["QS1 – Einsatzfähigkeit", "QS2 – Truppmitglied"]
+        assert progress.stages[0].unpassed and progress.stages[1].unpassed  # neither level passed
         assert sum("/personen/2/ausbildungsmodule" in c for c in FakeFeueron.api_calls) == 1
         await session.get_person_modules("2")  # kept briefly, like the sections
         assert sum("/personen/2/ausbildungsmodule" in c for c in FakeFeueron.api_calls) == 1
@@ -694,6 +695,8 @@ def test_ausbildungsfortschritt_not_offered_after_both_levels(fake_server):
     async def run(gw):
         session = await gw.login("max", "geheim")
         assert (await session.get_person_sections("2")).in_training is True  # TM2 still missing
+        stages = {s.name: s for s in (await session.get_person_modules("2")).stages}
+        assert not stages["QS1 – Einsatzfähigkeit"].unpassed and stages["QS2 – Truppmitglied"].unpassed
         FakeFeueron.extra_ausbildungen.append(level_2)
         session._person_cache.clear()
         assert (await session.get_person_sections("2")).in_training is False
@@ -701,7 +704,10 @@ def test_ausbildungsfortschritt_not_offered_after_both_levels(fake_server):
         session._person_cache.clear()
         # the Ausbildungen can't be read: no button rather than a wrong one
         assert (await session.get_person_sections("2")).in_training is False
+        # ... and the modules still load, with no level counted as passed
+        assert all(s.unpassed for s in (await session.get_person_modules("2")).stages if "QS" in s.name)
         FakeFeueron.status_of = {"/feueron/api/personen/2/ausbildungsmodule": 403}
+        session._person_cache.clear()
         from feueron_mobile.feueron import AccessDenied
         with pytest.raises(AccessDenied):
             await session.get_person_modules("2")
