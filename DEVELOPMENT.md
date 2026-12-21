@@ -134,7 +134,9 @@ The routes only talk to the `FeueronGateway`/`FeueronSession` protocols, so test
   name. A test checks the file's totals. To update it, record a person with both levels done (`tools/discover.py`)
   and take only names, stages and required minutes from `/api/personen/{id}/ausbildungsmodule`. The button sits in the
   Ausbildungen section; a trainee without Ausbildungen gets that section with only the button
-  (`PersonSections.progress_after` says where it goes).
+  (`PersonSections.progress_after` says where it goes). Once asked for (without JS: the page with it), the
+  overview or its error is shown whatever the sections say. If the modules are refused while the
+  Ausbildungen see feueron's session ended, the ended session wins (`SessionExpired`).
 - **Person page**: the master data comes first (one request, never cached: it is also the check that
   feueron's session lives); the list sections follow through htmx (`/personen/{id}/abschnitte`,
   12 requests, a few at a time; without JavaScript a `<noscript>` link opens the page with them). The

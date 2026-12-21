@@ -718,3 +718,23 @@ def test_ausbildungsfortschritt_not_offered_after_both_levels(fake_server):
     finally:
         FakeFeueron.extra_ausbildungen = []
         FakeFeueron.status_of = {}
+
+
+@pytest.mark.parametrize("first", ["modules", "ausbildungen"])
+def test_ausbildungsfortschritt_an_ended_session_wins_over_a_refusal(fake_server, first):
+    # the two requests run in parallel: the modules are refused, the Ausbildungen see the session
+    # ended. Whichever answers first, the app session must end (not "Du darfst … nicht sehen").
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+
+        async def api(path, params=None):
+            modules = path.endswith("/ausbildungsmodule")
+            if (first == "modules") != modules:
+                await asyncio.sleep(0.05)  # the other one answers first
+            raise AccessDenied() if modules else SessionExpired()
+        session._api = api
+        with pytest.raises(SessionExpired):
+            await session.get_person_modules("2")
+        await session.close()
+
+    asyncio.run(_with_gateway(_settings(fake_server), run))

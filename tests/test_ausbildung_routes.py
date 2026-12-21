@@ -47,14 +47,14 @@ def test_the_overview_by_stage(client, gateway):
     assert t.index("QS1 – Einsatzfähigkeit") < t.index("QS2 – Truppmitglied") < t.index("Ergänzungsmodule")
     assert "1 absolviert · 2 offen · noch 1 h 30 min von 5 h 15 min" in t  # QS1
     assert '<span class="stage-percent">71 % erledigt</span>' in t
-    assert '<progress class="stage-bar" max="100" value="71">' in t
+    assert '<progress class="stage-bar" max="100" value="71" aria-label=' in t
     assert '<span class="stage-percent">100 % erledigt</span>' in t  # the Ergänzungsmodule
     assert "4.2 Löschgeräte, Schläuche, Armaturen" in t and "✓ 4.4 Rettungsgeräte – Knoten und Stiche" in t
     assert "01.09.2026" in t  # absolviert am
     # QS2's 9.2: per kind done of required, with what is missing
     assert "Theorie</dt><dd>0 min von 45 min <span class=\"missing\">· fehlt 45 min</span>" in t
     assert "Praxis</dt><dd>3 h 20 min von 3 h</dd>" in t
-    assert "4 h 15 min von 6 h" in t and '<progress class="module-bar" max="360" value="255">' in t
+    assert "4 h 15 min von 6 h" in t and '<progress class="module-bar" max="360" value="255" aria-label=' in t
     assert "Zeit erreicht, in feueron noch nicht absolviert." in t  # 4.2: feueron's status decides
     # QS2 (not passed) lists the catalogue's modules nobody entered yet, after 9.2
     assert t.count("· nicht begonnen</span>") == 19 and t.index("9.2 Einsatzübung") < t.index("nicht begonnen")
@@ -93,6 +93,32 @@ def test_without_javascript_the_link_opens_the_page_with_the_overview(client, ga
     assert 'href="/personen?q=max"' in r.text  # back to the search
     assert client.get("/personen/999/ausbildungsfortschritt").status_code == 404
     assert gateway.sessions[0].module_loads == 1  # not for a person that doesn't exist
+
+
+def test_without_javascript_the_requested_overview_shows_whatever_the_sections_say(client, gateway):
+    # asked for, but the sections no longer show a trainee (e.g. the Ausbildungen now refused), or
+    # fail altogether: the overview, or its error with the retry, is still on the page
+    login(client)
+    fake = gateway.sessions[0]
+    assert fake.trainee is False
+    t = client.get("/personen/1/ausbildungsfortschritt").text
+    assert "QS1 – Einsatzfähigkeit" in t and t.count('id="ausbildungsfortschritt"') == 1
+    fake.sections_mode = "denied"
+    t = client.get("/personen/1/ausbildungsfortschritt").text
+    assert "weiteren Angaben dieser Person in feueron nicht sehen" in t and "QS1 – Einsatzfähigkeit" in t
+    fake.modules_mode = "unavailable"
+    t = client.get("/personen/1/ausbildungsfortschritt").text
+    assert "feueron ist gerade nicht erreichbar." in t and 'href="/personen/1/ausbildungsfortschritt"' in t
+    # not asked for: no button for someone not in training
+    fake.sections_mode = ""
+    assert "Ausbildungsfortschritt" not in client.get("/personen/1/abschnitte").text
+
+
+def test_progress_bars_say_what_they_measure(client, gateway):
+    login(client)
+    t = progress(client).text
+    assert '<progress class="stage-bar" max="100" value="71" aria-label="QS1 – Einsatzfähigkeit: erledigt">' in t
+    assert 'aria-label="QS2 – Truppmitglied, 9.2 Einsatzübung: erledigt"' in t
 
 
 def test_without_login(client):

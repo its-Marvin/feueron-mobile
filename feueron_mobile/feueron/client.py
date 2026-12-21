@@ -285,8 +285,13 @@ class PlaywrightFeueronSession:
 
         async def load() -> ModuleProgress:
             # the Ausbildungen alongside: fast, and they tell whether a QS stage is really finished
-            modules, passed = await asyncio.gather(
-                self._api(S.API_PERSON_MODULES.format(id=person_id)), passed_levels())
+            answers: list[Any] = list(await asyncio.gather(
+                self._api(S.API_PERSON_MODULES.format(id=person_id)), passed_levels(), return_exceptions=True))
+            for error in (SessionExpired, BaseException):  # the session's end first, whichever saw it
+                for answer in answers:
+                    if isinstance(answer, error):
+                        raise answer
+            modules, passed = answers
             return progress_from_json(modules, passed)
         return await self._person_cached("modules", person_id, load)
 

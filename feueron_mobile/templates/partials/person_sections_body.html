@@ -17,8 +17,10 @@
   </ul>
 {% endmacro %}
 
-{# Only for trainees (sections.in_training); the modules load when asked for: slow in feueron.
-   Inside the Ausbildungen section, or a card of its own where the person has no Ausbildungen. #}
+{# Offered to trainees (sections.in_training); the modules load when asked for: slow in feueron.
+   Inside the Ausbildungen section, or a card of its own where the person has no Ausbildungen.
+   Once asked for (without JS: the page with it), it is shown whatever the sections say. #}
+{% set requested = progress or progress_notice %}
 {% macro progress_part() %}
 <div class="progress-part" id="ausbildungsfortschritt">
   {% if progress or progress_notice %}
@@ -49,9 +51,11 @@
 <p class="alert alert-error" role="status">{{ sections_notice }}
   {% if retry %}<a class="btn-secondary" href="/personen/{{ person_id }}/abschnitte" hx-get="/personen/{{ person_id }}/abschnitte"
      hx-target="#abschnitte" hx-swap="outerHTML">Erneut laden</a>{% endif %}</p>
+{% if requested %}{{ progress_card() }}{% endif %}
 {% else %}
 
-{% set own_card = sections.in_training and sections.progress_after != "ausbildungen" %}
+{% set offered = sections.in_training or requested %}
+{% set own_card = offered and sections.progress_after != "ausbildungen" %}
 {% if own_card and not sections.progress_after %}{{ progress_card() }}{% endif %}
 {% for sec in sections.sections %}
 <section class="card section" id="{{ sec.anchor }}">
@@ -83,7 +87,7 @@
     {{ entry_list(hidden) }}
   </details>
   {% endif %}
-  {% if sections.in_training and sec.anchor == "ausbildungen" %}{{ progress_part() }}{% endif %}
+  {% if offered and sec.anchor == "ausbildungen" %}{{ progress_part() }}{% endif %}
 </section>
 {% if own_card and sec.anchor == sections.progress_after %}{{ progress_card() }}{% endif %}
 {% endfor %}

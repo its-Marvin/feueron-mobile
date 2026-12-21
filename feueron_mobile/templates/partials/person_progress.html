@@ -23,7 +23,7 @@
 <div class="stage-group{% if st.finished %} stage-done{% endif %}">
 <div class="stage-head">
   <h4 class="stage">{{ st.name }}{% if waiting %} <span class="stage-percent">nicht abgeschlossen</span>{% elif st.percent is not none %} <span class="stage-percent">{{ st.percent }} % erledigt</span>{% endif %}</h4>
-  {% if st.percent is not none and not waiting %}<progress class="stage-bar" max="100" value="{{ st.percent }}">{{ st.percent }} %</progress>{% endif %}
+  {% if st.percent is not none and not waiting %}<progress class="stage-bar" max="100" value="{{ st.percent }}" aria-label="{{ st.name }}: erledigt">{{ st.percent }} %</progress>{% endif %}
   {% if waiting %}
   {% if st.catalogued %}
   <p class="stage-count">Alle {{ st.done|length }} Module sind absolviert; in feueron ist die Stufe noch nicht als bestanden eingetragen.</p>
@@ -42,7 +42,7 @@
       <strong>{{ m.title }}</strong>
       {% if m.required %}<span class="when">{{ m.percent }} %{% if m.started %} · {{ m.credited|minutes }} von {{ m.required|minutes }}{% else %} · nicht begonnen{% endif %}</span>{% endif %}
     </div>
-    {% if m.required %}<progress class="module-bar" max="{{ m.required }}" value="{{ m.credited }}">{{ m.percent }} %</progress>{% endif %}
+    {% if m.required %}<progress class="module-bar" max="{{ m.required }}" value="{{ m.credited }}" aria-label="{{ st.name }}, {{ m.title }}: erledigt">{{ m.percent }} %</progress>{% endif %}
     {% if m.parts %}
     <dl class="facts facts-small">
       {% for p in m.parts %}<dt>{{ p.label }}</dt><dd>{% if m.started %}{{ p.done|minutes }} von {{ p.required|minutes }}{% if p.missing %} <span class="missing">· fehlt {{ p.missing|minutes }}</span>{% endif %}{% else %}{{ p.required|minutes }}{% endif %}</dd>{% endfor %}
