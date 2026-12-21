@@ -1,4 +1,4 @@
 # What the Docker image installs besides the app's own dependencies (pyproject.toml):
 # playwright pinned to the version of the base image in docker/Dockerfile, so the
-# package and the image's Chromium match. Update both together.
-playwright==1.66.0
+# package and the image's Chromium match. .github/scripts/update-lock.sh compile sets it.
+playwright==1.66.1

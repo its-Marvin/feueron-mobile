@@ -27,3 +27,18 @@ def test_lock_file_pins_playwright_like_the_base_image():
     dockerfile = (ROOT / "docker" / "Dockerfile").read_text()
     version = re.search(r"^playwright==(\S+) ", lock, re.MULTILINE).group(1)
     assert f"playwright/python:v{version}-" in dockerfile
+
+
+def test_update_tools_and_lock_are_hash_pinned_and_wheels_only():
+    """The weekly update (lock.yml) runs pip-tools from .github/pip-tools.txt: no unpinned code from PyPI."""
+    for path in (ROOT / ".github" / "pip-tools.txt", ROOT / "docker" / "requirements-docker.txt"):
+        text = path.read_text()
+        assert re.search(r"^--only-binary :all:$", text, re.MULTILINE), path.name
+        entries = [e for e in re.split(r"\n(?=[a-z])", text) if re.match(r"[a-z]", e)]
+        assert entries, path.name
+        for entry in entries:
+            assert re.match(r"[a-z0-9._-]+==\S+ \\", entry), entry.splitlines()[0]
+            assert "--hash=sha256:" in entry, entry.splitlines()[0]
+    tools = (ROOT / ".github" / "pip-tools.txt").read_text()
+    assert re.search(r"^pip-tools==", tools, re.MULTILINE)
+    assert re.search(r"^setuptools==", tools, re.MULTILINE)  # build backend: --no-build-isolation

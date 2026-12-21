@@ -1,0 +1,4 @@
+# The tools the workflow "Docker dependencies" (lock.yml) runs: pip-tools and the build
+# backend of pyproject.toml. Pinned with hashes in pip-tools.txt; that run updates it too.
+pip-tools
+setuptools>=69

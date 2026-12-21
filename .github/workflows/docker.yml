@@ -5,19 +5,22 @@ name: Docker image
 # "aliases" job reconciles every :X, :X.Y and :latest (.github/scripts/update-image-aliases.sh):
 # each points at the newest published version it covers, so neither a fix for an
 # older line nor parallel or replaced release runs can leave an alias wrong.
-# Pull requests only build the image (amd64 only, no cache); nothing is pushed.
+# Pull requests only build the image (amd64 only, no cache); nothing is pushed. So does a
+# dispatch: the workflow "Docker dependencies" starts one on the branches it pushes, because a
+# push or pull request made with the workflow's own token starts no workflow.
 on:
   release:
     types: [published]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
   group: docker-${{ github.ref }}
-  # superseded PR builds can stop; a release publish always runs to the end
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # superseded PR and dispatched builds can stop; a release publish always runs to the end
+  cancel-in-progress: ${{ github.event_name != 'release' }}
 
 jobs:
   on-main:
@@ -47,7 +50,7 @@ jobs:
 
   image:
     needs: tests
-    # for pull requests, on-main and tests are skipped (the Tests workflow runs on their pushes)
+    # for pull requests and dispatches, on-main and tests are skipped (Tests runs on its own)
     if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
