@@ -16,7 +16,7 @@ from playwright.async_api import Error as PlaywrightError
 
 from feueron_mobile.config import Settings
 from feueron_mobile.feueron import LoginFailed, PlaywrightFeueronGateway, SessionExpired
-from feueron_mobile.feueron.errors import FeueronUnavailable, NotFound
+from feueron_mobile.feueron.errors import AccessDenied, FeueronUnavailable, NotFound
 from feueron_mobile.feueron.persons import PersonFilter
 
 from .fakes import STAMMDATEN
@@ -28,6 +28,11 @@ PEOPLE = [
     {"id": "2", "vorname": "Erika", "nachname": "Mueller", "personalnummer": "2",
      "organisation": {"id": "10", "name": "Musterdorf"}},
 ]
+
+#: "Tauglichkeiten Übersicht" as feueron sends it: Windows-1252 although it says UTF-8.
+REPORT_CSV = ("Pos.;Name;Bezeichnung;Von;Bis;Ort;Auflagen Stichwort\r\n"
+              "1;Müller, Max;Unterweisung Atemschutz;01.01.2026;31.12.2099;;\r\n"
+              "2;Mueller, Erika;G26.3 - Atemschutz;01.01.2020;01.01.2021;;\r\n").encode("cp1252")
 
 LOGIN_HTML = """<!DOCTYPE html><html><body>
 <form name="loginForm" method="post" action="/feueron/login.do">
@@ -49,6 +54,8 @@ class FakeFeueron(BaseHTTPRequestHandler):
     polling = False  # the start page polls in the background, like feueron's own pages
     forward = ""  # "script"/"meta": a login is answered on login.do, which moves on by itself
     status_of: dict[str, int] = {}  # API path -> an error status to answer it with
+    reports: list[dict] = []  # bodies of POST /api/person-reports (with the CSRF header seen)
+    report_answer: tuple[int, str, bytes] | None = None  # (status, content type, body) instead of the CSV
 
     def log_message(self, *args):  # silence
         pass
@@ -125,6 +132,18 @@ class FakeFeueron(BaseHTTPRequestHandler):
         path, _, qs = self.path.partition("?")
         if path.startswith("/feueron/api/"):
             return self._api(path, dict(urllib.parse.parse_qsl(qs)))
+        if path == "/feueron/modul-switch.do" and FakeFeueron.logged_in:
+            self.send_response(302)
+            self.send_header("Location", "/feueron/personalverwaltung.do")
+            self.end_headers()
+            return None
+        if path == "/feueron/personalverwaltung.do" and FakeFeueron.logged_in:
+            # like CSRFGuard's script: every XMLHttpRequest of the page carries the token
+            return self._html("<html><head><title>FeuerON</title><script>"
+                              "const send = XMLHttpRequest.prototype.send;"
+                              "XMLHttpRequest.prototype.send = function (b) {"
+                              "  this.setRequestHeader('OWASP-CSRFTOKEN', 'TOKEN-1'); return send.call(this, b); };"
+                              "</script></head><body>Personal</body></html>")
         if path == "/feueron/start.do":
             if FakeFeueron.logged_in:
                 poll = ("<script>setInterval(() => fetch('/feueron/api/context-info'), 100)</script>"
@@ -139,8 +158,26 @@ class FakeFeueron(BaseHTTPRequestHandler):
         else:
             self._login_page()
 
+    def _report(self, body: bytes):
+        if not FakeFeueron.logged_in:
+            return self._html('<html><head><title>Timeout</title></head><body></body></html>')
+        FakeFeueron.reports.append({"body": json.loads(body),
+                                    "token": self.headers.get("OWASP-CSRFTOKEN"),
+                                    "type": self.headers.get("Content-Type")})
+        if self.headers.get("OWASP-CSRFTOKEN") != "TOKEN-1":
+            return self._json({}, 403)
+        status, ctype, data = FakeFeueron.report_answer or (201, "text/csv;charset=UTF-8", REPORT_CSV)
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+        return None
+
     def do_POST(self):
         length = int(self.headers.get("Content-Length", 0))
+        if self.path == "/feueron/api/person-reports":
+            return self._report(self.rfile.read(length))
         form = dict(urllib.parse.parse_qsl(self.rfile.read(length).decode()))
         FakeFeueron.posts.append(form)
         if form.get("zmsLoginName") == "max" and form.get("zmsLoginPassword") == "geheim" \
@@ -488,3 +525,122 @@ def test_person_cache_keeps_only_a_few_people(fake_server, monkeypatch):
         asyncio.run(_with_gateway(_settings(fake_server), run))
     finally:
         FakeFeueron.ausweise_fails = True
+
+
+def test_tauglichkeiten_via_the_report(fake_server):
+    """The report is requested from inside feueron's Personen page (CSRFGuard's token goes along),
+    decoded from Windows-1252 and matched to the person list; the page is parked afterwards."""
+    FakeFeueron.reports.clear()
+    FakeFeueron.api_calls.clear()
+    FakeFeueron.report_answer = None
+    FakeFeueron.status_of = {}
+
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        data = await session.tauglichkeiten()
+        assert [p.name for p in data.persons] == ["Erika Mueller", "Max Müller"]
+        assert [e.title for e in data.entries["mueller, max"]] == ["Unterweisung Atemschutz"]
+        assert data.gruppen == {"Atemschutz": frozenset({"1"})}  # the Atemschutz view's people
+        asked = [dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(c).query))
+                 for c in FakeFeueron.api_calls if c.startswith("/feueron/api/personen?")]
+        assert {"organisationId": "10", "abteilung": "Einsatzabteilung", "gruppe": "Atemschutz"} in asked
+        sent = FakeFeueron.reports[-1]
+        assert sent["token"] == "TOKEN-1" and sent["type"].startswith("application/json")
+        assert sent["body"]["type"] == "TAUGLICHKEITEN_UEBERSICHT" and sent["body"]["fileFormat"] == "CSV"
+        assert sent["body"]["filterParameters"] == {"organisationId": "10", "abteilung": ["Einsatzabteilung"]}
+        assert session._page.url == "about:blank"  # feueron's page would keep its session alive
+        assert await session.tauglichkeiten() == data  # kept briefly: switching views asks once
+        assert len(FakeFeueron.reports) == 1
+        await session.tauglichkeiten("11")  # one Ortsfeuerwehr
+        assert FakeFeueron.reports[-1]["body"]["filterParameters"]["organisationId"] == "11"
+        with pytest.raises(ValueError):
+            await session.tauglichkeiten("1/../2")
+        await session.close()
+
+    asyncio.run(_with_gateway(_settings(fake_server), run))
+
+
+@pytest.mark.parametrize(("answer", "error"), [
+    ((403, "application/json", b"{}"), AccessDenied),
+    ((500, "application/json", b"{}"), FeueronUnavailable),
+    ((201, "text/csv", b"Spalte;Andere\r\n1;2\r\n"), FeueronUnavailable),  # not the expected report
+    ((200, "text/html", b"<html><head><title>Timeout</title></head></html>"), SessionExpired),
+    ((200, "text/html", b"<html><head><title>Wartung</title></head></html>"), FeueronUnavailable),
+])
+def test_a_failed_report_says_why(fake_server, answer, error):
+    FakeFeueron.report_answer = answer
+    FakeFeueron.status_of = {}
+
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        try:
+            with pytest.raises(error):
+                await session.tauglichkeiten()
+            assert session._page.url == "about:blank"
+        finally:
+            FakeFeueron.report_answer = None
+        await session.close()
+
+    asyncio.run(_with_gateway(_settings(fake_server), run))
+
+
+def test_no_einsatzabteilung_no_report(fake_server):
+    FakeFeueron.reports.clear()
+    FakeFeueron.status_of = {"/feueron/api/personen/abteilungen-values": 403}
+
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        try:
+            with pytest.raises(NotFound):
+                await session.tauglichkeiten()
+        finally:
+            FakeFeueron.status_of = {}
+        assert FakeFeueron.reports == []
+        await session.close()
+
+    asyncio.run(_with_gateway(_settings(fake_server), run))
+
+
+@pytest.mark.parametrize("error", [AccessDenied, NotFound])
+def test_the_filter_lists_failing_is_not_the_reports_fault(fake_server, error):
+    FakeFeueron.reports.clear()
+
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+
+        async def fails():
+            raise error()
+        session.person_filter_options = fails
+        with pytest.raises(FeueronUnavailable):  # not "no Einsatzabteilung" nor "report not allowed"
+            await session.tauglichkeiten()
+        assert FakeFeueron.reports == []
+        await session.close()
+
+    asyncio.run(_with_gateway(_settings(fake_server), run))
+
+
+def test_a_report_too_large_stays_in_the_browser(fake_server, monkeypatch):
+    from feueron_mobile.feueron import pages
+    monkeypatch.setattr(pages, "MAX_REPORT_BYTES", 100)
+    FakeFeueron.report_answer = (201, "text/csv", REPORT_CSV + b"x" * 200)
+
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        calls = []
+        evaluate = session._page.evaluate
+
+        async def spy(script, arg=None):
+            result = await evaluate(script, arg)
+            calls.append(result)
+            return result
+        session._page.evaluate = spy
+        try:
+            with pytest.raises(FeueronUnavailable, match="too large"):
+                await session.tauglichkeiten()
+        finally:
+            FakeFeueron.report_answer = None
+        answers = [c for c in calls if isinstance(c, dict) and "tooLarge" in c]
+        assert answers and answers[0]["body"] == ""  # nothing of it was sent on
+        await session.close()
+
+    asyncio.run(_with_gateway(_settings(fake_server), run))

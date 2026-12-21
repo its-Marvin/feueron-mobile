@@ -55,6 +55,28 @@ API_PERSON_SECTION = "/api/personen/{id}/{endpoint}"
 #: Parallel API requests per person page (be gentle with feueron).
 API_PARALLEL = 6
 
+# --- Person reports (verified 2026-12-18, attended) ---------------------------
+# The Personen page's "Auswertungen": POST a JSON body to API_PERSON_REPORTS; feueron answers
+# 201 with the file itself (CSV: ";"-separated, sent as Windows-1252 although the header says
+# UTF-8). The page opens through PERSON_REPORT_START (302 to PERSON_REPORT_PAGE).
+# UNVERIFIED: whether the POST needs CSRFGuard's token. The app sends it from inside
+# PERSON_REPORT_PAGE with XMLHttpRequest, which CSRFGuard's script equips like feueron's own.
+PERSON_REPORT_START = "/modul-switch.do?modul=personalverwaltung"
+PERSON_REPORT_PAGE = "/personalverwaltung.do"
+API_PERSON_REPORTS = "/api/person-reports"
+#: "Tauglichkeiten Übersicht" as feueron's page sends it; filterParameters: organisationId (str)
+#: and abteilung (list of names), like the person list's filters.
+TAUGLICHKEITEN_REPORT = {
+    "type": "TAUGLICHKEITEN_UEBERSICHT",
+    "fileFormat": "CSV",
+    "reportParameters": {"ausstellungVon": "", "ablaufBis": "", "ablaufVon": "", "ausstellungBis": ""},
+    "reportSortParameters": [
+        {"name": "nachname", "displayOrder": 0, "selected": True, "fixed": False},
+        {"name": "vorname", "displayOrder": 1, "selected": True, "fixed": False},
+        {"name": "personalnummer", "displayOrder": 2, "selected": True, "fixed": False},
+    ],
+}
+
 # --- Dienstbericht (Dienstbuch) -----------------------------------------------
 # Verified 2026-12-13 in three attended discovery sessions. The Dienstbuch is an
 # old server-rendered (Struts) wizard, not part of the JSON API: every page is

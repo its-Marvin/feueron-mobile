@@ -17,6 +17,7 @@ from feueron_mobile.feueron import (
 from feueron_mobile.feueron.dienstbericht import Choice, Member, ReportOptions, ReportResult, Topic
 from feueron_mobile.feueron.persons import NO_FILTER, FilterOptions, PersonFilter, PersonSections, detail_from_json
 from feueron_mobile.feueron.sections import SECTIONS, section_from_json
+from feueron_mobile.feueron.tauglichkeiten import TauglichkeitenData, entries_from_csv, persons_from_json
 
 STAMMDATEN = {
     "id": "1", "titel": "", "vorname": "Max", "nachname": "Mustermann",
@@ -43,6 +44,39 @@ FILTER_OPTIONS = FilterOptions(
 #: Who is in which filter value (person ids), for the fake's filtering.
 FILTER_MEMBERS = {"Atemschutz": {"1"}, "Einsatzabteilung": {"1", "2"}, "11": {"1", "2"}, "12": set()}
 
+#: The Einsatzabteilung's people as /api/personen lists them (for the Tauglichkeiten page).
+TG_PERSONS = [
+    {"id": "1", "vorname": "Max", "nachname": "Mustermann"},
+    {"id": "2", "vorname": "Erika", "nachname": "Musterfrau"},
+    {"id": "3", "vorname": "Hans", "nachname": "Ohnefurcht"},
+]
+
+
+def tauglichkeiten_csv(today: dt.date) -> bytes:
+    """feueron's report "Tauglichkeiten Übersicht" as it sends it (Windows-1252, ";")."""
+    def d(days: int) -> str:
+        return (today + dt.timedelta(days=days)).strftime("%d.%m.%Y")
+    rows = [
+        ("Mustermann, Max", "Unterweisung UVV Feuerwehren", d(-100), d(200)),
+        ("Mustermann, Max", "Unterweisung Sonder- und Wegerechte nach §§ 35 und 38 StVO", d(-300), d(30)),
+        ("Mustermann, Max", "Unterweisung Motorkettensägenführer/-in", d(-800), d(-10)),
+        ("Mustermann, Max", "G26.3 - Atemschutz", d(-100), d(300)),
+        ("Mustermann, Max", "Unterweisung Atemschutz", d(-200), d(160)),
+        ("Mustermann, Max", "jährliche Belastungsübung (AS-ÜS)", d(-200), d(160)),
+        ("Mustermann, Max", "Einsatzübung unter Atemschutzt", d(-100), d(260)),
+        ("Musterfrau, Erika", "G26.3 - Atemschutz", d(-1200), d(-5)),
+        ("Musterfrau, Erika", "E ASG (Eignung) Gruppe 3 (Atemschutzgeräte G3)", d(-5), d(1000)),
+        ("Musterfrau, Erika", "Unterweisung Atemschutz", d(-300), d(50)),
+        ("Musterfrau, Erika", "jährliche Belastungsübung (AS-ÜS)", d(-100), d(200)),
+        ("Musterfrau, Erika", "Einsatz unter Atemschutz", d(-60), d(300)),
+        ("Musterfrau, Erika", "Ausbildung in Erster Hilfe", d(-60), ""),
+        ("Extern, Fritz", "Unterweisung UVV Feuerwehren", d(-10), d(355)),
+    ]
+    lines = ["Pos.;Name;Bezeichnung;Von;Bis;Ort;Auflagen Stichwort"]
+    lines += [f"{n};{name};{title};{start};{end};;" for n, (name, title, start, end) in enumerate(rows, 1)]
+    return ("\r\n".join(lines) + "\r\n").encode("cp1252")
+
+
 GOOD_USER, GOOD_PASS = "max", "geheim"
 OTHER_USER = "erika"  # a second account (same password)
 
@@ -67,6 +101,10 @@ class FakeSession:
         self.section_loads = 0
         self.sections_mode = ""  # "denied", "unavailable" or "partial" (one section failed)
         self.on_report_abteilung = None  # called while the choices load (to stage races)
+        self.tauglichkeit_calls: list[str] = []  # the Ortsfeuerwehr asked for ("" = the login's)
+        self.tauglichkeiten_mode = ""  # "denied", "unavailable" or "notfound"
+        self.tg_persons = list(TG_PERSONS)
+        self.tg_gruppen = {"Atemschutz": frozenset({"1", "2"})}  # {}: feueron has no such Gruppe
 
     async def check_alive(self) -> None:
         if self.mode == "expired":
@@ -122,6 +160,20 @@ class FakeSession:
                          for d in SECTIONS)
         failed = ("Ausweise",) if self.sections_mode == "partial" else ()
         return PersonSections(sections=tuple(x for x in sections if x.entries), failed=failed)
+
+    async def tauglichkeiten(self, feuerwehr: str = ""):
+        from feueron_mobile import localtime
+        self.tauglichkeit_calls.append(feuerwehr)
+        if self.mode == "expired":
+            raise SessionExpired()
+        if self.tauglichkeiten_mode == "denied":
+            raise AccessDenied()
+        if self.tauglichkeiten_mode == "unavailable":
+            raise FeueronUnavailable()
+        if self.tauglichkeiten_mode == "notfound":
+            raise NotFound()
+        entries, names = entries_from_csv(tauglichkeiten_csv(localtime.today()))
+        return TauglichkeitenData(persons_from_json([self.tg_persons]), entries, names, self.tg_gruppen)
 
     async def report_options(self):
         if self.options_unavailable:

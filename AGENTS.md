@@ -70,6 +70,8 @@ Requirements from the owner: **no Java**, tests and README required. Security is
 ## Decisions (2026-12-15, login and drafts)
 
 - After a login the user goes back to the page that needed it (`?weiter=`, allowlist `login_target`).
+  Query strings only for a page's choice, never free text: the Tauglichkeiten view, Ortsfeuerwehr and order
+  (owner, 2026-12-19).
 - An unsent report form is kept on the device (`localStorage`), never on the server, and comes back only
   for the same account (`draft_owner` marker). Cleared after sending, on logout and after 12 hours.
 
@@ -127,6 +129,31 @@ Requirements from the owner: **no Java**, tests and README required. Security is
   Dienstgrad would need every person's details, so it is left out. feueron's "Ort" (where people live) and
   "Funktion" are left out too (owner, after testing).
 - Only values from feueron's own lists: feueron matches names exactly.
+
+## Decisions (2026-12-18, Tauglichkeiten page)
+
+- A page Tauglichkeiten for the Einsatzabteilung only (owner), with an Ortsfeuerwehr dropdown when the login
+  has some. Two views: Übersicht (UVV, Sonder- und Wegerechte, Motorsäge, Atemschutz) and Atemschutz (its parts).
+- Atemschutz is valid while all four parts are: G26.3 or E ASG G3 (the one valid longest), Unterweisung,
+  Strecke (jährliche Belastungsübung (AS-ÜS)), Übung (Einsatzübung unter Atemschutz, the misspelled
+  "…Atemschutzt" feueron also has, or Einsatz unter Atemschutz). Names in `feueron/tauglichkeiten.py`.
+- The Atemschutz view lists only the Zug/Gruppe "Atemschutz" (owner); where feueron has no such Gruppe, people
+  with an Atemschutz entry. The Übersicht lists the whole Einsatzabteilung.
+- States as on the person page: green, orange within 90 days, red expired, grey none; tap/hover shows the dates.
+- Fail closed (review of #13): only an empty "Bis" is unbefristet; an unreadable date never counts as valid.
+- Confirmed by the owner (2026-12-20): the report's Abteilung filter lists only current members; an empty "Bis"
+  is feueron's unbefristet; the four-part Atemschutz rule (G26.3 or E ASG G3, the later counts) is checked
+  with the Wehr's Atemschutz side.
+- Column headers sort (server side, `sort`/`richtung` in the address): by a Tauglichkeit the least valid first
+  (none, expired, by end date, unbefristet last), a second tap turns it round; shared names stay at the bottom.
+- Data from feueron's report "Tauglichkeiten Übersicht" (CSV, one request), not one request per person.
+- Einweisungsfahrten are left out for now: feueron does not record the vehicle. Idea (owner): the Dienstbericht
+  writes the vehicle into a field of the Tauglichkeit; old entries would be completed by hand.
+
+## Decisions (2026-12-18, top bar)
+
+- The top bar links Personen, Tauglichkeiten, Dienstbericht. Below 44rem they and Abmelden go behind a menu
+  button (a `<details>`, works without JS; `static/js/menu.js` only closes it on a tap outside or Esc).
 
 ## Rules that must not break
 
