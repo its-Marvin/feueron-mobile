@@ -105,6 +105,10 @@ class FakeSession:
         self.tauglichkeiten_mode = ""  # "denied", "unavailable" or "notfound"
         self.tg_persons = list(TG_PERSONS)
         self.tg_gruppen = {"Atemschutz": frozenset({"1", "2"})}  # {}: feueron has no such Gruppe
+        self.trainee = False  # person 1 is in training: the page offers the Ausbildungsfortschritt
+        self.trainee_ausbildungen = True  # the trainee has Ausbildungen (else: no such section)
+        self.modules_mode = ""  # "denied", "unavailable" or "notfound": loading the modules fails
+        self.module_loads = 0
 
     async def check_alive(self) -> None:
         if self.mode == "expired":
@@ -156,10 +160,31 @@ class FakeSession:
             raise FeueronUnavailable()
         if person_id != "1":
             raise NotFound()
-        sections = tuple(section_from_json(d, SECTION_DATA.get(d.endpoint, []), FIXTURE_TODAY)
-                         for d in SECTIONS)
+        data = dict(SECTION_DATA)
+        if self.trainee and self.trainee_ausbildungen:
+            data["ausbildungen"] = TRAINEE_AUSBILDUNGEN
+        sections = tuple(section_from_json(d, data.get(d.endpoint, []), FIXTURE_TODAY) for d in SECTIONS)
         failed = ("Ausweise",) if self.sections_mode == "partial" else ()
-        return PersonSections(sections=tuple(x for x in sections if x.entries), failed=failed)
+        shown = tuple(x for x in sections if x.entries)
+        # like the client: the Ausbildungen, or the last section before them
+        before = [d.endpoint for d in SECTIONS][:[d.endpoint for d in SECTIONS].index("ausbildungen") + 1]
+        after = [x.anchor for x in shown if x.defn.endpoint in before]
+        return PersonSections(sections=shown, failed=failed, in_training=self.trainee,
+                              progress_after=after[-1] if after else "")
+
+    async def get_person_modules(self, person_id: str):
+        from feueron_mobile.feueron.ausbildung import basic_levels, progress_from_json
+        self.module_loads += 1
+        if self.mode == "expired":
+            raise SessionExpired()
+        if self.modules_mode == "denied":
+            raise AccessDenied()
+        if self.modules_mode == "unavailable":
+            raise FeueronUnavailable()
+        if self.modules_mode == "notfound" or person_id != "1":
+            raise NotFound()
+        # like the client: the levels the person has passed (the trainee: QS1)
+        return progress_from_json(MODULES_JSON, basic_levels(TRAINEE_AUSBILDUNGEN) or set())
 
     async def tauglichkeiten(self, feuerwehr: str = ""):
         from feueron_mobile import localtime
@@ -226,6 +251,7 @@ class FakeGateway:
         self.next_mode = "ok"
         self.next_persons = None
         self.next_sections_mode = ""
+        self.next_trainee = False
         self.started = self.stopped = False
         self.login_calls = 0
         self.delay = 0.0  # seconds a login takes, to test concurrent requests
@@ -247,6 +273,7 @@ class FakeGateway:
             raise LoginFailed("Benutzername oder Passwort falsch")
         s = FakeSession(self.next_persons, self.next_mode)
         s.sections_mode = self.next_sections_mode
+        s.trainee = self.next_trainee
         self.sessions.append(s)
         return s
 
@@ -266,6 +293,41 @@ SECTION_DATA = {
     "abzeichen": [{"id": "3", "bezeichnung": "Leistungsabzeichen Stufe 2", "vergebenAm": "2019-06-15",
                    "ort": "Musterdorf"}],
 }
+
+def _unit(art: str, minutes: int, day: str) -> dict:
+    return {"id": f"u{art}{minutes}{day}", "art": art, "erbrachteDauerInMinuten": minutes, "ort": "Musterdorf",
+            "ausgebildetDurch": "Ausbilder", "erreichtAm": day, "bemerkung": None,
+            "organisation": {"id": "10", "name": "Musterdorf"},
+            "source": {"id": "1", "type": "DIENSTBUCH", "bezeichnung": "Dienst"}}
+
+
+def _module(name: str, stage: str, status: str, required: tuple[int, int, int], units: list[dict],
+            reached: str = "") -> dict:
+    return {"id": name[:9], "zweitOrganisation": None, "bezeichnung": name, "status": status,
+            "statusErreichtAm": reached, "geforderteLerneinheitenTheorieInMinuten": required[0],
+            "geforderteLerneinheitenPraxisInMinuten": required[1],
+            "geforderteLerneinheitenKatSInMinuten": required[2], "erbrachteLerneinheiten": units,
+            "bemerkung": None, "qualifikationsstufe": {"id": stage[6:9], "name": stage},
+            "ausgebildetDurch": None}
+
+
+QS1, QS2, QSE = "MGA - QS1 - Einsatzfähigkeit", "MGA - QS2 - Truppmitglied", "MGA - Ergänzungsmodule"
+#: /api/personen/{id}/ausbildungsmodule of a trainee (shape as feueron answers, 2026-12-21)
+MODULES_JSON = [
+    _module("MGA - 9.2 Einsatzübung", QS2, "IN_ARBEIT", (45, 180, 135),
+            [_unit("PRAXIS", 200, "2026-10-01"), _unit("KATS", 75, "2026-10-08")]),
+    _module("MGA - 4.10 Testmodul", QS1, "IN_ARBEIT", (45, 90, 0), [_unit("THEORIE", 60, "2026-11-02")]),
+    _module("MGA - 4.4 Rettungsgeräte - Knoten und Stiche", QS1, "ABSOLVIERT", (0, 90, 0),
+            [_unit("PRAXIS", 90, "2026-09-01")], reached="2026-09-01"),
+    _module("MGA - 4.2 Löschgeräte, Schläuche, Armaturen", QS1, "IN_ARBEIT", (45, 45, 0),
+            [_unit("THEORIE", 45, "2026-08-01"), _unit("PRAXIS", 60, "2026-08-08")]),
+    _module("MGA - E05 Kartenkunde - Geodaten für die Feuerwehr", QSE, "ABSOLVIERT", (45, 45, 0),
+            [_unit("THEORIE", 45, "2026-05-01"), _unit("PRAXIS", 45, "2026-05-01")], reached="2026-05-02"),
+]
+
+TRAINEE_AUSBILDUNGEN = [{"id": "9", "status": "BESTANDEN", "statusAusLehrgang": "Bestanden (Gemeinde)",
+                         "lehrgang": {"bezeichnung": "Qualifikationsstufe Einsatzfähigkeit", "bezeichnungKurz": "QS1",
+                                      "von": "2026-03-01", "bis": "2026-04-30"}}]
 
 REPORT_OPTIONS = ReportOptions(
     fwk="DEF0001", organisation="Musterdorf, OF",

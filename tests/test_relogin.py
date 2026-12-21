@@ -11,8 +11,8 @@ from .conftest import csrf_from, login
 from .fakes import GOOD_PASS, OTHER_USER
 
 
-@pytest.mark.parametrize("path", ["/personen", "/personen/12", "/tauglichkeiten", "/dienstbericht/neu",
-                                  "/dienstbericht/fortschritt"])
+@pytest.mark.parametrize("path", ["/personen", "/personen/12", "/personen/12/ausbildungsfortschritt",
+                                  "/tauglichkeiten", "/dienstbericht/neu", "/dienstbericht/fortschritt"])
 def test_app_pages_are_login_targets(path):
     assert login_target(path) == path
 
@@ -20,7 +20,9 @@ def test_app_pages_are_login_targets(path):
 @pytest.mark.parametrize("path", [None, "", "/", "//evil.example/personen", "https://evil.example/",
                                   "/personen/abc", "/personen?q=Muster", "/dienstbericht",
                                   "/dienstbericht/neu/../../x", "/logout", "/personen/" + "1" * 13,
-                                  "\\\\evil.example", "/personen\n", "/tauglichkeiten/tabelle"])
+                                  "\\\\evil.example", "/personen\n", "/tauglichkeiten/tabelle",
+                                  "/personen/ausbildungsfortschritt", "/personen/12/ausbildungsfortschritt/x",
+                                  "/personen/12/abschnitte"])
 def test_other_paths_are_not(path):
     assert login_target(path) is None
 
@@ -34,6 +36,7 @@ def test_the_tauglichkeiten_choice_comes_along(target):
 
 @pytest.mark.parametrize("target", [
     "/personen?q=muster",  # only a choice, and only where the page has one
+    "/personen/12/ausbildungsfortschritt?q=muster",
     "/dienstbericht/neu?ansicht=x",
     "/tauglichkeiten?q=muster",  # names never
     "/tauglichkeiten?sort=Mustermann",

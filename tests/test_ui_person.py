@@ -85,3 +85,38 @@ def test_without_javascript_the_sections_are_one_tap_away(served):
             await browser.close()
 
     asyncio.run(run())
+
+
+def test_ausbildungsfortschritt_loads_when_tapped(served):
+    url, gateway = served
+    gateway.next_trainee = True
+
+    async def run():
+        async with async_playwright() as p:
+            browser, page, errors = await _open_person(p, url)
+            button = page.get_by_role("link", name="Ausbildungsfortschritt anzeigen")
+            await button.wait_for()
+            assert await page.is_hidden(".loading-progress")
+            assert gateway.sessions[-1].module_loads == 0  # slow in feueron: only when asked for
+            await button.click()
+            await page.wait_for_selector("#fortschritt .stage")
+            text = await page.text_content("#ausbildungsfortschritt")
+            assert "QS1 – Einsatzfähigkeit" in text and "fehlt 45 min" in text
+            # the open modules: QS1's two, QS2's 9.2 and its 19 modules not started (catalogue)
+            assert await page.locator("#fortschritt .module-bar").count() == 22
+            assert await page.locator("#fortschritt .not-started").count() == 19
+            assert await page.locator("#fortschritt .stage-bar").count() == 3  # one per stage
+            assert "71 % erledigt" in text
+            # fully done stages only on request
+            done = page.locator(".stage-done")
+            assert await done.is_hidden() and await page.locator(".stage-group").first.is_visible()
+            await page.click("text=Abgeschlossene anzeigen")
+            assert await done.is_visible() and "Ergänzungsmodule" in await done.text_content()
+            await page.click("text=Abgeschlossene ausblenden")
+            assert await done.is_hidden()
+            assert page.url.endswith("/personen/1")  # stays on the person page
+            assert gateway.sessions[-1].module_loads == 1
+            assert errors == []
+            await browser.close()
+
+    asyncio.run(run())

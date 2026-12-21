@@ -34,6 +34,7 @@ browser ──HTTPS──► FastAPI (Jinja + htmx) ──► SessionStore ─�
 | `feueron_mobile/feueron/selectors.py` | **All** feueron URLs, CSS selectors and API paths. Update this file when feueron changes |
 | `feueron_mobile/feueron/persons.py` | Pure logic: umlaut-tolerant search variants, result filtering, JSON → dataclasses |
 | `feueron_mobile/feueron/tauglichkeiten.py` | Pure logic for the Tauglichkeiten page: feueron's report CSV → entries, the views and their columns (`VIEWS`, feueron's names per column), state per person and column |
+| `feueron_mobile/feueron/ausbildung.py` | Pure logic for the Ausbildungsfortschritt: who is still in training (`in_training`), a person's Ausbildungsmodule → stages with open and done modules; the QS1/QS2 catalogue comes from `ausbildungsmodule.json` |
 | `feueron_mobile/feueron/sections.py` | Generic list sections of the person page (`SECTIONS`): title/date/facts extraction, current vs. past, validity summary |
 | `feueron_mobile/feueron/dienstbericht/` | Pure logic for reports: `models.py` (the report, its parts, rules per Abteilung), `validation.py` (the form against feueron's choices), `parsing.py` (feueron's wizard pages, pickers, grids and Dienstart/Thema menu). The package re-exports all of it |
 | `tools/discover.py` | Attended discovery: visible browser, you log in, records XHR/JSON and snapshots |
@@ -51,6 +52,7 @@ The routes only talk to the `FeueronGateway`/`FeueronSession` protocols, so test
 | GET | `/personen?q=&abteilung=&gruppe=&dienststellung=&feuerwehr=` | Full page with the filters (works without JS). A filter works without a name (up to 500 people) |
 | GET | `/personen/suche?q=&<filters>` | htmx partial; unauthenticated → `401` + `HX-Redirect` |
 | GET | `/personen/{id}` | Person detail: master data, one feueron request (id must be digits) |
+| GET | `/personen/{id}/ausbildungsfortschritt?q=` | htmx: the Ausbildungsfortschritt in place of its button (one slow feueron request, `/api/personen/{id}/ausbildungsmodule`); errors stay in the card. Without htmx: the whole person page with it |
 | GET | `/personen/{id}/abschnitte?q=` | htmx: partial with the person's list sections (a feueron request each) and their links in the jump bar (`hx-swap-oob`); errors stay on the page (200, "Erneut laden" only when feueron was unreachable). Without htmx (the page's `<noscript>` link): the whole person page with the sections in it |
 | GET | `/tauglichkeiten?ansicht=&feuerwehr=` | The Tauglichkeiten page (view and Ortsfeuerwehr dropdowns); the table follows through htmx |
 | GET | `/tauglichkeiten/tabelle?ansicht=&feuerwehr=` | htmx: the table (feueron's report, people of the Einsatzabteilung); the answer replaces the address (`HX-Replace-Url`). Without htmx (the `<noscript>` link and the form's button): the whole page with it |
@@ -113,6 +115,28 @@ The routes only talk to the `FeueronGateway`/`FeueronSession` protocols, so test
   "Nachname, Vorname", and a name two people share is shown as unknown ("?") rather than guessed. Data is
   kept like a person's sections (60 s, `check_alive()` before a cached copy is shown). The tooltips need
   no JavaScript: the text is in the page for screen readers and shown on hover or focus (a tap).
+- **Ausbildungsfortschritt**: offered (`PersonSections.in_training`) to current members of the
+  Einsatzabteilung who lack a level of the basic training (level 1: QS1 or TM1, level 2: QS2 or TM2, the
+  old GA covers both; passed Lehrgänge by short or full name, `ausbildung.py`), decided from the Abteilungen and Ausbildungen answers the sections
+  load anyway. Unreadable Ausbildungen mean no button. The modules are loaded only when the button is
+  tapped (feueron answers slowly) and kept like the sections. feueron lists only modules with at least
+  one Lerneinheit; its status decides what counts as done (an unknown status counts as open), the minutes
+  per kind only show what is missing. Each stage shows its done share, `(required - open) / required`
+  minutes over its listed modules (an absolviert module counts in full, extra minutes of one kind don't
+  make up for another), rounded down and capped at 99 % while a module is open (one may require no
+  minutes). With the modules the Ausbildungen are loaded again (fast, in parallel): a QS1/QS2 stage whose
+  level the person hasn't passed is never finished, as more of its modules may come (`Stage.unpassed`);
+  it stays on top and says so instead of "100 %". Unreadable Ausbildungen count as nothing passed. Only
+  finished stages go below and are hidden. For a QS1/QS2 level not passed, the catalogue
+  (`feueron/ausbildungsmodule.json`: modules, minutes per kind, totals per module and stage) adds the
+  modules nobody entered as not started (`Module.started`), after the started ones, and the stage's
+  required minutes are the catalogue's total (plus any entered module it doesn't know). Modules match by
+  name. A test checks the file's totals. To update it, record a person with both levels done (`tools/discover.py`)
+  and take only names, stages and required minutes from `/api/personen/{id}/ausbildungsmodule`. The button sits in the
+  Ausbildungen section; a trainee without Ausbildungen gets that section with only the button
+  (`PersonSections.progress_after` says where it goes). Once asked for (without JS: the page with it), the
+  overview or its error is shown whatever the sections say. If the modules are refused while the
+  Ausbildungen see feueron's session ended, the ended session wins (`SessionExpired`).
 - **Person page**: the master data comes first (one request, never cached: it is also the check that
   feueron's session lives); the list sections follow through htmx (`/personen/{id}/abschnitte`,
   12 requests, a few at a time; without JavaScript a `<noscript>` link opens the page with them). The
@@ -335,6 +359,8 @@ feueron (attended sessions, owner's account) and what is only assumed (`UNVERIFI
 - A dropdown value feueron does not offer: feueron saved and then crashed, hence `strict` in
   `FeueronPages.submit()`
 - Tauglichkeit für alle, and AGT Übung as a person's own Tauglichkeit (2026-12-15)
+- A person's Ausbildungsmodule (`/api/personen/{id}/ausbildungsmodule`) and QS1's name in the Ausbildungen
+  ("Qualifikationsstufe Einsatzfähigkeit", `QS1`) (2026-12-21)
 
 ## Adding a feueron feature
 

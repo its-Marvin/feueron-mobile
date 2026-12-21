@@ -246,6 +246,10 @@ class PersonSections:
     sections: tuple[Section, ...] = ()
     #: titles of sections that could not be loaded (feueron error)
     failed: tuple[str, ...] = ()
+    #: still in training (ausbildung.in_training): the page offers the Ausbildungsfortschritt
+    in_training: bool = False
+    #: anchor of the section the Ausbildungsfortschritt follows ("": before all sections)
+    progress_after: str = ""
 
 
 @dataclass(frozen=True)

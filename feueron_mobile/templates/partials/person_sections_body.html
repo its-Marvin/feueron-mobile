@@ -17,13 +17,46 @@
   </ul>
 {% endmacro %}
 
+{# Offered to trainees (sections.in_training); the modules load when asked for: slow in feueron.
+   Inside the Ausbildungen section, or a card of its own where the person has no Ausbildungen.
+   Once asked for (without JS: the page with it), it is shown whatever the sections say. #}
+{% set requested = progress or progress_notice %}
+{% macro progress_part() %}
+<div class="progress-part" id="ausbildungsfortschritt">
+  {% if progress or progress_notice %}
+  {% include "partials/person_progress.html" %}
+  {% else %}
+  <div id="fortschritt">
+    <div class="progress-head"><h3 class="progress-title">Ausbildungsfortschritt</h3></div>
+    <p class="muted none">Welche Ausbildungsmodule für QS1 und QS2 absolviert sind, welche noch fehlen und wie weit jede Stufe ist. feueron braucht dafür einen Moment.</p>
+    <a class="chip" href="/personen/{{ person_id }}/ausbildungsfortschritt{% if search_qs %}?{{ search_qs }}{% endif %}#ausbildungsfortschritt"
+       hx-get="/personen/{{ person_id }}/ausbildungsfortschritt" hx-target="#fortschritt" hx-swap="outerHTML"
+       hx-indicator="#fortschritt" hx-sync="this:drop">Ausbildungsfortschritt anzeigen</a>
+    <p class="loading loading-progress" role="status">Ausbildungsmodule werden geladen …</p>
+  </div>
+  {% endif %}
+</div>
+{% endmacro %}
+
+{% macro progress_card() %}
+<section class="card section" id="ausbildungen">
+  <h2>Ausbildungen</h2>
+  <p class="muted none">Aktuell keine Einträge.</p>
+  {{ progress_part() }}
+</section>
+{% endmacro %}
+
 <div id="abschnitte">
 {% if sections_notice %}
 <p class="alert alert-error" role="status">{{ sections_notice }}
   {% if retry %}<a class="btn-secondary" href="/personen/{{ person_id }}/abschnitte" hx-get="/personen/{{ person_id }}/abschnitte"
      hx-target="#abschnitte" hx-swap="outerHTML">Erneut laden</a>{% endif %}</p>
+{% if requested %}{{ progress_card() }}{% endif %}
 {% else %}
 
+{% set offered = sections.in_training or requested %}
+{% set own_card = offered and sections.progress_after != "ausbildungen" %}
+{% if own_card and not sections.progress_after %}{{ progress_card() }}{% endif %}
 {% for sec in sections.sections %}
 <section class="card section" id="{{ sec.anchor }}">
   <h2>{{ sec.title }} <span class="count" title="aktuell">{{ sec.current|length }}</span></h2>
@@ -54,7 +87,9 @@
     {{ entry_list(hidden) }}
   </details>
   {% endif %}
+  {% if offered and sec.anchor == "ausbildungen" %}{{ progress_part() }}{% endif %}
 </section>
+{% if own_card and sec.anchor == sections.progress_after %}{{ progress_card() }}{% endif %}
 {% endfor %}
 
 {% if sections.failed %}

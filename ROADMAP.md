@@ -6,7 +6,6 @@ admins) and [DEVELOPMENT.md](DEVELOPMENT.md) (technical); the changes of each ve
 
 ## Planned features
 
-- Persons: exports
 - Persons: reports
 - Tauglichkeiten: Einweisungsfahrten per vehicle. feueron's entries don't say which vehicle; the
   Dienstbericht could write the vehicle into a field of the Tauglichkeit (older entries would be
@@ -38,6 +37,8 @@ marked `UNVERIFIED`.
   such entries), and whether the report needs CSRFGuard's token (the app sends the request from inside
   feueron's Personen page, so it goes along either way)
 - The report "Tauglichkeiten Übersicht" with an account that has fewer rights
+- Ausbildungsfortschritt: the names and statuses of QS2 and of the old Truppmannausbildung Teil 1/2 and
+  Grundausbildung in the Ausbildungen tab (only QS1 was seen); `ausbildung.BASIC_TRAINING_*`
 - Tauglichkeit für alle: that the bulk change leaves the other fields of Ausbilder entries untouched
   (the app compares the entries before and after)
 

@@ -12,6 +12,9 @@
   --focus: #1565c0;
   --radius: 14px;
   --tap: 48px; /* minimum touch target */
+  --stage-bg: #ececf0;  /* a Qualifikationsstufe's block */
+  --bar-track: #dcdce1;
+  --bar-module: #6b6b73;
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   color-scheme: light dark;
 }
@@ -25,6 +28,9 @@
     --focus: #64b5f6;
     --accent-text: #ff8a80;
     --warn-text: #ef6c00;
+    --stage-bg: #2c2c33;
+    --bar-track: #3e3e46;
+    --bar-module: #c4c4cc;
   }
 }
 
@@ -153,12 +159,50 @@ html { scroll-behavior: smooth; scroll-padding-top: calc(120px + env(safe-area-i
         overflow-x: auto; padding: .5rem 0 .75rem; margin: 0 0 .25rem; background: var(--bg);
         scrollbar-width: none; -webkit-overflow-scrolling: touch; }
 .jump::-webkit-scrollbar { display: none; }
-.jump a { flex: none; display: inline-flex; align-items: center; min-height: 36px; padding: 0 .85rem;
+.jump a, .chip { flex: none; display: inline-flex; align-items: center; min-height: 36px; padding: 0 .85rem;
           border-radius: 999px; border: 1px solid var(--border); background: var(--surface);
           color: inherit; text-decoration: none; font-size: .9rem; white-space: nowrap; }
-.jump a:hover { border-color: var(--accent-text); }
+.jump a:hover, .chip:hover { border-color: var(--accent-text); }
 .jump-group { display: contents; }  /* the sections' links, added once they are loaded */
 #abschnitte.htmx-request .loading-sections { display: block; }  /* only while htmx loads them */
+#fortschritt.htmx-request .loading-progress { display: block; }
+#fortschritt.htmx-request .chip { opacity: .5; pointer-events: none; }
+#ausbildungsfortschritt .chip { margin-top: .5rem; }
+.progress-part { margin-top: .75rem; padding-top: .75rem; border-top: 1px solid var(--border); }
+/* the heading and, right of it, "Abgeschlossene anzeigen" (below it where the row is too narrow);
+   fully done stages only while it is ticked */
+.progress-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 1rem; }
+.toggle-done-label { margin-left: auto; font-size: .85rem; color: var(--accent-text); text-decoration: underline;
+  cursor: pointer; }
+.toggle-done:focus-visible ~ .progress-head .toggle-done-label { outline: 2px solid var(--focus); outline-offset: 2px; }
+.toggle-done:not(:checked) ~ .stage-done, .toggle-done:checked ~ .all-done,
+.toggle-done:not(:checked) ~ .progress-head .when-shown,
+.toggle-done:checked ~ .progress-head .when-hidden { display: none; }
+.progress-title { font-size: .8rem; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0; }
+/* a Qualifikationsstufe: a highlighted block; its modules below are smaller and indented */
+.stage-head { margin: .9rem 0 .35rem; padding: .6rem .75rem; border-radius: 10px; background: var(--stage-bg);
+  border-left: 4px solid var(--red); }
+.stage { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 1rem;
+  font-size: 1.1rem; margin: 0; }
+.stage-percent { font-size: 1rem; font-weight: 700; color: var(--accent-text); }
+/* progress bars drawn here, not by the browser: its track is too light next to grey in dark mode */
+.stage-bar, .module-bar { --fill: var(--red); display: block; width: 100%; appearance: none; border: 0;
+  border-radius: 999px; overflow: hidden; background: var(--bar-track); color: var(--fill); }
+.stage-bar::-webkit-progress-bar, .module-bar::-webkit-progress-bar { background: var(--bar-track); }
+.stage-bar::-webkit-progress-value, .module-bar::-webkit-progress-value { background: var(--fill); }
+.stage-bar::-moz-progress-bar, .module-bar::-moz-progress-bar { background: var(--fill); }
+.stage-bar { height: .75rem; margin: .4rem 0 .2rem; }
+.stage-count { margin: 0; color: var(--muted); font-size: .85rem; }
+.entries.modules, .modules-done { margin-left: .75rem; }
+.modules .entry { padding: .45rem 0; font-size: .9rem; }
+.modules .entry-head strong { font-weight: 600; }
+.module-bar { --fill: var(--bar-module); height: .4rem; margin: .3rem 0 .1rem; }
+.modules .missing { color: var(--warn-text); font-weight: 600; white-space: nowrap; }
+.modules .not-started .when { color: var(--muted); }
+.modules-done { list-style: none; margin-top: .25rem; margin-bottom: 0; padding: 0; font-size: .9rem; }
+.modules-done li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 1rem;
+  padding: .3rem 0; border-top: 1px solid var(--border); }
+.modules-done .when { color: var(--muted); font-size: .85rem; }
 .count { display: inline-block; min-width: 1.4em; padding: 0 .35em; border-radius: 999px; text-align: center;
          background: color-mix(in srgb, var(--text) 10%, transparent); color: var(--muted); letter-spacing: 0; }
 .entries { list-style: none; margin: 0; padding: 0; }

@@ -54,6 +54,7 @@ from .feueron.dienstbericht import (
     validate_draft,
 )
 from .feueron.persons import FILTER_VALUE_MAX, FilterOptions, PersonFilter
+from .feueron.sections import format_minutes
 from .feueron.tauglichkeiten import (
     SORT_NAME,
     VIEW_BY_KEY,
@@ -229,6 +230,7 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
               name="static")
     templates = Jinja2Templates(directory=BASE_DIR / "templates")
     templates.env.filters["date_de"] = lambda d: localtime.de_date(d) if isinstance(d, dt.date) else ""
+    templates.env.filters["minutes"] = lambda m: format_minutes(m) or "0 min"
     tauglichkeiten = tuple(Choice(value, label) for value, label in settings.tauglichkeiten)
     templates.env.globals.update(has_modules=has_modules, is_youth=is_youth,
                                  has_person_tauglichkeiten=has_person_tauglichkeiten,
@@ -551,6 +553,19 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
             ctx["sections_notice"], ctx["retry"] = "feueron ist gerade nicht erreichbar.", True
         return ctx
 
+    async def load_progress(session: AppSession, person_id: str) -> dict:
+        """The Ausbildungsfortschritt, or a notice in its place (retry: when trying again can help)."""
+        ctx: dict = {"progress": None, "progress_notice": None, "progress_retry": False}
+        try:
+            ctx["progress"] = await session.feueron.get_person_modules(person_id)
+        except NotFound:
+            ctx["progress_notice"] = "Diese Person gibt es nicht."
+        except AccessDenied:
+            ctx["progress_notice"] = "Du darfst die Ausbildungsmodule dieser Person in feueron nicht sehen."
+        except FeueronUnavailable:
+            ctx["progress_notice"], ctx["progress_retry"] = "feueron ist gerade nicht erreichbar.", True
+        return ctx
+
     @app.get("/personen/{person_id}")
     async def person_detail(request: Request, person_id: str, q: str | None = None) -> Response:
         """The master data at once; the sections follow (htmx), see person_sections."""
@@ -578,6 +593,24 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         # always 200: htmx swaps only successful answers, and a notice belongs on the page
         return render(request, "partials/person_sections.html", session=session, person_id=person_id,
                       **await load_sections(session, person_id))
+
+    @app.get("/personen/{person_id}/ausbildungsfortschritt")
+    async def person_progress(request: Request, person_id: str, q: str | None = None) -> Response:
+        """A trainee's Ausbildungsmodule (one slow request in feueron): only when asked for, as an
+        htmx partial in place of the button. Without JavaScript: the whole page with it."""
+        session = await current_session(request)
+        if not person_id.isdigit() or len(person_id) > 12:
+            return Response("Diese Person gibt es nicht.", status_code=404, media_type="text/plain")
+        if not request.headers.get("HX-Request"):
+            ctx, status = await load_person(session, person_id)
+            if ctx["person"] is not None:
+                ctx.update(await load_sections(session, person_id))
+                ctx.update(await load_progress(session, person_id))
+            back = search_qs(clean_query(q), filter_from(request.query_params))
+            return render(request, "person.html", status, session=session, search_qs=back,
+                          today=localtime.today(), lazy=False, **ctx)
+        return render(request, "partials/person_progress.html", session=session, person_id=person_id,
+                      **await load_progress(session, person_id))
 
     # --- Tauglichkeiten -----------------------------------------------------------
     VIEW_CHOICES = tuple((v.key, v.title) for v in VIEWS)

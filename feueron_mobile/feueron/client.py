@@ -31,6 +31,7 @@ from playwright.async_api import TimeoutError as PlaywrightTimeout
 from ..config import Settings
 from . import selectors as S
 from .api import api_get
+from .ausbildung import ModuleProgress, basic_levels, in_training, progress_from_json
 from .dienstbericht import (
     Member,
     ReportDraft,
@@ -86,6 +87,7 @@ class FeueronSession(Protocol):
     async def person_filter_options(self) -> FilterOptions: ...
     async def get_person(self, person_id: str) -> PersonDetail: ...
     async def get_person_sections(self, person_id: str) -> PersonSections: ...
+    async def get_person_modules(self, person_id: str) -> ModuleProgress: ...
     async def tauglichkeiten(self, feuerwehr: str = "") -> TauglichkeitenData: ...
     async def report_options(self) -> ReportOptions: ...
     async def report_abteilung(self, abteilung: str) -> tuple[tuple[Topic, ...], tuple[Member, ...]]: ...
@@ -235,6 +237,8 @@ class PlaywrightFeueronSession:
     async def _load_sections(self, person_id: str) -> PersonSections:
         limit = asyncio.Semaphore(S.API_PARALLEL)
 
+        raw: dict[str, Any] = {}  # the answers the Ausbildungsfortschritt is decided on
+
         async def fetch_section(defn: SectionDef) -> Section | str | None:
             async with limit:
                 try:
@@ -245,13 +249,51 @@ class PlaywrightFeueronSession:
                     return None  # not permitted for this user / tab not available
                 except FeueronUnavailable:
                     return defn.title
+            raw[defn.endpoint] = data
             return section_from_json(defn, data)
 
-        sections = await asyncio.gather(*(fetch_section(d) for d in SECTIONS))
+        loaded = await asyncio.gather(*(fetch_section(d) for d in SECTIONS))
+        sections = tuple(s for s in loaded if isinstance(s, Section) and s.entries)
+        abteilungen = next((s for s in loaded if isinstance(s, Section) and s.defn.endpoint == "abteilungen"), None)
+        training = (abteilungen is not None and "ausbildungen" in raw
+                    and in_training((e.title for e in abteilungen.current), raw["ausbildungen"]))
+        # the Ausbildungsfortschritt follows the Ausbildungen (or the last section before them)
+        before = {d.endpoint for d in SECTIONS[:[d.endpoint for d in SECTIONS].index("ausbildungen") + 1]}
+        after = [s.anchor for s in sections if s.defn.endpoint in before]
         return PersonSections(
-            sections=tuple(s for s in sections if isinstance(s, Section) and s.entries),
-            failed=tuple(s for s in sections if isinstance(s, str)),
+            sections=sections,
+            failed=tuple(s for s in loaded if isinstance(s, str)),
+            in_training=training,
+            progress_after=after[-1] if after else "",
         )
+
+    async def get_person_modules(self, person_id: str) -> ModuleProgress:
+        """The person's Ausbildungsmodule (one request; slow in feueron, so only when asked for)."""
+        if not person_id.isdigit():  # never put user input into an API path unchecked
+            raise NotFound()
+
+        ausbildungen = next(d for d in SECTIONS if d.endpoint == "ausbildungen")
+
+        async def passed_levels() -> set[int]:
+            """The levels passed; none when unreadable: a QS stage is then never shown as finished."""
+            try:
+                data = await self._api(S.API_PERSON_SECTION.format(id=person_id, endpoint=ausbildungen.endpoint),
+                                       ausbildungen.params or None)
+            except (AccessDenied, NotFound, FeueronUnavailable):
+                return set()
+            return basic_levels(data) or set()
+
+        async def load() -> ModuleProgress:
+            # the Ausbildungen alongside: fast, and they tell whether a QS stage is really finished
+            answers: list[Any] = list(await asyncio.gather(
+                self._api(S.API_PERSON_MODULES.format(id=person_id)), passed_levels(), return_exceptions=True))
+            for error in (SessionExpired, BaseException):  # the session's end first, whichever saw it
+                for answer in answers:
+                    if isinstance(answer, error):
+                        raise answer
+            modules, passed = answers
+            return progress_from_json(modules, passed)
+        return await self._person_cached("modules", person_id, load)
 
     async def tauglichkeiten(self, feuerwehr: str = "") -> TauglichkeitenData:
         """The Einsatzabteilung's people and feueron's report "Tauglichkeiten Übersicht" (one
