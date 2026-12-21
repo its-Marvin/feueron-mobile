@@ -19,7 +19,7 @@ from feueron_mobile.feueron import LoginFailed, PlaywrightFeueronGateway, Sessio
 from feueron_mobile.feueron.errors import AccessDenied, FeueronUnavailable, NotFound
 from feueron_mobile.feueron.persons import PersonFilter
 
-from .fakes import STAMMDATEN
+from .fakes import MODULES_JSON, STAMMDATEN
 
 ORGS = ["Achim, Stadt", "Musterstadt, FF", "Zeven, Stadt"]
 PEOPLE = [
@@ -56,6 +56,7 @@ class FakeFeueron(BaseHTTPRequestHandler):
     status_of: dict[str, int] = {}  # API path -> an error status to answer it with
     reports: list[dict] = []  # bodies of POST /api/person-reports (with the CSRF header seen)
     report_answer: tuple[int, str, bytes] | None = None  # (status, content type, body) instead of the CSV
+    extra_ausbildungen: list[dict] = []  # more Ausbildungen of person 2
 
     def log_message(self, *args):  # silence
         pass
@@ -121,6 +122,16 @@ class FakeFeueron(BaseHTTPRequestHandler):
             return self._json({}, 403)  # not permitted -> section silently omitted
         if path == "/feueron/api/personen/1/ausweise" and FakeFeueron.ausweise_fails:
             return self._json({}, 500)  # feueron error -> listed as not loaded
+        if path == "/feueron/api/personen/2/abteilungen":  # a trainee of the Einsatzabteilung
+            return self._json([{"id": "1", "abteilung": "Einsatzabteilung", "von": "2024-01-01", "bis": None},
+                               {"id": "2", "abteilung": "Jugendfeuerwehr", "von": "2018-01-01",
+                                "bis": "2023-12-31"}])
+        if path == "/feueron/api/personen/2/ausbildungen":
+            return self._json([{"id": "1", "status": "BESTANDEN", "lehrgang": {
+                "bezeichnung": "Sprechfunker Digitalfunk", "bezeichnungKurz": "SF-D",
+                "von": "2025-03-01", "bis": "2025-03-02"}}] + FakeFeueron.extra_ausbildungen)
+        if path == "/feueron/api/personen/2/ausbildungsmodule":
+            return self._json(MODULES_JSON)
         if path.startswith(("/feueron/api/personen/1/", "/feueron/api/personen/2/",
                             "/feueron/api/personen/3/")) and not path.endswith("/stammdaten"):
             return self._json([])
@@ -644,3 +655,60 @@ def test_a_report_too_large_stays_in_the_browser(fake_server, monkeypatch):
         await session.close()
 
     asyncio.run(_with_gateway(_settings(fake_server), run))
+
+
+def test_ausbildungsfortschritt_for_a_trainee_only_when_asked_for(fake_server):
+    FakeFeueron.api_calls.clear()
+    FakeFeueron.extra_ausbildungen = []
+
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        # a current member of the Einsatzabteilung without QS1/QS2/TM1/TM2/GA
+        parts = await session.get_person_sections("2")
+        assert parts.in_training is True
+        assert parts.progress_after == "ausbildungen"  # right after the Ausbildungen
+        assert not any("ausbildungsmodule" in c for c in FakeFeueron.api_calls)  # not before asked
+        progress = await session.get_person_modules("2")
+        assert [s.name for s in progress.stages][:2] == ["QS1 – Einsatzfähigkeit", "QS2 – Truppmitglied"]
+        assert sum("/personen/2/ausbildungsmodule" in c for c in FakeFeueron.api_calls) == 1
+        await session.get_person_modules("2")  # kept briefly, like the sections
+        assert sum("/personen/2/ausbildungsmodule" in c for c in FakeFeueron.api_calls) == 1
+        with pytest.raises(NotFound):
+            await session.get_person_modules("../context-info")
+        # person 1: no Einsatzabteilung among its (empty) Abteilungen
+        assert (await session.get_person_sections("1")).in_training is False
+        await session.close()
+
+    asyncio.run(_with_gateway(_settings(fake_server), run))
+    assert not any(".." in c for c in FakeFeueron.api_calls)
+
+
+def test_ausbildungsfortschritt_not_offered_after_both_levels(fake_server):
+    FakeFeueron.extra_ausbildungen = [{"id": "2", "status": "BESTANDEN", "lehrgang": {
+        "bezeichnung": "Truppmannausbildung Teil 1", "bezeichnungKurz": "TM1", "von": "2001-01-01",
+        "bis": "2001-02-01"}}]
+    level_2 = {"id": "3", "status": "BESTANDEN", "lehrgang": {
+        "bezeichnung": "Truppmannausbildung Teil 2", "bezeichnungKurz": "TM2", "von": "2002-01-01",
+        "bis": "2002-02-01"}}
+
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        assert (await session.get_person_sections("2")).in_training is True  # TM2 still missing
+        FakeFeueron.extra_ausbildungen.append(level_2)
+        session._person_cache.clear()
+        assert (await session.get_person_sections("2")).in_training is False
+        FakeFeueron.status_of = {"/feueron/api/personen/2/ausbildungen": 403}
+        session._person_cache.clear()
+        # the Ausbildungen can't be read: no button rather than a wrong one
+        assert (await session.get_person_sections("2")).in_training is False
+        FakeFeueron.status_of = {"/feueron/api/personen/2/ausbildungsmodule": 403}
+        from feueron_mobile.feueron import AccessDenied
+        with pytest.raises(AccessDenied):
+            await session.get_person_modules("2")
+        await session.close()
+
+    try:
+        asyncio.run(_with_gateway(_settings(fake_server), run))
+    finally:
+        FakeFeueron.extra_ausbildungen = []
+        FakeFeueron.status_of = {}

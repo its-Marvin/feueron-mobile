@@ -52,6 +52,11 @@ API_ORGANISATION_TREE = "/api/organisationen-tree"
 API_PERSON_STAMMDATEN = "/api/personen/{id}/stammdaten"
 #: One list per person tab; the endpoint names are in feueron/sections.py.
 API_PERSON_SECTION = "/api/personen/{id}/{endpoint}"
+#: A person's Ausbildungsmodule (verified 2026-12-21, attended): [{bezeichnung, status (ABSOLVIERT,
+#: IN_ARBEIT), statusErreichtAm, qualifikationsstufe: {name}, geforderteLerneinheiten{Theorie,Praxis,
+#: KatS}InMinuten, erbrachteLerneinheiten: [{art (THEORIE, PRAXIS, KATS), erbrachteDauerInMinuten, ...}]}].
+#: Only modules with at least one entry. Slow in feueron: loaded only when asked for.
+API_PERSON_MODULES = "/api/personen/{id}/ausbildungsmodule"
 #: Parallel API requests per person page (be gentle with feueron).
 API_PARALLEL = 6
 

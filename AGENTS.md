@@ -166,6 +166,23 @@ Requirements from the owner: **no Java**, tests and README required. Security is
   checkout mounted read-only) and a `propose` job that runs only git and gh. It dispatches Tests and Docker
   image on what it pushes, and never force-pushes over commits it didn't make.
 
+## Decisions (2026-12-21, Ausbildungsfortschritt, v1.3.0)
+
+- Person exports are dropped from the roadmap (owner).
+- A button "Ausbildungsfortschritt" on the person page for current members of the Einsatzabteilung while
+  one level is missing: (QS1, TM1, GA all missing) or (QS2, TM2, GA all missing) (owner). TM1/TM2/GA are
+  the old names, from before the Ausbildungsmodule; GA covers both levels. It loads feueron's slow module
+  list only when tapped.
+- Each stage shows a done percentage from the minutes: (required - open) / required (owner).
+- It sits in the Ausbildungen section (a section of its own only where the person has no Ausbildungen);
+  the stages are highlighted blocks, the modules below them smaller and indented (owner).
+- Stages with open modules come first, fully done ones (e.g. QS1) below them, hidden until "Abgeschlossene
+  anzeigen" (right of the heading) is tapped (owner). A checkbox and CSS, no JavaScript.
+- The overview groups the person's modules by Qualifikationsstufe (QS1, QS2, then e.g. Ergänzungsmodule):
+  open ones with minutes done/required per kind, done ones with their date. Only feueron's own data: no
+  module catalogue in the app and no further discovery for it (owner); modules without any entry are not
+  listed, and the page says so.
+
 ## Rules that must not break
 
 - Never store, log or echo feueron credentials. Never commit `.discovery/` (personal data).

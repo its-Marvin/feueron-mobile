@@ -204,7 +204,8 @@ def pair_key(client: str, user: str) -> str:
 
 
 #: Pages a login may lead back to. Only the app's own pages: no open redirect.
-_LOGIN_TARGETS = re.compile(r"/(?:personen(?:/\d{1,12})?|tauglichkeiten|dienstbericht/(?:neu|fortschritt))")
+_LOGIN_TARGETS = re.compile(r"/(?:personen(?:/\d{1,12}(?:/ausbildungsfortschritt)?)?|tauglichkeiten"
+                            r"|dienstbericht/(?:neu|fortschritt))")
 
 #: Query strings only where they hold a choice, never free text (no search terms, i.e. names, in
 #: the login URL): the parameters allowed per page, each once, with a short value of [a-z0-9].
