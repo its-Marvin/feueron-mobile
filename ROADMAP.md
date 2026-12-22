@@ -12,7 +12,6 @@ admins) and [DEVELOPMENT.md](DEVELOPMENT.md) (technical); the changes of each ve
   completed by hand in feueron), and the Tauglichkeiten page would then show one column per vehicle
 - Dienstbericht: roles Fahrzeugführer and Maschinist
 - Dienstbericht: list and edit your own reports
-- Dienstbericht for a higher-level login (Samtgemeinde instead of Ortsfeuerwehr)
 - Nebenbericht (Einsatzbericht)
 
 ## Open topics: verify against real feueron

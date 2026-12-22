@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "macros/report.html" import err, topic_field, persons_section, training_section %}
+{% from "macros/report.html" import err, topic_field, persons_section, training_section, vehicle_row, fire_vehicle_panels %}
 {% block scripts %}<script src="{{ static_url('js/report.js') }}" defer></script>{% endblock %}
 {% block title %}Dienstbericht – feueron mobil{% endblock %}
 {% block content %}
@@ -101,21 +101,14 @@
 
   <section class="card section stack">
     <h2>Fahrzeuge</h2>
-    {% if options.vehicles %}
+    {% if fire_vehicles %}
+    <p class="hint">Eine Feuerwehr öffnen, um ihre Fahrzeuge zu laden.</p>
+    {{ fire_vehicle_panels(fire_vehicles, values, chosen, errors) }}
+    {{ err(errors, "fahrzeug") }}
+    <p class="hint">Ausrücken und Ankunft übernimmt feueron aus Beginn und Ende.</p>
+    {% elif options.vehicles %}
     <ul class="vehicles">
-      {% for v in options.vehicles %}
-      <li>
-        <label class="check">
-          <input type="checkbox" name="fahrzeug" value="{{ v.value }}" {% if v.value in chosen.get("fahrzeug", ()) %}checked{% endif %}>
-          <span>{{ v.label }}</span>
-        </label>
-        <label class="km">km
-          <input type="text" name="km_{{ v.value }}" inputmode="numeric" maxlength="5"
-                 value="{{ values.get('km_' ~ v.value, '') }}" aria-label="Gefahrene Kilometer {{ v.label }}">
-        </label>
-        {{ err(errors, "km_" ~ v.value) }}
-      </li>
-      {% endfor %}
+      {% for v in options.vehicles %}{{ vehicle_row(v, values, chosen, errors) }}{% endfor %}
     </ul>
     {{ err(errors, "fahrzeug") }}
     <p class="hint">Ausrücken und Ankunft übernimmt feueron aus Beginn und Ende.</p>
@@ -124,7 +117,7 @@
     {% endif %}
   </section>
 
-  {{ persons_section(members, abteilung, options, staff_group, extra_groups, roles, values, chosen, errors) }}
+  {{ persons_section(members, abteilung, options, staff_group, extra_groups, roles, values, chosen, errors, fire_people=fire_people) }}
 
   <section class="card section stack">
     <h2>Bericht</h2>

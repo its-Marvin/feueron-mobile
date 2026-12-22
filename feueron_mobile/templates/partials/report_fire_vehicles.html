@@ -1,0 +1,4 @@
+{# One Feuerwehr's vehicles, in place of its loading line (htmx). #}
+{% from "macros/report.html" import fire_vehicles_body, fire_load %}
+{% if fire_notice %}{{ fire_load("fahrzeuge", fwk, notice=fire_notice) }}
+{% else %}{{ fire_vehicles_body(fwk, vehicles, values, chosen, errors) }}{% endif %}

@@ -166,6 +166,29 @@ def vehicles_from_json(data: Any) -> tuple[Choice, ...]:
     return tuple(sorted(out, key=lambda c: c.label.casefold()))
 
 
+def feuerwehren_from_tree(data: Any) -> tuple[Choice, ...]:
+    """The Feuerwehren of the pickers' chooser tree: every node with a search value of its own
+    (a fwk without "*", which stands for all below it), level by level in feueron's order, so the
+    Ortsfeuerwehren come before groups such as "Übergeordnete Einheiten". Unreadable: none."""
+    out: dict[str, Choice] = {}
+    level = data if isinstance(data, list) else []
+    while level:
+        below: list[Any] = []
+        for node in level:
+            if not isinstance(node, dict):
+                continue
+            value = node.get("value")
+            if isinstance(value, dict):
+                fwk, caption = _text(value.get("fwk")), _text(value.get("caption"))
+                if fwk and caption and "*" not in fwk and fwk.isalnum() and len(fwk) <= 30:
+                    out.setdefault(fwk, Choice(fwk, caption))
+            items = node.get("items")
+            if isinstance(items, list):
+                below.extend(items)
+        level = below
+    return tuple(out.values())
+
+
 def places_from_json(data: Any) -> tuple[Choice, ...]:
     """Rows of the address picker: {name1, fwk: {label}, id}."""
     out = []

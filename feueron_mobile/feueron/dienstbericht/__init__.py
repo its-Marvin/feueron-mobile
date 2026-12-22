@@ -64,6 +64,7 @@ from .parsing import (
     entries_from_grid,
     entry_ids_by_label,
     entry_is_done,
+    feuerwehren_from_tree,
     first_entries,
     grid_times,
     members_from_json,
@@ -83,6 +84,7 @@ from .validation import (
 )
 
 __all__ = [
+    "feuerwehren_from_tree",
     "AsEntry",
     "Choice",
     "DEFAULT_LERNEINHEITEN",

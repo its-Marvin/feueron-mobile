@@ -113,6 +113,20 @@ PICK_PERSONS_PARAMS = {"id": "selectionIds", "idProperty": "id", "multiselect": 
 PICK_VEHICLES = "/simple-prStamm-search.do"
 PICK_VEHICLES_PARAMS = {"id": "selectionIds", "idProperty": "id", "multiselect": "true",
                         "modul": "600"}  # + fwk; form defaults: only vehicles in service
+#: A picker searches one Feuerwehr: its form's hidden field "fwk", preset from the URL's "fwk"
+#: (the report's). For a Samtgemeinde login that is the Samtgemeinde's own unit, which has no
+#: vehicles and no people; the user picks an Ortsfeuerwehr in the Feuerwehr chooser, which only
+#: sets that field before "do_search" (verified 2026-12-22, attended, Samtgemeinde login).
+PICK_FWK = "fwk"
+#: The pickers' Feuerwehr chooser (verified 2026-12-22): a popup page, then its tree as JSON
+#: [{id: "rootNode", items: [{label, value: {caption, fwk}, items: [...]}]}]: the login's
+#: organisation with its Ortsfeuerwehren, its own unit and groups such as "Übergeordnete Einheiten".
+#: A node whose fwk holds "*" stands for all below it (UNVERIFIED as a search value; not used).
+FWK_CHOOSER = "/fwkedit.do"
+FWK_CHOOSER_PARAMS = {"mode": "display", "id": "fwk", "fwkNameId": "fwkName"}  # + fwk
+FWK_TREE_PARAMS = {"onlyFW": "", "completeTree": "", "completeTreeOrganisation": "",
+                   "organisationTreeMode": "", "moduleIsWs": "", "rootFwk": "",
+                   "filterslength": "0", "pagenum": "0", "pagesize": "20"}  # + fwk
 PICK_PLACES = "/simple-adr-search.do"
 PICK_PLACES_PARAMS = {"id": "adressId", "idProperty": "id"}
 PICK_LIST_PARAMS = {"submitName": "listdata.data", "recordListModel": "recordListModel",

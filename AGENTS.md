@@ -193,6 +193,13 @@ Requirements from the owner: **no Java**, tests and README required. Security is
   the catalogue's total. A level passed lists only what was entered. Ergänzungsmodule stay as feueron
   lists them (only those with an entry), and the page says so.
 
+## Decisions (2026-12-22, Dienstbericht with a Samtgemeinde login)
+
+- feueron's pickers search one Feuerwehr; for a Samtgemeinde login that is its own unit, which has no vehicles
+  or people. With more than one Feuerwehr in the pickers' chooser, the form shows each Feuerwehr's name with its
+  vehicles / people below, folded by default and loaded when opened, for the speed of the whole form (owner).
+- Only one Feuerwehr (nothing below): no names, everything loads directly, as before (owner).
+
 ## Rules that must not break
 
 - Never store, log or echo feueron credentials. Never commit `.discovery/` (personal data).

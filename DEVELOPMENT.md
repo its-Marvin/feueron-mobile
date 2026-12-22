@@ -59,6 +59,8 @@ The routes only talk to the `FeueronGateway`/`FeueronSession` protocols, so test
 | GET | `/dienstbericht/neu` | Report form; choices come from feueron (cached 10 min per session). With the draft marker cookie (`fm_entwurf=1`, set by `report.js`) a small loading page instead, which sends the draft to `/dienstbericht/entwurf`; `?ohne_entwurf=1` skips it |
 | GET | `/dienstbericht/abteilung?abteilung=` | htmx partial: Dienstart/Thema and people of one Abteilung (people via `hx-swap-oob`) |
 | GET | `/dienstbericht/weitere?abteilung=&weitere=` | htmx partial: people of another Abteilung to add (appended; carries a hidden `weitere_abteilung`) |
+| GET | `/dienstbericht/feuerwehr/personen?fwk=&fuer=&abteilung=` | htmx partial (several Feuerwehren): the people of Abteilung `fuer` in one Feuerwehr, when its group is opened (carries a hidden `geladen` = `<fwk>\|<Abteilung>`; the groups loaded before come along, so nobody is offered twice) |
+| GET | `/dienstbericht/feuerwehr/fahrzeuge?fwk=` | htmx partial (several Feuerwehren): one Feuerwehr's vehicles (carries a hidden `fahrzeuge_geladen`) |
 | POST | `/dienstbericht` | Session CSRF token + one-time form token; starts entering the report into feueron in the background, redirects to the progress page |
 | POST | `/dienstbericht/entwurf` | Session CSRF token; the form again, filled in with a draft kept on the device (sent by `report.js` after a new login). Sends nothing to feueron |
 | GET | a POST-only address (`/dienstbericht`, `/dienstbericht/entwurf`, `/logout`) | Opened as a page (reload, old tab): 303 to the form's page (`FORM_PAGES`) or `/`, which leads through the login when needed. Other wrong methods: plain 405 |
@@ -341,6 +343,17 @@ Choices come from the same pages and from feueron's pickers (`simple-*-search.do
 `?submitName=listdata.data`) and the Dienstart/Thema popup `kombimenu.do`, which depends on the Abteilung.
 People come from the person picker filtered by `abt` (Abteilung) or, for JF/KF's Ausbilder and Betreuer, by
 `gruppe` (Zug/Gruppe "JFW und Betreuer/innen" / "KFW und Betreuer/innen").
+A picker searches one Feuerwehr, its form's hidden `fwk` (preset from the report's). For a login with
+Ortsfeuerwehren below it (a Samtgemeinde) that is its own unit, without vehicles or people. The report
+choices therefore also read the pickers' Feuerwehr chooser (`fwkedit.do`, a tree; nodes with `*` in their
+fwk stand for all below and are left out). More than one Feuerwehr (`ReportOptions.per_feuerwehr`): the form
+shows one folded `<details>` per Feuerwehr for vehicles and for people (per Abteilung, also for added
+Abteilungen), loaded when opened (`hx-trigger="toggle once from:closest details"`), the search sent with
+that Feuerwehr's fwk as the chooser sets it (`report_members`, `report_vehicles`, `report_gruppe(…, fwk)`;
+only a fwk the chooser offered). The loaded groups go along with the form (`geladen`,
+`fahrzeuge_geladen`), so a draft or a corrected form has them again and the report is checked against
+them. One Feuerwehr: the form as before. The wizard adds vehicles and people by id, whatever their
+Feuerwehr (feueron took a person of an Ortsfeuerwehr on a Samtgemeinde report, 2026-12-22).
 
 ## Verified against real feueron
 
@@ -361,6 +374,8 @@ feueron (attended sessions, owner's account) and what is only assumed (`UNVERIFI
 - Tauglichkeit für alle, and AGT Übung as a person's own Tauglichkeit (2026-12-15)
 - A person's Ausbildungsmodule (`/api/personen/{id}/ausbildungsmodule`) and QS1's name in the Ausbildungen
   ("Qualifikationsstufe Einsatzfähigkeit", `QS1`) (2026-12-21)
+- The pickers' Feuerwehr chooser (`fwkedit.do`) and searching an Ortsfeuerwehr with a Samtgemeinde login
+  (2026-12-22)
 
 ## Adding a feueron feature
 

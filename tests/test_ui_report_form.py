@@ -179,3 +179,43 @@ def test_draft_needing_corrections_is_not_marked(served):
             await browser.close()
 
     asyncio.run(run())
+
+
+def test_feuerwehren_load_when_opened(served):
+    # a Samtgemeinde login: one folded group per Feuerwehr, loaded once on opening; the people
+    # chosen there count, and nobody is offered twice
+    url, gateway = served
+    gateway.next_feuerwehren = True
+
+    async def run():
+        async with async_playwright() as p:
+            browser, page, errors = await _open_form(p, url)
+            fake = gateway.sessions[-1]
+            asked: list[str] = []
+            page.on("request", lambda r: asked.append(r.url) if "/dienstbericht/feuerwehr/" in r.url else None)
+            people = page.locator("#personen details.fire-group")
+            assert await people.count() == 3 and fake.fire_loads == []
+            await people.nth(0).locator("summary").click()
+            await page.wait_for_selector("#personen input[name=person][value='61']")
+            assert fake.fire_loads == [("personen", "DEF0001A")]
+            await page.check("input[name=person][value='61']")
+            assert await page.text_content("#personen-gewaehlt") == "1 ausgewählt"
+            # Südheim: Erika is already on the form (Nordheim), so only Sven
+            await people.nth(1).locator("summary").click()
+            await page.wait_for_selector("#personen input[name=person][value='71']")
+            assert await page.locator("#personen input[name=person][value='12']").count() == 1
+            # closing and opening again doesn't load again
+            await people.nth(0).locator("summary").click()
+            await people.nth(0).locator("summary").click()
+            assert sum("personen?fwk=DEF0001A" in u for u in asked) == 1
+            vehicles = page.locator("details.fire-group:has(.fire-load[hx-get*='fahrzeuge'])")
+            await vehicles.nth(0).locator("summary").click()
+            await page.wait_for_selector("input[name=fahrzeug][value='601']")
+            # typing a name opens a loaded group that has it
+            await people.nth(0).locator("summary").click()  # close Nordheim
+            await page.fill("#personen-filter", "nora")
+            assert await people.nth(0).get_attribute("open") is not None
+            assert errors == []
+            await browser.close()
+
+    asyncio.run(run())
