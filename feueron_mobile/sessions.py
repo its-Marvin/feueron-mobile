@@ -36,6 +36,8 @@ class JobForm(TypedDict):
     chosen: dict[str, set[str]]
     abteilung: str
     extra: list[str]
+    loaded: list[str]  # the Feuerwehr groups loaded (several Feuerwehren only)
+    vehicles_loaded: list[str]
 
 
 @dataclass

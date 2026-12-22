@@ -147,6 +147,9 @@
       var name = fold(label ? label.textContent : "");
       var match = words.every(function (w) { return name.indexOf(w) !== -1; });
       row.hidden = !(match || (box && box.checked));
+      // several Feuerwehren: a loaded group with a match opens
+      var group = row.closest("details.fire-group");
+      if (group && words.length && match) group.open = true;
     });
   }
 

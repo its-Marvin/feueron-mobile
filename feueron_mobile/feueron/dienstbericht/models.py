@@ -188,6 +188,16 @@ class ReportOptions:
     vehicles: tuple[Choice, ...] = ()
     places: tuple[Choice, ...] = ()
     verfasser: str = ""
+    #: The Feuerwehren the pickers can search (value: fwk), from feueron's chooser. More than
+    #: one (a Samtgemeinde login): vehicles and people are loaded per Feuerwehr when asked for.
+    feuerwehren: tuple[Choice, ...] = ()
+
+    @property
+    def per_feuerwehr(self) -> bool:
+        return len(self.feuerwehren) > 1
+
+    def feuerwehr(self, fwk: str) -> Choice | None:
+        return next((f for f in self.feuerwehren if f.value == fwk), None)
 
     @property
     def report_abteilungen(self) -> tuple[Choice, ...]:

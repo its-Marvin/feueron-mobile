@@ -33,11 +33,13 @@ from . import selectors as S
 from .api import api_get
 from .ausbildung import ModuleProgress, basic_levels, in_training, progress_from_json
 from .dienstbericht import (
+    Choice,
     Member,
     ReportDraft,
     ReportOptions,
     ReportResult,
     Topic,
+    feuerwehren_from_tree,
     members_from_json,
     options_from_new_form,
     places_from_json,
@@ -91,7 +93,9 @@ class FeueronSession(Protocol):
     async def tauglichkeiten(self, feuerwehr: str = "") -> TauglichkeitenData: ...
     async def report_options(self) -> ReportOptions: ...
     async def report_abteilung(self, abteilung: str) -> tuple[tuple[Topic, ...], tuple[Member, ...]]: ...
-    async def report_gruppe(self, gruppe: str) -> tuple[Member, ...]: ...
+    async def report_gruppe(self, gruppe: str, fwk: str = "") -> tuple[Member, ...]: ...
+    async def report_members(self, abteilung: str, fwk: str) -> tuple[Member, ...]: ...
+    async def report_vehicles(self, fwk: str) -> tuple[Choice, ...]: ...
     async def create_report(self, draft: ReportDraft,
                             progress: Progress | None = None) -> ReportResult: ...
     async def close(self) -> None: ...
@@ -370,34 +374,84 @@ class PlaywrightFeueronSession:
             options = options_from_new_form(await p.content())
             if options is None:
                 raise AccessDenied()
-            vehicles = await p.pick(S.PICK_VEHICLES, {**S.PICK_VEHICLES_PARAMS, "fwk": options.fwk}, {})
+            feuerwehren = await self._feuerwehren(p, options.fwk)
+            vehicles: Any = []
+            if len(feuerwehren) <= 1:  # one Feuerwehr: its vehicles at once, as the form shows them
+                vehicles = await p.pick(S.PICK_VEHICLES, {**S.PICK_VEHICLES_PARAMS, "fwk": options.fwk}, {})
             places = await p.pick(S.PICK_PLACES, S.PICK_PLACES_PARAMS, {})
             return dataclasses.replace(
-                options, vehicles=vehicles_from_json(vehicles),
+                options, vehicles=vehicles_from_json(vehicles), feuerwehren=feuerwehren,
                 places=places_from_json(places), verfasser=self._user_name)
         return await self._cached("options", lambda: self._with_page(work))
 
+    @staticmethod
+    async def _feuerwehren(p: FeueronPages, fwk: str) -> tuple[Choice, ...]:
+        """The Feuerwehren the pickers can search (their chooser's tree). A login without the
+        chooser: none, and the form searches the report's own unit, as before. feueron not
+        answering is not that: it goes up (nothing is cached, the user is told)."""
+        try:
+            await p.goto(S.FWK_CHOOSER, {**S.FWK_CHOOSER_PARAMS, "fwk": fwk})
+            return feuerwehren_from_tree(await p.api(S.FWK_CHOOSER, {**S.FWK_TREE_PARAMS, "fwk": fwk}))
+        except (AccessDenied, NotFound):
+            return ()
+
+    async def _fwk(self, fwk: str) -> tuple[ReportOptions, str]:
+        """The options and the Feuerwehr to search: one the chooser offers, else the report's."""
+        options = await self.report_options()
+        if fwk and options.feuerwehr(fwk) is None:
+            raise NotFound()  # never search a Feuerwehr feueron did not offer
+        return options, fwk or options.fwk
+
     async def report_abteilung(self, abteilung: str) -> tuple[tuple[Topic, ...], tuple[Member, ...]]:
-        """Dienstart/Thema pairs and members of one Abteilung (the caller validates the name)."""
+        """Dienstart/Thema pairs and members of one Abteilung (the caller validates the name).
+        With several Feuerwehren no members: they come per Feuerwehr (report_members)."""
         options = await self.report_options()
 
         async def work(p: FeueronPages) -> tuple[tuple[Topic, ...], tuple[Member, ...]]:
             await p.goto(S.DBU_THEMEN, {**S.DBU_THEMEN_PARAMS, "abteilung": abteilung})
             topics = topics_from_menu(await p.content())
+            if options.per_feuerwehr:
+                return topics, ()
             members = await p.pick(S.PICK_PERSONS, {**S.PICK_PERSONS_PARAMS, "fwk": options.fwk},
                                    {"abt": abteilung})
             return topics, members_from_json(members)
         return await self._cached("abteilung:" + abteilung, lambda: self._with_page(work))
 
-    async def report_gruppe(self, gruppe: str) -> tuple[Member, ...]:
-        """Members of one Zug/Gruppe, from any Abteilung (the caller passes a known name)."""
-        options = await self.report_options()
+    async def report_gruppe(self, gruppe: str, fwk: str = "") -> tuple[Member, ...]:
+        """Members of one Zug/Gruppe, from any Abteilung (the caller passes a known name); of one
+        of the chooser's Feuerwehren if given."""
+        options, search = await self._fwk(fwk)
+        fields = {"abt": "", "gruppe": gruppe, **({S.PICK_FWK: search} if fwk else {})}
 
         async def work(p: FeueronPages) -> tuple[Member, ...]:
-            members = await p.pick(S.PICK_PERSONS, {**S.PICK_PERSONS_PARAMS, "fwk": options.fwk},
-                                   {"abt": "", "gruppe": gruppe})
+            members = await p.pick(S.PICK_PERSONS, {**S.PICK_PERSONS_PARAMS, "fwk": search}, fields)
             return members_from_json(members)
-        return await self._cached("gruppe:" + gruppe, lambda: self._with_page(work))
+        return await self._cached(f"gruppe:{fwk}:{gruppe}", lambda: self._with_page(work))
+
+    async def report_members(self, abteilung: str, fwk: str) -> tuple[Member, ...]:
+        """Members of one Abteilung in one of the chooser's Feuerwehren (the caller passes a
+        known Abteilung): the search with that Feuerwehr, as its chooser sets it."""
+        if not fwk:
+            raise NotFound()
+        _, search = await self._fwk(fwk)
+
+        async def work(p: FeueronPages) -> tuple[Member, ...]:
+            members = await p.pick(S.PICK_PERSONS, {**S.PICK_PERSONS_PARAMS, "fwk": search},
+                                   {"abt": abteilung, S.PICK_FWK: search})
+            return members_from_json(members)
+        return await self._cached(f"personen:{fwk}:{abteilung}", lambda: self._with_page(work))
+
+    async def report_vehicles(self, fwk: str) -> tuple[Choice, ...]:
+        """The vehicles of one of the chooser's Feuerwehren."""
+        if not fwk:
+            raise NotFound()
+        _, search = await self._fwk(fwk)
+
+        async def work(p: FeueronPages) -> tuple[Choice, ...]:
+            vehicles = await p.pick(S.PICK_VEHICLES, {**S.PICK_VEHICLES_PARAMS, "fwk": search},
+                                    {S.PICK_FWK: search})
+            return vehicles_from_json(vehicles)
+        return await self._cached("fahrzeuge:" + fwk, lambda: self._with_page(work))
 
     async def create_report(self, draft: ReportDraft,
                             progress: Progress | None = None) -> ReportResult:

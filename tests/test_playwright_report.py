@@ -27,7 +27,7 @@ from feueron_mobile.feueron.dienstbericht import (
     Topic,
     VehicleUse,
 )
-from feueron_mobile.feueron.errors import FeueronUnavailable, ReportNotSaved
+from feueron_mobile.feueron.errors import FeueronUnavailable, NotFound, ReportNotSaved
 
 from .test_playwright_client import FakeFeueron, _settings, _with_gateway
 
@@ -82,6 +82,9 @@ class W:
         cls.page_rows = 0  # > 0: the grids send this many rows per page ("pagenum")
         cls.grid_broken = False  # True: the Personen grid answers 500
         cls.pick_missing = ""  # a picker page whose list answers 404
+        cls.samtgemeinde = False  # True: the chooser offers Ortsfeuerwehren; only "DEF0001A" has people/vehicles
+        cls.pick_fwk = ""  # the Feuerwehr of the last picker search (its form's "fwk")
+        cls.tree_fails = 0  # the chooser's tree answers 500 this many times
 
 
 def _read_row(label: str, *values: str) -> str:
@@ -244,10 +247,26 @@ class FakeDienstbuch(FakeFeueron):
             return self._html("<table><tr onClick=\"select('','')\"></tr>"
                               "<tr onClick=\"select('%C3%9Cbungsdienst','Modulare Grundlagenausbildung')\"></tr>"
                               "</table>")
+        if name == "fwkedit.do":  # the pickers' Feuerwehr chooser: a popup, then its tree
+            if "filterslength" not in q:
+                return self._html("<html><body>Auswahl der Organisation</body></html>")
+            if W.tree_fails:
+                W.tree_fails -= 1
+                return self._json({}, 500)
+            own = {"label": "Musterdorf, OF", "value": {"caption": "Musterdorf, OF", "fwk": "DEF0001"}}
+            if W.samtgemeinde:
+                own = {"label": "«Musterdorf, SG»", "value": {"caption": "«Musterdorf, SG»", "fwk": "DEF000*****"},
+                       "items": [{"label": "«Übergeordnete Einheiten»", "value": {"caption": "x", "fwk": "DEF000U****"},
+                                  "items": [{"label": "ELW", "value": {"caption": "üE-ELW", "fwk": "DEF000U1"}}]},
+                                 {"label": "Nordheim, OF", "value": {"caption": "Nordheim, OF", "fwk": "DEF0001A"}},
+                                 {"label": "Musterdorf, SG", "value": {"caption": "Musterdorf, SG", "fwk": "DEF0001"}}]}
+            return self._json([{"id": "rootNode", "label": "Auswahl der Organisation", "value": {}, "items": [own]}])
         if name in ("simple-pv-search.do", "simple-prStamm-search.do", "simple-adr-search.do"):
             if q.get("submitName") == "listdata.data":
                 if name == W.pick_missing:
                     return self._json({}, 404)
+                if W.samtgemeinde and name != "simple-adr-search.do" and W.pick_fwk != "DEF0001A":
+                    return self._json({"totalrows": 0, "rows": []})  # the Samtgemeinde's own unit
                 if name == "simple-pv-search.do":
                     rows = [{"nachname": n, "vorname": v, "geburt": "2000-01-01 00:00:00", "id": pid}
                             for pid, (n, v, abt) in PEOPLE.items()
@@ -257,7 +276,9 @@ class FakeDienstbuch(FakeFeueron):
                 else:
                     rows = [{"name1": "Feuerwehrhaus Musterdorf", "fwk": {"label": "Musterdorf, OF"}, "id": "900"}]
                 return self._json({"totalrows": len(rows), "rows": rows})
-            return self._html(_form(name, _select("abt", [""])))
+            # like feueron: the search form's Feuerwehr comes from the address
+            fwk = html.escape(q.get("fwk", ""))
+            return self._html(_form(name, _select("abt", [""]) + f'<input type="hidden" name="fwk" value="{fwk}">'))
         return self._html("<html><body>unbekannt</body></html>", 404)
 
     def do_POST(self):
@@ -352,6 +373,8 @@ class FakeDienstbuch(FakeFeueron):
             return self._as_page()
         if name == "ea-standard-Dbu-Abschluss.do":
             return self._redirect("/feueron/ea-standard-Dbu-Abschluss.do")
+        if name in ("simple-pv-search.do", "simple-prStamm-search.do") and sub == "do_search":
+            W.pick_fwk = form.get("fwk", "")
         if name == "simple-pv-search.do" and sub == "do_search":
             W.abt_filter = form.get("abt", "")
             W.gruppe_filter = form.get("gruppe", "")
@@ -412,6 +435,71 @@ def test_report_choices_are_read_from_feueron(wizard):
         await session.report_abteilung("Jugendfeuerwehr")
         assert len(W.gets) == count
         assert session._page.url == "about:blank"  # feueron's pages are left again
+        await session.close()
+
+    asyncio.run(_with_gateway(_settings(wizard), run))
+
+
+def test_a_samtgemeinde_login_searches_each_feuerwehr_when_asked(wizard):
+    W.samtgemeinde = True
+
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        options = await session.report_options()
+        # the chooser's Feuerwehren, the Ortsfeuerwehren first; not the "*" groups
+        assert [(f.value, f.label) for f in options.feuerwehren] == [
+            ("DEF0001A", "Nordheim, OF"), ("DEF0001", "Musterdorf, SG"), ("DEF000U1", "üE-ELW")]
+        assert options.per_feuerwehr and options.vehicles == ()
+        assert not any(n == "simple-prStamm-search.do" for n, _, _ in W.posts)  # none loaded yet
+        topics, members = await session.report_abteilung("Einsatzabteilung FF")
+        assert topics and members == ()  # people come per Feuerwehr
+        assert not any(n == "simple-pv-search.do" for n, _, _ in W.posts)
+        # a Feuerwehr: its search sends its fwk, as feueron's chooser sets it
+        people = await session.report_members("Einsatzabteilung FF", "DEF0001A")
+        assert sorted(m.name for m in people) == ["Erika Musterfrau", "Max Mustermann"]
+        search = _post("simple-pv-search.do", "do_search")
+        assert (search["fwk"], search["abt"]) == ("DEF0001A", "Einsatzabteilung FF")
+        assert any("simple-pv-search.do?" in g and "fwk=DEF0001A" in g for g in W.gets)
+        vehicles = await session.report_vehicles("DEF0001A")
+        assert [v.label for v in vehicles] == ["MD_HLF - 14-44-1", "MD_MTW - 14-17-1"]
+        assert _post("simple-prStamm-search.do", "do_search")["fwk"] == "DEF0001A"
+        assert await session.report_vehicles("DEF0001") == ()  # the Samtgemeinde's own unit
+        staff = await session.report_gruppe("JFW und Betreuer/innen", "DEF0001A")
+        assert [m.name for m in staff] == ["Lena Jung", "Max Mustermann"]
+        # never a Feuerwehr the chooser did not offer
+        for bad in ("DEF0002", "DEF000*****", ""):
+            with pytest.raises(NotFound):
+                await session.report_vehicles(bad)
+            with pytest.raises(NotFound):
+                await session.report_members("Einsatzabteilung FF", bad)
+        await session.close()
+
+    asyncio.run(_with_gateway(_settings(wizard), run))
+
+
+def test_a_failed_chooser_is_not_taken_for_one_feuerwehr(wizard):
+    # feueron not answering must not give a Samtgemeinde the empty form for the cache's 10 minutes
+    W.samtgemeinde = True
+    W.tree_fails = 1
+
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        with pytest.raises(FeueronUnavailable):
+            await session.report_options()
+        options = await session.report_options()  # nothing was kept: read again
+        assert options.per_feuerwehr and len(options.feuerwehren) == 3
+        await session.close()
+
+    asyncio.run(_with_gateway(_settings(wizard), run))
+
+
+def test_one_feuerwehr_loads_as_before(wizard):
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        options = await session.report_options()
+        assert [f.value for f in options.feuerwehren] == ["DEF0001"] and not options.per_feuerwehr
+        assert len(options.vehicles) == 2
+        assert any("fwkedit.do" in g for g in W.gets)
         await session.close()
 
     asyncio.run(_with_gateway(_settings(wizard), run))

@@ -40,12 +40,103 @@
 </li>
 {% endmacro %}
 
-{% macro extra_group(group, roles, values, chosen, errors, loaded=True) %}
+{# Several Feuerwehren (a Samtgemeinde login): one folded group per Feuerwehr, loaded when opened.
+   A loaded group carries a hidden field, so the form (and its draft) knows which it has. #}
+{% macro fire_url(kind, fwk, abt="") -%}
+/dienstbericht/feuerwehr/{{ kind }}?fwk={{ fwk|urlencode }}{% if abt %}&amp;fuer={{ abt|urlencode }}{% endif %}
+{%- endmacro %}
+
+{# One group loads after the other (hx-sync): a request collects the groups already loaded when it
+   starts, so nobody is offered twice. No "once": a loaded group replaces this element, and after a
+   lost answer opening the group again tries again. #}
+{% macro fire_load(kind, fwk, abt="", notice=None) %}
+{% set include = "[name='abteilung'], [name='weitere_abteilung'], [name='geladen']" if kind == "personen" else "this" %}
+{% if notice %}
+<div class="fire-load">
+  <p class="alert alert-error" role="status">{{ notice }}
+    <button type="button" class="btn-secondary" hx-get="{{ fire_url(kind, fwk, abt) }}" hx-include="{{ include }}"
+            hx-target="closest .fire-load" hx-swap="outerHTML" hx-sync="closest section:queue all">Erneut laden</button></p>
+</div>
+{% else %}
+<div class="fire-load" hx-get="{{ fire_url(kind, fwk, abt) }}" hx-trigger="toggle from:closest details"
+     hx-sync="closest section:queue all" hx-include="{{ include }}" hx-swap="outerHTML">
+  <p class="muted loading-fire" role="status">{{ "Personen" if kind == "personen" else "Fahrzeuge" }} werden geladen …</p>
+</div>
+{% endif %}
+{% endmacro %}
+
+{% macro fire_people_body(fwk, abt, people, roles, values, chosen, errors) %}
+<div class="fire-body">
+  <input type="hidden" name="geladen" value="{{ fwk }}|{{ abt }}">
+  {% if people %}
+  <ul class="people">
+    {% for m in people %}{{ person_row(m, roles, values, chosen, errors) }}{% endfor %}
+  </ul>
+  {% else %}
+  <p class="muted none">Hier niemand aus dieser Abteilung.</p>
+  {% endif %}
+</div>
+{% endmacro %}
+
+{% macro fire_people_panels(panels, abt, roles, values, chosen, errors) %}
+<div class="fire-groups">
+  {% for fw, people in panels %}
+  <details class="fire-group" {% if people is not none %}open{% endif %}>
+    <summary>{{ fw.label }}</summary>
+    {% if people is not none %}{{ fire_people_body(fw.value, abt, people, roles, values, chosen, errors) }}
+    {% else %}{{ fire_load("personen", fw.value, abt) }}{% endif %}
+  </details>
+  {% endfor %}
+</div>
+{% endmacro %}
+
+{% macro vehicle_row(v, values, chosen, errors) %}
+<li>
+  <label class="check">
+    <input type="checkbox" name="fahrzeug" value="{{ v.value }}" {% if v.value in chosen.get("fahrzeug", ()) %}checked{% endif %}>
+    <span>{{ v.label }}</span>
+  </label>
+  <label class="km">km
+    <input type="text" name="km_{{ v.value }}" inputmode="numeric" maxlength="5"
+           value="{{ values.get('km_' ~ v.value, '') }}" aria-label="Gefahrene Kilometer {{ v.label }}">
+  </label>
+  {{ err(errors, "km_" ~ v.value) }}
+</li>
+{% endmacro %}
+
+{% macro fire_vehicles_body(fwk, vehicles, values, chosen, errors) %}
+<div class="fire-body">
+  <input type="hidden" name="fahrzeuge_geladen" value="{{ fwk }}">
+  {% if vehicles %}
+  <ul class="vehicles">
+    {% for v in vehicles %}{{ vehicle_row(v, values, chosen, errors) }}{% endfor %}
+  </ul>
+  {% else %}
+  <p class="muted none">feueron liefert hier keine Fahrzeuge.</p>
+  {% endif %}
+</div>
+{% endmacro %}
+
+{% macro fire_vehicle_panels(panels, values, chosen, errors) %}
+<div class="fire-groups">
+  {% for fw, vehicles in panels %}
+  <details class="fire-group" {% if vehicles is not none %}open{% endif %}>
+    <summary>{{ fw.label }}</summary>
+    {% if vehicles is not none %}{{ fire_vehicles_body(fw.value, vehicles, values, chosen, errors) }}
+    {% else %}{{ fire_load("fahrzeuge", fw.value) }}{% endif %}
+  </details>
+  {% endfor %}
+</div>
+{% endmacro %}
+
+{% macro extra_group(group, roles, values, chosen, errors, loaded=True, fire_people=None) %}
 {% set name, people = group %}
 <div class="extra-group">
   {% if loaded %}<input type="hidden" name="weitere_abteilung" value="{{ name }}">{% endif %}
   <h3>{{ name }}</h3>
-  {% if people %}
+  {% if fire_people %}
+  {{ fire_people_panels(fire_people.get(name, []), name, roles, values, chosen, errors) }}
+  {% elif people %}
   <ul class="people">
     {% for m in people %}{{ person_row(m, roles, values, chosen, errors) }}{% endfor %}
   </ul>
@@ -55,9 +146,9 @@
 </div>
 {% endmacro %}
 
-{% macro persons_section(members, abteilung, options, staff_group, extra_groups, roles, values, chosen, errors, oob=False) %}
+{% macro persons_section(members, abteilung, options, staff_group, extra_groups, roles, values, chosen, errors, oob=False, fire_people=None) %}
 <section class="card section stack" id="personen" {% if oob %}hx-swap-oob="true"{% endif %}>
-  <h2>Personen <span class="count">{{ members|length }}</span></h2>
+  <h2>Personen{% if not fire_people %} <span class="count">{{ members|length }}</span>{% endif %}</h2>
   {% set with_carers = is_youth(abteilung) %}
   <p class="hint">Haken für alle, die dabei waren. Bei Ausbildern{% if with_carers %} und Betreuern{% endif %} die Rolle ändern und die Vor-/Nachbereitungszeit (h:mm) eintragen.{% if with_carers %} Mindestens ein Ausbilder ist nötig.{% endif %}</p>
   {% if has_person_tauglichkeiten(abteilung) %}
@@ -70,7 +161,11 @@
            aria-label="Personen nach Namen filtern" enterkeyhint="search">
     <span class="selected" id="personen-gewaehlt" aria-live="polite">{{ chosen.get("person", ())|length }} ausgewählt</span>
   </div>
-  {% if members %}
+  {% if fire_people %}
+  <p class="hint">Eine Feuerwehr öffnen, um ihre Personen zu laden.</p>
+  <noscript><p class="hint">Ohne JavaScript lassen sich die Personen der Feuerwehren nicht laden.</p></noscript>
+  {{ fire_people_panels(fire_people.get(abteilung, []), abteilung, roles, values, chosen, errors) }}
+  {% elif members %}
   <ul class="people">
     {% for m in members %}{{ person_row(m, roles, values, chosen, errors) }}{% endfor %}
   </ul>
@@ -79,7 +174,7 @@
   {% endif %}
   {% if staff_group %}{{ extra_group(staff_group, roles, values, chosen, errors, loaded=False) }}{% endif %}
   <div id="weitere">
-    {% for g in extra_groups %}{{ extra_group(g, roles, values, chosen, errors) }}{% endfor %}
+    {% for g in extra_groups %}{{ extra_group(g, roles, values, chosen, errors, fire_people=fire_people) }}{% endfor %}
   </div>
   {% set loaded = extra_groups|map("first")|list %}
   <label>Person aus anderer Abteilung

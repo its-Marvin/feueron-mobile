@@ -1,0 +1,4 @@
+{# One Feuerwehr's people of one Abteilung, in place of its loading line (htmx). #}
+{% from "macros/report.html" import fire_people_body, fire_load %}
+{% if fire_notice %}{{ fire_load("personen", fwk, fuer, fire_notice) }}
+{% else %}{{ fire_people_body(fwk, fuer, people, roles, values, chosen, errors) }}{% endif %}

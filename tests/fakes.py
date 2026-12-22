@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+from dataclasses import replace
 
 from feueron_mobile.feueron import (
     AccessDenied,
@@ -108,6 +109,11 @@ class FakeSession:
         self.trainee = False  # person 1 is in training: the page offers the Ausbildungsfortschritt
         self.trainee_ausbildungen = True  # the trainee has Ausbildungen (else: no such section)
         self.modules_mode = ""  # "denied", "unavailable" or "notfound": loading the modules fails
+        self.feuerwehren = False  # a Samtgemeinde login: vehicles and people per Feuerwehr
+        self.fire_loads: list[tuple[str, str]] = []  # ("personen"/"fahrzeuge"/"gruppe", fwk)
+        self.fire_mode = ""  # "unavailable": loading one Feuerwehr's people or vehicles fails
+        self.fire_delay = 0.0  # seconds loading one Feuerwehr's people takes (feueron's picker is slow)
+        self.gruppe_calls: list[tuple[str, str]] = []  # (gruppe, fwk) asked for
         self.module_loads = 0
 
     async def check_alive(self) -> None:
@@ -207,15 +213,40 @@ class FakeSession:
             raise SessionExpired()
         if self.mode == "denied":
             raise AccessDenied()
+        if self.feuerwehren:  # like the client: no vehicles until a Feuerwehr is opened
+            return replace(REPORT_OPTIONS, vehicles=(), feuerwehren=FIRE_CHOICES)
         return REPORT_OPTIONS
 
     async def report_abteilung(self, abteilung: str):
         if self.on_report_abteilung:
             self.on_report_abteilung()
-        return REPORT_TOPICS.get(abteilung, ()), REPORT_MEMBERS.get(abteilung, ())
+        return REPORT_TOPICS.get(abteilung, ()), () if self.feuerwehren else REPORT_MEMBERS.get(abteilung, ())
 
-    async def report_gruppe(self, gruppe: str):
+    async def report_gruppe(self, gruppe: str, fwk: str = ""):
+        self.gruppe_calls.append((gruppe, fwk))
+        if fwk:
+            self.fire_loads.append(("gruppe", fwk))
+            return FIRE_GRUPPEN.get((fwk, gruppe), ())
         return REPORT_GRUPPEN.get(gruppe, ())
+
+    def _fire(self, kind: str, fwk: str) -> None:
+        if self.mode == "expired":
+            raise SessionExpired()
+        if fwk not in {c.value for c in FIRE_CHOICES}:
+            raise NotFound()
+        if self.fire_mode == "unavailable":
+            raise FeueronUnavailable()
+        self.fire_loads.append((kind, fwk))
+
+    async def report_members(self, abteilung: str, fwk: str):
+        self._fire("personen", fwk)
+        if self.fire_delay:
+            await asyncio.sleep(self.fire_delay)
+        return FIRE_MEMBERS.get((fwk, abteilung), ())
+
+    async def report_vehicles(self, fwk: str):
+        self._fire("fahrzeuge", fwk)
+        return FIRE_VEHICLES.get(fwk, ())
 
     async def create_report(self, draft, progress=None):
         self.reports.append(draft)
@@ -252,6 +283,7 @@ class FakeGateway:
         self.next_persons = None
         self.next_sections_mode = ""
         self.next_trainee = False
+        self.next_feuerwehren = False
         self.started = self.stopped = False
         self.login_calls = 0
         self.delay = 0.0  # seconds a login takes, to test concurrent requests
@@ -274,6 +306,7 @@ class FakeGateway:
         s = FakeSession(self.next_persons, self.next_mode)
         s.sections_mode = self.next_sections_mode
         s.trainee = self.next_trainee
+        s.feuerwehren = self.next_feuerwehren
         self.sessions.append(s)
         return s
 
@@ -348,6 +381,18 @@ REPORT_TOPICS = {
                             Topic("Einsatzübung", "Technische Hilfeleistung")),
     "Jugendfeuerwehr": (Topic("Sport", "(DJF-Statistik)"),),
 }
+#: A Samtgemeinde login: the Feuerwehren of feueron's chooser (value: fwk)
+FIRE_CHOICES = (Choice("DEF0001A", "Nordheim, OF"), Choice("DEF0001B", "Südheim, OF"),
+                Choice("DEF0001", "Musterdorf, Samtgemeinde"))
+FIRE_MEMBERS = {
+    ("DEF0001A", "Einsatzabteilung FF"): (Member("61", "Nora", "Nord"), Member("12", "Erika", "Musterfrau")),
+    ("DEF0001B", "Einsatzabteilung FF"): (Member("71", "Sven", "Süd"), Member("12", "Erika", "Musterfrau")),
+    ("DEF0001A", "Jugendfeuerwehr"): (Member("81", "Jana", "Jung"),),
+    ("DEF0001B", "Musikzug"): (Member("91", "Tom", "Tuba"),),
+}
+FIRE_GRUPPEN = {("DEF0001A", "JFW und Betreuer/innen"): (Member("82", "Wolf", "Wart"), Member("81", "Jana", "Jung"))}
+FIRE_VEHICLES = {"DEF0001A": (Choice("601", "NH_LF - 14-42-1"),), "DEF0001B": (Choice("701", "SH_TSF - 14-47-1"),)}
+
 REPORT_MEMBERS = {
     "Einsatzabteilung FF": (Member("11", "Max", "Mustermann"), Member("12", "Erika", "Musterfrau")),
     "Jugendfeuerwehr": (Member("21", "Lena", "Jung"), Member("22", "Tim", "Trainer")),

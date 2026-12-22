@@ -313,6 +313,13 @@ textarea { resize: vertical; line-height: 1.4; }
 .people .person:not(:has(option[value="A"]:checked, option[value="B"]:checked,
   option[value="AGT_UEBUNG"]:checked, option[value="AGT_STRECKE"]:checked)) .vn { display: none; }
 .extra-group h3 { font-size: .95rem; margin: .75rem 0 .25rem; }
+/* several Feuerwehren: one folded group each, loaded when opened */
+.fire-groups { display: grid; gap: .5rem; }
+.fire-group { border: 1px solid var(--border); border-radius: 10px; padding: 0 .75rem; }
+.fire-group > summary { cursor: pointer; font-weight: 600; padding: .6rem 0; min-height: 44px; box-sizing: border-box; }
+.fire-group[open] > summary { border-bottom: 1px solid var(--border); }
+.fire-body, .fire-load { padding: .25rem 0 .5rem; }
+.fire-load .alert { margin: .25rem 0; }
 .people .person[hidden], .people-tools[hidden] { display: none; }
 .people-tools { display: flex; gap: .75rem; align-items: center; }
 .people-tools input { flex: 1 1 auto; min-width: 0; }

@@ -4,7 +4,7 @@ Eine **mobilfreundliche Oberfläche für [feueron](https://feueron.de)** – die
 Statt feueron 1:1 nachzubauen, zeigt die App nur das, was man unterwegs wirklich braucht: schnell, übersichtlich, mit dem Daumen bedienbar.
 Sie funktioniert auf dem Smartphone genauso wie auf Tablet und Desktop.
 
-> Status: **v1.3.0**. Anmeldung, Personensuche, Personenansicht mit Ausbildungsfortschritt, Tauglichkeiten und Dienstberichte funktionieren.
+> Status: **v1.3.1**. Anmeldung, Personensuche, Personenansicht mit Ausbildungsfortschritt, Tauglichkeiten und Dienstberichte funktionieren.
 > Was geplant ist, steht in [ROADMAP.md](ROADMAP.md); was sich je Version geändert hat, in den
 > [Releases](https://github.com/its-Marvin/feueron-mobile/releases).
 
@@ -69,6 +69,9 @@ Sie funktioniert auf dem Smartphone genauso wie auf Tablet und Desktop.
   Betreuer, jeweils mit Vor-/Nachbereitungszeit (dort stehen die Personen der Gruppe „JFW bzw. KFW und
   Betreuer/innen“ immer zur Auswahl; mindestens ein Ausbilder ist dort Pflicht), Kurzbericht, besondere Vorkommnisse und Verfasser. Den
   Verfasser merkt sich das Gerät für den nächsten Bericht.
+  **Mehrere Ortsfeuerwehren** (z. B. Anmeldung als Samtgemeinde): Fahrzeuge und Personen stehen je
+  Ortsfeuerwehr in einem zugeklappten Abschnitt und werden erst geladen, wenn er geöffnet wird. Mit nur
+  einer Feuerwehr bleibt alles wie gewohnt.
   **Ausbildungsmodule** (Einsatzabteilung): ein Modul dauert 45–60 Minuten, daher ist je volle 45 Minuten
   Dienst ein Modul möglich (2 Std. → 2, 2:30 Std. → 3). Die Dienstzeit wird gleichmäßig auf die Module
   aufgeteilt; jede Person steht in feueron für jedes Modul einmal mit ihrer Zeit, die Ausbilder bilden in

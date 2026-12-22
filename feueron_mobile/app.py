@@ -8,6 +8,7 @@ import functools
 import hashlib
 import logging
 import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -90,6 +91,11 @@ USERNAME_MAX = 35  # feueron's own maxlength on the login field
 PASSWORD_MAX = 256
 QUERY_MIN, QUERY_MAX = 2, 60
 SHORT_FIELD_MAX = 100
+LOADED_MAX = 160  # "<fwk>|<Abteilung>" of a loaded Feuerwehr group
+LOADED_COUNT_MAX = 100
+# A report form sends two fields per person on it (role, time), ticked or not: with several
+# Feuerwehren hundreds may be loaded. The body stays limited by BodyLimitMiddleware.
+FORM_FIELDS_MAX = 10_000
 SENT_UNKNOWN = ("Dieser Bericht wurde schon gesendet, aber das Ergebnis ist nicht bekannt. Bitte in "
                 "feueron nachsehen, ob er angelegt wurde, bevor du ihn noch einmal sendest.")
 STALE_FORM = ("Dieses Formular war zu alt und wurde nicht gesendet. Bitte prüfe die Angaben "
@@ -673,9 +679,26 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         return resp
 
     # --- Dienstbericht ----------------------------------------------------------
+    def loaded_people(options: ReportOptions, values: Iterable[str], abteilungen: Iterable[str]
+                      ) -> list[tuple[str, str]]:
+        """(fwk, Abteilung) of the Feuerwehr groups of people already loaded on the form
+        ("geladen" = "<fwk>|<Abteilung>"), only the chooser's Feuerwehren and the form's Abteilungen."""
+        allowed = set(abteilungen)
+        out: list[tuple[str, str]] = []
+        for v in values:
+            fwk, _, abt = v.partition("|")
+            if options.feuerwehr(fwk) and abt in allowed and (fwk, abt) not in out:
+                out.append((fwk, abt))
+        return out
+
     async def report_context(session: AppSession, abteilung: str = "",
-                             extra: list[str] | tuple[str, ...] = ()) -> dict:
-        """Choices of the report form. `extra`: other Abteilungen whose people were added."""
+                             extra: list[str] | tuple[str, ...] = (),
+                             loaded: Iterable[str] = (), vehicles_loaded: Iterable[str] = ()) -> dict:
+        """Choices of the report form. `extra`: other Abteilungen whose people were added.
+
+        With several Feuerwehren (a Samtgemeinde login) vehicles and people come per Feuerwehr,
+        loaded when the user opens one: `loaded` ("<fwk>|<Abteilung>") and `vehicles_loaded` (fwk)
+        are those the form has, so they are on it again and count when the report is checked."""
         # The choices are cached; make sure feueron's session still lives before showing them.
         await session.feueron.check_alive()
         options: ReportOptions = await session.feueron.report_options()
@@ -688,25 +711,54 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         seen = {m.id for m in members}
         groups: list[tuple[str, tuple[Member, ...]]] = []
         staff: tuple[str, tuple[Member, ...]] | None = None
-        if gruppe := staff_gruppe(abteilung):  # JF/KF: their Warte and Betreuer, always offered
+        # JF/KF: their Warte and Betreuer, always offered (with several Feuerwehren: in each one's group)
+        if (gruppe := staff_gruppe(abteilung)) and not options.per_feuerwehr:
             people = await session.feueron.report_gruppe(gruppe)
             staff = (gruppe, tuple(m for m in people if m.id not in seen))
             seen.update(m.id for m in people)
-        for name in dict.fromkeys(extra):
-            if name == abteilung or name not in known or len(groups) >= EXTRA_ABTEILUNGEN_MAX:
-                continue
-            _, others = await session.feueron.report_abteilung(name)
-            groups.append((name, tuple(m for m in others if m.id not in seen)))
-            seen.update(m.id for m in others)
+        names = [n for n in dict.fromkeys(extra) if n != abteilung and n in known][:EXTRA_ABTEILUNGEN_MAX]
+        fire_people: dict[str, list[tuple[Choice, tuple[Member, ...] | None]]] = {}
+        fire_vehicles: list[tuple[Choice, tuple[Choice, ...] | None]] = []
+        if options.per_feuerwehr:
+            wanted = loaded_people(options, loaded, [abteilung, *names])
+            gruppe = staff_gruppe(abteilung)
+            for abt in (abteilung, *names):
+                panels: list[tuple[Choice, tuple[Member, ...] | None]] = []
+                for fw in options.feuerwehren:
+                    if (fw.value, abt) not in wanted:
+                        panels.append((fw, None))
+                        continue
+                    people = await session.feueron.report_members(abt, fw.value)
+                    if abt == abteilung and gruppe:  # JF/KF: their Warte and Betreuer of that Feuerwehr
+                        people += await session.feueron.report_gruppe(gruppe, fw.value)
+                    people = tuple({m.id: m for m in people if m.id not in seen}.values())
+                    seen.update(m.id for m in people)
+                    panels.append((fw, people))
+                fire_people[abt] = panels
+            members = tuple(m for _, p in fire_people[abteilung] if p for m in p)
+            groups = [(n, tuple(m for _, p in fire_people[n] if p for m in p)) for n in names]
+            chosen_fw = [f for f in dict.fromkeys(vehicles_loaded) if options.feuerwehr(f)]
+            for fw in options.feuerwehren:
+                fire_vehicles.append((fw, await session.feueron.report_vehicles(fw.value)
+                                      if fw.value in chosen_fw else None))
+            # the vehicles on the form are those of the Feuerwehren loaded
+            options = replace(options, vehicles=tuple(
+                v for _, vs in fire_vehicles if vs for v in vs))
+        else:
+            for name in names:
+                _, others = await session.feueron.report_abteilung(name)
+                groups.append((name, tuple(m for m in others if m.id not in seen)))
+                seen.update(m.id for m in others)
         return {"options": options, "abteilung": abteilung, "topics": sorted_topics(topics),
                 "members": members, "staff_group": staff, "extra_groups": groups,
-                "roles": roles_for(abteilung),
+                "roles": roles_for(abteilung), "fire_people": fire_people, "fire_vehicles": fire_vehicles,
                 "all_members": members + (staff[1] if staff else ())
                 + tuple(m for _, g in groups for m in g)}
 
     def report_page(request: Request, session: AppSession, status: int = 200, **ctx) -> HTMLResponse:
         base: dict[str, Any] = {"session": session, "options": None, "topics": (), "members": (), "errors": {},
                 "extra_groups": [], "staff_group": None, "roles": (), "abteilung": "",
+                "fire_people": {}, "fire_vehicles": [],
                 "values": {}, "chosen": {"fahrzeug": set(), "person": set()}, "notice": None,
                 "error": None, "restored": False, "fresh": False,
                 "draft_owner": draft_owner(settings.feueron_organisation, session.username)}
@@ -779,7 +831,52 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         if group is None:
             return Response("", media_type="text/html")
         return render(request, "partials/report_more_people.html", session=session, errors={},
-                      values={}, chosen={"person": set()}, group=group, roles=ctx["roles"])
+                      values={}, chosen={"person": set()}, group=group, roles=ctx["roles"],
+                      options=ctx["options"], fire_people=ctx["fire_people"])
+
+    @app.get("/dienstbericht/feuerwehr/personen")
+    async def report_fire_people(request: Request, fwk: str = "", fuer: str = "",
+                                 abteilung: str = "") -> Response:
+        """htmx: the people of one Abteilung (`fuer`) in one Feuerwehr, when its group is opened.
+
+        The groups loaded before come along (`geladen`), so nobody is offered twice."""
+        session = await current_session(request)
+        params = request.query_params
+        weitere = [v[:SHORT_FIELD_MAX] for v in params.getlist("weitere_abteilung")][:EXTRA_ABTEILUNGEN_MAX]
+        before = [v[:LOADED_MAX] for v in params.getlist("geladen")][:LOADED_COUNT_MAX]
+        key = f"{fwk[:40]}|{fuer[:SHORT_FIELD_MAX]}"
+        ctx: dict[str, Any] = {"fwk": fwk, "fuer": fuer, "people": None, "fire_notice": None}
+        try:
+            prior = await report_context(session, abteilung[:SHORT_FIELD_MAX], weitere,
+                                         [b for b in before if b != key])
+            options = prior["options"]
+            form_abteilungen = [prior["abteilung"], *(n for n, _ in prior["extra_groups"])]
+            if not loaded_people(options, [key], form_abteilungen):
+                return Response("", media_type="text/html")  # not a group the form offers
+            seen = {m.id for m in prior["all_members"]}
+            now = await report_context(session, prior["abteilung"], weitere, [*before, key])
+            people = dict(now["fire_people"][fuer])[options.feuerwehr(fwk)]
+            ctx.update(people=tuple(m for m in people or () if m.id not in seen), roles=now["roles"])
+        except (AccessDenied, FeueronUnavailable, NotFound) as exc:
+            ctx["fire_notice"] = report_notice(exc if not isinstance(exc, NotFound) else FeueronUnavailable())[0]
+        return render(request, "partials/report_fire_people.html", session=session, errors={},
+                      values={}, chosen={"person": set()}, **ctx)
+
+    @app.get("/dienstbericht/feuerwehr/fahrzeuge")
+    async def report_fire_vehicles(request: Request, fwk: str = "") -> Response:
+        """htmx: the vehicles of one Feuerwehr, when its group is opened."""
+        session = await current_session(request)
+        ctx: dict[str, Any] = {"fwk": fwk, "vehicles": None, "fire_notice": None}
+        try:
+            await session.feueron.check_alive()
+            options = await session.feueron.report_options()
+            if not options.per_feuerwehr or options.feuerwehr(fwk) is None:
+                return Response("", media_type="text/html")
+            ctx["vehicles"] = await session.feueron.report_vehicles(fwk)
+        except (AccessDenied, FeueronUnavailable, NotFound) as exc:
+            ctx["fire_notice"] = report_notice(exc if not isinstance(exc, NotFound) else FeueronUnavailable())[0]
+        return render(request, "partials/report_fire_vehicles.html", session=session, errors={},
+                      values={}, chosen={"fahrzeug": set()}, **ctx)
 
     class ReportForm:
         """A sent report form, every value cut to its limit."""
@@ -792,6 +889,11 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
                            "person": set(self.getlist("person"))}
             self.extra = [v[:SHORT_FIELD_MAX] for v in form.getlist("weitere_abteilung")
                           if isinstance(v, str)][:EXTRA_ABTEILUNGEN_MAX]
+            # the Feuerwehr groups loaded on the form (several Feuerwehren only)
+            self.loaded = [v[:LOADED_MAX] for v in form.getlist("geladen")
+                           if isinstance(v, str)][:LOADED_COUNT_MAX]
+            self.vehicles_loaded = [v[:40] for v in form.getlist("fahrzeuge_geladen")
+                                    if isinstance(v, str)][:LOADED_COUNT_MAX]
 
         def get(self, name: str) -> str:
             value = self._form.get(name)
@@ -806,11 +908,12 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
 
         Nothing is checked or sent to feueron here: the values only go back into the form."""
         session = await current_session(request)
-        sent = ReportForm(await request.form())
+        sent = ReportForm(await request.form(max_fields=FORM_FIELDS_MAX))
         if not session.check_csrf(sent.get("csrf_token")):
             return Response("Ungültige Anfrage", status_code=400)
         try:
-            ctx = await report_context(session, sent.get("abteilung"), sent.extra)
+            ctx = await report_context(session, sent.get("abteilung"), sent.extra, sent.loaded,
+                                       sent.vehicles_loaded)
         except (AccessDenied, FeueronUnavailable) as exc:
             notice, status = report_notice(exc)
             return report_page(request, session, status, notice=notice)
@@ -833,7 +936,7 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
     @app.post("/dienstbericht")
     async def report_submit(request: Request) -> Response:
         session = await current_session(request)
-        sent = ReportForm(await request.form())
+        sent = ReportForm(await request.form(max_fields=FORM_FIELDS_MAX))
         get, getlist = sent.get, sent.getlist
 
         if not session.check_csrf(get("csrf_token")):
@@ -846,7 +949,7 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
             return RedirectResponse("/dienstbericht/fortschritt", status_code=303)
         values, chosen, extra = sent.values, sent.chosen, sent.extra
         try:
-            ctx = await report_context(session, get("abteilung"), extra)
+            ctx = await report_context(session, get("abteilung"), extra, sent.loaded, sent.vehicles_loaded)
         except (AccessDenied, FeueronUnavailable) as exc:
             notice, status = report_notice(exc)
             return report_page(request, session, status, notice=notice)
@@ -876,7 +979,8 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         # longer than a reverse proxy waits for one answer. It runs in the background
         # and the phone follows it on the progress page.
         job = ReportJob(draft=draft, form={"values": values, "chosen": chosen,
-                                           "abteilung": get("abteilung"), "extra": extra},
+                                           "abteilung": get("abteilung"), "extra": extra,
+                                           "loaded": sent.loaded, "vehicles_loaded": sent.vehicles_loaded},
                         token=token)
         job.task = asyncio.create_task(enter_report(session, job, draft))
         session.report_job = job
@@ -950,7 +1054,8 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         # not saved, unclear or not allowed: the form again, with what was entered
         form = job.form
         try:
-            ctx = await report_context(session, form["abteilung"], form["extra"])
+            ctx = await report_context(session, form["abteilung"], form["extra"],
+                                       form["loaded"], form["vehicles_loaded"])
         except (AccessDenied, FeueronUnavailable) as exc:
             notice, status = report_notice(exc)
             # keep the outcome of the save visible (e.g. "check feueron before sending again")
