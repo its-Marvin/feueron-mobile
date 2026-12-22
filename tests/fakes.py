@@ -112,6 +112,8 @@ class FakeSession:
         self.feuerwehren = False  # a Samtgemeinde login: vehicles and people per Feuerwehr
         self.fire_loads: list[tuple[str, str]] = []  # ("personen"/"fahrzeuge"/"gruppe", fwk)
         self.fire_mode = ""  # "unavailable": loading one Feuerwehr's people or vehicles fails
+        self.fire_delay = 0.0  # seconds loading one Feuerwehr's people takes (feueron's picker is slow)
+        self.gruppe_calls: list[tuple[str, str]] = []  # (gruppe, fwk) asked for
         self.module_loads = 0
 
     async def check_alive(self) -> None:
@@ -221,6 +223,7 @@ class FakeSession:
         return REPORT_TOPICS.get(abteilung, ()), () if self.feuerwehren else REPORT_MEMBERS.get(abteilung, ())
 
     async def report_gruppe(self, gruppe: str, fwk: str = ""):
+        self.gruppe_calls.append((gruppe, fwk))
         if fwk:
             self.fire_loads.append(("gruppe", fwk))
             return FIRE_GRUPPEN.get((fwk, gruppe), ())
@@ -237,6 +240,8 @@ class FakeSession:
 
     async def report_members(self, abteilung: str, fwk: str):
         self._fire("personen", fwk)
+        if self.fire_delay:
+            await asyncio.sleep(self.fire_delay)
         return FIRE_MEMBERS.get((fwk, abteilung), ())
 
     async def report_vehicles(self, fwk: str):

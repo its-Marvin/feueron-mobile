@@ -84,6 +84,7 @@ class W:
         cls.pick_missing = ""  # a picker page whose list answers 404
         cls.samtgemeinde = False  # True: the chooser offers Ortsfeuerwehren; only "DEF0001A" has people/vehicles
         cls.pick_fwk = ""  # the Feuerwehr of the last picker search (its form's "fwk")
+        cls.tree_fails = 0  # the chooser's tree answers 500 this many times
 
 
 def _read_row(label: str, *values: str) -> str:
@@ -249,6 +250,9 @@ class FakeDienstbuch(FakeFeueron):
         if name == "fwkedit.do":  # the pickers' Feuerwehr chooser: a popup, then its tree
             if "filterslength" not in q:
                 return self._html("<html><body>Auswahl der Organisation</body></html>")
+            if W.tree_fails:
+                W.tree_fails -= 1
+                return self._json({}, 500)
             own = {"label": "Musterdorf, OF", "value": {"caption": "Musterdorf, OF", "fwk": "DEF0001"}}
             if W.samtgemeinde:
                 own = {"label": "«Musterdorf, SG»", "value": {"caption": "«Musterdorf, SG»", "fwk": "DEF000*****"},
@@ -468,6 +472,22 @@ def test_a_samtgemeinde_login_searches_each_feuerwehr_when_asked(wizard):
                 await session.report_vehicles(bad)
             with pytest.raises(NotFound):
                 await session.report_members("Einsatzabteilung FF", bad)
+        await session.close()
+
+    asyncio.run(_with_gateway(_settings(wizard), run))
+
+
+def test_a_failed_chooser_is_not_taken_for_one_feuerwehr(wizard):
+    # feueron not answering must not give a Samtgemeinde the empty form for the cache's 10 minutes
+    W.samtgemeinde = True
+    W.tree_fails = 1
+
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        with pytest.raises(FeueronUnavailable):
+            await session.report_options()
+        options = await session.report_options()  # nothing was kept: read again
+        assert options.per_feuerwehr and len(options.feuerwehren) == 3
         await session.close()
 
     asyncio.run(_with_gateway(_settings(wizard), run))

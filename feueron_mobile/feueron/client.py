@@ -386,12 +386,13 @@ class PlaywrightFeueronSession:
 
     @staticmethod
     async def _feuerwehren(p: FeueronPages, fwk: str) -> tuple[Choice, ...]:
-        """The Feuerwehren the pickers can search (their chooser's tree). If it can't be read,
-        none: the form then searches the report's own unit, as before."""
+        """The Feuerwehren the pickers can search (their chooser's tree). A login without the
+        chooser: none, and the form searches the report's own unit, as before. feueron not
+        answering is not that: it goes up (nothing is cached, the user is told)."""
         try:
             await p.goto(S.FWK_CHOOSER, {**S.FWK_CHOOSER_PARAMS, "fwk": fwk})
             return feuerwehren_from_tree(await p.api(S.FWK_CHOOSER, {**S.FWK_TREE_PARAMS, "fwk": fwk}))
-        except (AccessDenied, NotFound, FeueronUnavailable):
+        except (AccessDenied, NotFound):
             return ()
 
     async def _fwk(self, fwk: str) -> tuple[ReportOptions, str]:

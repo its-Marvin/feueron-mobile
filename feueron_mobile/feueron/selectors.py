@@ -122,6 +122,8 @@ PICK_FWK = "fwk"
 #: [{id: "rootNode", items: [{label, value: {caption, fwk}, items: [...]}]}]: the login's
 #: organisation with its Ortsfeuerwehren, its own unit and groups such as "Übergeordnete Einheiten".
 #: A node whose fwk holds "*" stands for all below it (UNVERIFIED as a search value; not used).
+#: "pagesize" 20: the Samtgemeinde seen had 12 nodes and came whole; none with more than 20 units
+#: below it is known, and logins above a Samtgemeinde are out of scope (owner, 2026-12-22).
 FWK_CHOOSER = "/fwkedit.do"
 FWK_CHOOSER_PARAMS = {"mode": "display", "id": "fwk", "fwkNameId": "fwkName"}  # + fwk
 FWK_TREE_PARAMS = {"onlyFW": "", "completeTree": "", "completeTreeOrganisation": "",

@@ -199,6 +199,9 @@ Requirements from the owner: **no Java**, tests and README required. Security is
   or people. With more than one Feuerwehr in the pickers' chooser, the form shows each Feuerwehr's name with its
   vehicles / people below, folded by default and loaded when opened, for the speed of the whole form (owner).
 - Only one Feuerwehr (nothing below): no names, everything loads directly, as before (owner).
+- Review of #18 (owner's answers): an Ortsfeuerwehr login still gets the old form (checked); no Samtgemeinde
+  with more than 20 units below it is known, and logins above a Samtgemeinde are out of scope; feueron takes
+  an Ortsfeuerwehr's vehicles on a Samtgemeinde report, as its people.
 
 ## Rules that must not break
 

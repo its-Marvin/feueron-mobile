@@ -46,17 +46,20 @@
 /dienstbericht/feuerwehr/{{ kind }}?fwk={{ fwk|urlencode }}{% if abt %}&amp;fuer={{ abt|urlencode }}{% endif %}
 {%- endmacro %}
 
+{# One group loads after the other (hx-sync): a request collects the groups already loaded when it
+   starts, so nobody is offered twice. No "once": a loaded group replaces this element, and after a
+   lost answer opening the group again tries again. #}
 {% macro fire_load(kind, fwk, abt="", notice=None) %}
 {% set include = "[name='abteilung'], [name='weitere_abteilung'], [name='geladen']" if kind == "personen" else "this" %}
 {% if notice %}
 <div class="fire-load">
   <p class="alert alert-error" role="status">{{ notice }}
     <button type="button" class="btn-secondary" hx-get="{{ fire_url(kind, fwk, abt) }}" hx-include="{{ include }}"
-            hx-target="closest .fire-load" hx-swap="outerHTML">Erneut laden</button></p>
+            hx-target="closest .fire-load" hx-swap="outerHTML" hx-sync="closest section:queue all">Erneut laden</button></p>
 </div>
 {% else %}
-<div class="fire-load" hx-get="{{ fire_url(kind, fwk, abt) }}" hx-trigger="toggle once from:closest details"
-     hx-include="{{ include }}" hx-swap="outerHTML">
+<div class="fire-load" hx-get="{{ fire_url(kind, fwk, abt) }}" hx-trigger="toggle from:closest details"
+     hx-sync="closest section:queue all" hx-include="{{ include }}" hx-swap="outerHTML">
   <p class="muted loading-fire" role="status">{{ "Personen" if kind == "personen" else "Fahrzeuge" }} werden geladen …</p>
 </div>
 {% endif %}
@@ -145,7 +148,7 @@
 
 {% macro persons_section(members, abteilung, options, staff_group, extra_groups, roles, values, chosen, errors, oob=False, fire_people=None) %}
 <section class="card section stack" id="personen" {% if oob %}hx-swap-oob="true"{% endif %}>
-  <h2>Personen <span class="count">{{ members|length }}</span></h2>
+  <h2>Personen{% if not fire_people %} <span class="count">{{ members|length }}</span>{% endif %}</h2>
   {% set with_carers = is_youth(abteilung) %}
   <p class="hint">Haken für alle, die dabei waren. Bei Ausbildern{% if with_carers %} und Betreuern{% endif %} die Rolle ändern und die Vor-/Nachbereitungszeit (h:mm) eintragen.{% if with_carers %} Mindestens ein Ausbilder ist nötig.{% endif %}</p>
   {% if has_person_tauglichkeiten(abteilung) %}

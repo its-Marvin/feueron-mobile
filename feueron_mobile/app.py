@@ -93,6 +93,9 @@ QUERY_MIN, QUERY_MAX = 2, 60
 SHORT_FIELD_MAX = 100
 LOADED_MAX = 160  # "<fwk>|<Abteilung>" of a loaded Feuerwehr group
 LOADED_COUNT_MAX = 100
+# A report form sends two fields per person on it (role, time), ticked or not: with several
+# Feuerwehren hundreds may be loaded. The body stays limited by BodyLimitMiddleware.
+FORM_FIELDS_MAX = 10_000
 SENT_UNKNOWN = ("Dieser Bericht wurde schon gesendet, aber das Ergebnis ist nicht bekannt. Bitte in "
                 "feueron nachsehen, ob er angelegt wurde, bevor du ihn noch einmal sendest.")
 STALE_FORM = ("Dieses Formular war zu alt und wurde nicht gesendet. Bitte prüfe die Angaben "
@@ -708,7 +711,8 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         seen = {m.id for m in members}
         groups: list[tuple[str, tuple[Member, ...]]] = []
         staff: tuple[str, tuple[Member, ...]] | None = None
-        if gruppe := staff_gruppe(abteilung):  # JF/KF: their Warte and Betreuer, always offered
+        # JF/KF: their Warte and Betreuer, always offered (with several Feuerwehren: in each one's group)
+        if (gruppe := staff_gruppe(abteilung)) and not options.per_feuerwehr:
             people = await session.feueron.report_gruppe(gruppe)
             staff = (gruppe, tuple(m for m in people if m.id not in seen))
             seen.update(m.id for m in people)
@@ -846,7 +850,8 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
             prior = await report_context(session, abteilung[:SHORT_FIELD_MAX], weitere,
                                          [b for b in before if b != key])
             options = prior["options"]
-            if not loaded_people(options, [key], [prior["abteilung"], *weitere]):
+            form_abteilungen = [prior["abteilung"], *(n for n, _ in prior["extra_groups"])]
+            if not loaded_people(options, [key], form_abteilungen):
                 return Response("", media_type="text/html")  # not a group the form offers
             seen = {m.id for m in prior["all_members"]}
             now = await report_context(session, prior["abteilung"], weitere, [*before, key])
@@ -903,7 +908,7 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
 
         Nothing is checked or sent to feueron here: the values only go back into the form."""
         session = await current_session(request)
-        sent = ReportForm(await request.form())
+        sent = ReportForm(await request.form(max_fields=FORM_FIELDS_MAX))
         if not session.check_csrf(sent.get("csrf_token")):
             return Response("Ungültige Anfrage", status_code=400)
         try:
@@ -931,7 +936,7 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
     @app.post("/dienstbericht")
     async def report_submit(request: Request) -> Response:
         session = await current_session(request)
-        sent = ReportForm(await request.form())
+        sent = ReportForm(await request.form(max_fields=FORM_FIELDS_MAX))
         get, getlist = sent.get, sent.getlist
 
         if not session.check_csrf(get("csrf_token")):

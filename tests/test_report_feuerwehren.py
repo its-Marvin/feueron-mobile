@@ -37,7 +37,8 @@ def test_several_feuerwehren_are_folded_and_nothing_loads_before_one_is_opened(c
     assert t.count("<summary>Nordheim, OF</summary>") == 2 and "Musterdorf, Samtgemeinde" in t
     assert f'hx-get="{PEOPLE}?fwk=DEF0001A&amp;fuer=Einsatzabteilung%20FF"' in t
     assert f'hx-get="{VEHICLES}?fwk=DEF0001B"' in t
-    assert 'hx-trigger="toggle once from:closest details"' in t
+    # one after the other, so a group knows the ones loaded before it
+    assert 'hx-trigger="toggle from:closest details"' in t and 'hx-sync="closest section:queue all"' in t
     assert "Erika" not in t and "NH_LF" not in t and fake.fire_loads == []
 
 
@@ -140,3 +141,29 @@ def test_youth_reports_bring_the_feuerwehrs_staff_along(client, gateway):
     t = people(client, "DEF0001A", fuer="Jugendfeuerwehr", abteilung="Jugendfeuerwehr").text
     # the Jugendfeuerwehr and its Warte and Betreuer of that Feuerwehr, each once
     assert "Jung, Jana" in t and "Wart, Wolf" in t and t.count("Jung, Jana") == 1
+
+
+def test_an_abteilung_the_form_does_not_have_loads_nothing(client, gateway):
+    fake = samtgemeinde(client, gateway)
+    # passed along as an added Abteilung, but feueron doesn't offer it
+    assert people(client, "DEF0001A", fuer="Foo", weitere_abteilung="Foo").text == ""
+    assert fake.fire_loads == []
+
+
+def test_youth_forms_ask_for_the_staff_only_per_feuerwehr(client, gateway):
+    fake = samtgemeinde(client, gateway)
+    t = client.get("/dienstbericht/abteilung", params={"abteilung": "Jugendfeuerwehr"}, headers=HX).text
+    # not the Samtgemeinde's own unit: the Warte and Betreuer come in each Feuerwehr's group
+    assert all(fwk for _, fwk in fake.gruppe_calls) and "JFW und Betreuer/innen" not in t
+    assert '<span class="count">' not in t.split('id="personen"', 1)[1].split("</h2>", 1)[0]
+
+
+def test_many_people_on_the_form_are_not_refused(client, gateway):
+    # two fields per person on the form (role, time), ticked or not: hundreds with several Feuerwehren
+    samtgemeinde(client, gateway)
+    form = _form(client)
+    many = {f"{k}_{i}": "" for i in range(1000, 1600) for k in ("rolle", "vn")}
+    r = client.post("/dienstbericht/entwurf", data={"csrf_token": form["csrf_token"], "abteilung": ABT, **many})
+    assert r.status_code == 200 and "<form" in r.text
+    r = client.post("/dienstbericht", data={**form, **many})
+    assert r.status_code == 303  # taken as a report, not refused for its size

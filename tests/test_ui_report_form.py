@@ -219,3 +219,49 @@ def test_feuerwehren_load_when_opened(served):
             await browser.close()
 
     asyncio.run(run())
+
+
+def test_feuerwehren_opened_quickly_offer_nobody_twice_and_retry_after_a_lost_answer(served):
+    # feueron's picker is slow: a second group opened while the first loads waits for it, so it
+    # knows who is on the form already. A group whose answer got lost loads when opened again.
+    url, gateway = served
+    gateway.next_feuerwehren = True
+
+    async def run():
+        async with async_playwright() as p:
+            browser, page, errors = await _open_form(p, url)
+            fake = gateway.sessions[-1]
+            fake.fire_delay = 0.5
+            people = page.locator("#personen details.fire-group")
+            await people.nth(0).locator("summary").click()
+            await people.nth(1).locator("summary").click()  # while Nordheim still loads
+            await page.wait_for_selector("#personen input[name=person][value='71']")
+            await page.wait_for_selector("#personen input[name=person][value='61']")
+            # Erika is in both Feuerwehren: one row, so her role is sent once
+            assert await page.locator("#personen input[name=person][value='12']").count() == 1
+            await page.check("input[name=person][value='12']")
+            await page.select_option("select[name=rolle_12]", "A")
+            roles = "new FormData(document.getElementById('bericht')).getAll('rolle_12')"
+            assert await page.evaluate(roles) == ["A"]
+            # the answer for the third group gets lost: opening it again loads it
+            fake.fire_delay = 0
+            lost = {"done": False}
+
+            async def drop_once(route):
+                if not lost["done"]:
+                    lost["done"] = True
+                    await route.abort()
+                else:
+                    await route.continue_()
+            await page.route("**/dienstbericht/feuerwehr/personen?fwk=DEF0001&**", drop_once)
+            third = people.nth(2).locator("summary")
+            await third.click()
+            await page.wait_for_timeout(300)
+            assert await people.nth(2).locator(".loading-fire").count() == 1  # still loading
+            await third.click()  # closed
+            await third.click()  # and opened again
+            await page.wait_for_selector("#personen input[name=geladen][value^='DEF0001|']", state="attached")
+            assert errors == []
+            await browser.close()
+
+    asyncio.run(run())

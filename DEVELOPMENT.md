@@ -348,12 +348,19 @@ Ortsfeuerwehren below it (a Samtgemeinde) that is its own unit, without vehicles
 choices therefore also read the pickers' Feuerwehr chooser (`fwkedit.do`, a tree; nodes with `*` in their
 fwk stand for all below and are left out). More than one Feuerwehr (`ReportOptions.per_feuerwehr`): the form
 shows one folded `<details>` per Feuerwehr for vehicles and for people (per Abteilung, also for added
-Abteilungen), loaded when opened (`hx-trigger="toggle once from:closest details"`), the search sent with
+Abteilungen), loaded when opened (`hx-trigger="toggle from:closest details"`; a loaded group replaces the
+trigger, and a lost answer is tried again on the next opening). Groups load one after the other
+(`hx-sync="closest section:queue all"`): a request collects the groups loaded before it when it starts, so
+nobody gets two rows (and two role fields) when two groups are opened quickly. The search is sent with
 that Feuerwehr's fwk as the chooser sets it (`report_members`, `report_vehicles`, `report_gruppe(…, fwk)`;
 only a fwk the chooser offered). The loaded groups go along with the form (`geladen`,
 `fahrzeuge_geladen`), so a draft or a corrected form has them again and the report is checked against
-them. One Feuerwehr: the form as before. The wizard adds vehicles and people by id, whatever their
-Feuerwehr (feueron took a person of an Ortsfeuerwehr on a Samtgemeinde report, 2026-12-22).
+them. One Feuerwehr (an Ortsfeuerwehr login: its chooser lists only itself, checked by the owner): the form
+as before. A chooser feueron doesn't answer is an error, not "one Feuerwehr", and is not cached. JF/KF's
+staff group is then searched per Feuerwehr only. The form may carry hundreds of people (two fields each),
+so the report routes read up to `FORM_FIELDS_MAX` fields; the body limit stays. The wizard adds vehicles
+and people by id, whatever their Feuerwehr (feueron took a person and a vehicle of an Ortsfeuerwehr on a
+Samtgemeinde report, 2026-12-22).
 
 ## Verified against real feueron
 
