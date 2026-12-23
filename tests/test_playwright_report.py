@@ -85,6 +85,7 @@ class W:
         cls.samtgemeinde = False  # True: the chooser offers Ortsfeuerwehren; only "DEF0001A" has people/vehicles
         cls.pick_fwk = ""  # the Feuerwehr of the last picker search (its form's "fwk")
         cls.tree_fails = 0  # the chooser's tree answers 500 this many times
+        cls.drop_auflagen = False  # True: saves forget the Tauglichkeit's "Auflagen Stichwort"
 
 
 def _read_row(label: str, *values: str) -> str:
@@ -140,6 +141,9 @@ class FakeDienstbuch(FakeFeueron):
             + "".join(f'<option value="{k}">{v}</option>' for k, v in TAUGLICHKEITEN.items())
             + '</select>'
             + _select("tauglichkeitVoraussetzungenStatusSingleEdit", ["", "ERFUELLT"])
+            + '<input type="text" name="tauglichkeitAuflagenStichwortSingleEdit" maxlength="80" value="'
+            + html.escape(next((e.get("auflagen", "") for e in W.entries if e["id"] == W.selected), ""))
+            + '">'
             + '<input type="hidden" name="unterAs" value="false">'
             + f'<select name="selectedAusbildungsleiterId"><option value=""></option>{entries}</select>'))
 
@@ -167,6 +171,8 @@ class FakeDienstbuch(FakeFeueron):
             return
         if "pending_taugl" in entry and form.get("tauglichkeitVoraussetzungenStatusSingleEdit") == "ERFUELLT":
             entry["taugl"] = entry.pop("pending_taugl")
+        if "tauglichkeitAuflagenStichwortSingleEdit" in form and not W.drop_auflagen:
+            entry["auflagen"] = form["tauglichkeitAuflagenStichwortSingleEdit"]
         if form.get("unterAs") == "true" and not entry.get("as"):
             entry["as"] = True  # feueron lists the entry on the Atemschutz page, still empty
             W.as_entries.append({"id": str(500000 + len(W.as_entries)), "label": entry["label"],
@@ -472,6 +478,35 @@ def test_a_samtgemeinde_login_searches_each_feuerwehr_when_asked(wizard):
                 await session.report_vehicles(bad)
             with pytest.raises(NotFound):
                 await session.report_members("Einsatzabteilung FF", bad)
+        await session.close()
+
+    asyncio.run(_with_gateway(_settings(wizard), run))
+
+
+def test_vehicles_of_a_feuerwehr_for_the_einweisungen(wizard):
+    W.samtgemeinde = True
+
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        assert (await session.person_filter_options()).fwk_of("11") == "DEF0001A"
+        vehicles = await session.feuerwehr_vehicles("11")  # organisation id -> its unit code
+        assert [v.label for v in vehicles] == ["MD_HLF - 14-44-1", "MD_MTW - 14-17-1"]
+        assert _post("simple-prStamm-search.do", "do_search")["fwk"] == "DEF0001A"
+        for bad in ("", "12", "13", "99"):  # the Samtgemeinde itself; not in the chooser; no code
+            with pytest.raises(NotFound):
+                await session.feuerwehr_vehicles(bad)
+        with pytest.raises(ValueError):
+            await session.feuerwehr_vehicles("1 OR 1")
+        await session.close()
+
+    asyncio.run(_with_gateway(_settings(wizard), run))
+
+
+def test_vehicles_of_a_login_with_one_feuerwehr(wizard):
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        assert [v.label for v in await session.feuerwehr_vehicles("")] == [
+            "MD_HLF - 14-44-1", "MD_MTW - 14-17-1"]
         await session.close()
 
     asyncio.run(_with_gateway(_settings(wizard), run))
@@ -878,6 +913,32 @@ MAX, ERIKA = Member("11", "Max", "Mustermann"), Member("12", "Erika", "Musterfra
 OWN_DRAFT = dataclasses.replace(
     EA_DRAFT, staff=(), persons=(MAX, ERIKA),
     person_tauglichkeiten=(PersonTauglichkeit(MAX, AGT, "20"), PersonTauglichkeit(ERIKA, G26)))
+
+
+def test_einweisungsfahrt_names_its_vehicle_in_auflagen(ea):
+    draft = dataclasses.replace(OWN_DRAFT, person_tauglichkeiten=(
+        PersonTauglichkeit(MAX, EINWEISUNG, "", "MD_HLF - 14-44-1"),))
+    result, _ = _entered(draft)
+    assert result.missing == ()
+    first = next(e for e in W.entries if e["id"] == "1011")
+    assert (first["taugl"], first.get("auflagen")) == ("1035", "MD_HLF - 14-44-1")
+    assert all(not e.get("auflagen") for e in W.entries if e["id"] != "1011")
+    save = [f for n, sub, f in W.posts if (n, sub) == ("ea-standard-Dbu-Manns.do", "save")
+            and f.get("tauglichkeitVoraussetzungenStatusSingleEdit") == "ERFUELLT"][0]
+    assert save["tauglichkeitAuflagenStichwortSingleEdit"] == "MD_HLF - 14-44-1"
+    # the entry is opened again to read what feueron kept, then left
+    steps = _steps()
+    i = steps.index(("ea-standard-Dbu-Manns.do", "selectedMenuTauglichkeitIdSingleEdit"))
+    assert steps[i:i + 3] == [("ea-standard-Dbu-Manns.do", "selectedMenuTauglichkeitIdSingleEdit"),
+                              ("ea-standard-Dbu-Manns.do", "save"), ("ea-standard-Dbu-Manns.do", "change")]
+
+
+def test_einweisungsfahrt_whose_vehicle_feueron_does_not_keep_is_missing(ea):
+    W.drop_auflagen = True
+    draft = dataclasses.replace(OWN_DRAFT, person_tauglichkeiten=(
+        PersonTauglichkeit(MAX, EINWEISUNG, "", "MD_HLF - 14-44-1"),))
+    result, _ = _entered(draft)
+    assert result.missing == ("Einweisungsfahrt Max Mustermann (MD_HLF - 14-44-1)",)
 
 
 def _atemschutz():

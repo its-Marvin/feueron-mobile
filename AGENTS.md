@@ -152,7 +152,7 @@ Requirements from the owner: **no Java**, tests and README required. Security is
 
 ## Decisions (2026-12-18, top bar)
 
-- The top bar links Personen, Tauglichkeiten, Dienstbericht. Below 44rem they and Abmelden go behind a menu
+- The top bar links Personen, Tauglichkeiten, Dienstbericht (and since v1.4.0 Berichte). Below 52rem they and Abmelden go behind a menu
   button (a `<details>`, works without JS; `static/js/menu.js` only closes it on a tap outside or Esc).
 
 ## Decisions (2026-12-21, dependency updates)
@@ -202,6 +202,25 @@ Requirements from the owner: **no Java**, tests and README required. Security is
 - Review of #18 (owner's answers): an Ortsfeuerwehr login still gets the old form (checked); no Samtgemeinde
   with more than 20 units below it is known, and logins above a Samtgemeinde are out of scope; feueron takes
   an Ortsfeuerwehr's vehicles on a Samtgemeinde report, as its people.
+
+## Decisions (2026-12-23, roadmap)
+
+- Dropped from the roadmap (owner): person reports (no use on mobile) and the Dienstbericht roles
+  Fahrzeugführer and Maschinist (not used in Dienstberichte).
+
+## Decisions (2026-12-23, v1.4.0)
+
+- Version 1.4.0: Einweisungsfahrten per vehicle (Dienstbericht and person page), a list of Dienstberichte
+  to read, and more columns on the Tauglichkeiten page (owner).
+- Dienstbericht: a person with the role Einweisungsfahrt picks one of the vehicles ticked in the report.
+- Tauglichkeiten page: the Übersicht also gets Erste-Hilfe and Führungszeugnis; a third view "Einweisungen"
+  has one column per vehicle, leaving out vehicles whose name contains "privat" or "Anhänger".
+- An Einweisungsfahrt never expires. A Führungszeugnis counts until its "Bis"; without one, 3 years after
+  "Von" (corrected by the owner the same day; the length is configurable, `FM_FUEHRUNGSZEUGNIS_JAHRE`,
+  default 3). The Einweisungen view's first column "Allgemein" is green for
+  any Einweisungsfahrt, with or without a known vehicle; its tooltip lists the entries (Auflagen, Von).
+- Dienstberichte list: every report feueron lists for the login, narrowed with filters; nothing is listed
+  until the user searches. Read only.
 
 ## Rules that must not break
 

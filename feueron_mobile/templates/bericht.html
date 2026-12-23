@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}{{ report.title if report else "Bericht" }} – feueron mobil{% endblock %}
+{% block content %}
+<p><a href="/dienstberichte{% if back %}?{{ back }}{% endif %}" class="back">‹ Berichte</a></p>
+{% if not report %}
+<p class="alert{% if not retry %} alert-error{% endif %}" role="status">{{ notice }}</p>
+{% else %}
+<h1 class="page-title">{{ report.title }}</h1>
+<p class="muted">{{ number }}{% if report.field("Beginn") %} · {{ report.field("Beginn") }}{% endif %}</p>
+{% if report.missing %}
+<p class="alert" role="status">Nicht lesbar: {{ report.missing|join(", ") }}. Bitte in feueron nachsehen.</p>
+{% endif %}
+<section class="card section">
+  <h2>Bericht</h2>
+  <dl class="facts">
+    {% for label, value in report.fields %}<dt>{{ label }}</dt><dd class="pre-line">{{ value }}</dd>{% endfor %}
+  </dl>
+</section>
+{% if report.vehicles.rows %}
+<section class="card section">
+  <h2>Fahrzeuge <span class="count">{{ report.vehicles.rows|length }}</span></h2>
+  <ul class="plain-list">
+    {% for row in report.vehicles.rows %}
+    <li><strong>{{ row[0] }}</strong>
+      {% set details = [] %}
+      {% for head in report.vehicles.head[1:] %}{% if row[loop.index] %}{% set _ = details.append(head ~ ": " ~ row[loop.index]) %}{% endif %}{% endfor %}
+      {% if details %}<small class="muted block">{{ details|join(" · ") }}</small>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% if report.persons %}
+<section class="card section">
+  <h2>Personen <span class="count">{{ report.persons|length }}</span></h2>
+  <ul class="plain-list">
+    {% for p in report.persons %}
+    <li><strong>{{ p.name }}</strong>{% if p.funktion %} · {{ p.funktion }}{% endif %}{% if p.unter_as %} · unter Atemschutz{% endif %}
+      {% if p.zeiten and not p.zeiten.startswith("wie Bericht") %}<small class="muted block">{{ p.zeiten }}</small>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% if report.closing %}
+<section class="card section">
+  <h2>Abschluss</h2>
+  <dl class="facts">
+    {% for label, value in report.closing %}<dt>{{ label }}</dt><dd class="pre-line">{{ value }}</dd>{% endfor %}
+  </dl>
+</section>
+{% endif %}
+<p class="hint">Nur zum Lesen. Ändern in feueron.</p>
+{% endif %}
+{% endblock %}

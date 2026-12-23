@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block title %}Berichte – feueron mobil{% endblock %}
+{% block content %}
+<h1 class="page-title">Berichte</h1>
+<p class="muted">Dienstberichte aus feueron suchen und lesen.</p>
+{% macro err(name) -%}
+{% if errors.get(name) %}<small class="field-error" id="err-{{ name }}">{{ errors[name] }}</small>{% endif %}
+{%- endmacro %}
+{% if search %}
+<form method="get" action="/dienstberichte" class="card filters berichte-suche" role="search">
+  <input type="hidden" name="suchen" value="1">
+  <div class="filter-fields">
+    <label>Abteilung
+      <select name="abteilung" autocomplete="off">
+        <option value="">Alle</option>
+        {% for a in search.abteilungen %}<option value="{{ a }}"{% if a == filter.abteilung %} selected{% endif %}>{{ a }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Beginn ab
+      <input type="date" name="von" value="{{ filter.von.isoformat() if filter.von else '' }}" required
+             {% if errors.get("von") %}aria-invalid="true" aria-describedby="err-von"{% endif %}>
+      {{ err("von") }}
+    </label>
+    <label>bis
+      <input type="date" name="bis" value="{{ filter.bis.isoformat() if filter.bis else '' }}"
+             {% if errors.get("bis") %}aria-invalid="true" aria-describedby="err-bis"{% endif %}>
+      {{ err("bis") }}
+    </label>
+    <label>Status
+      <select name="status" autocomplete="off">
+        {% for value, text in statuses %}<option value="{{ value }}"{% if value == filter.status %} selected{% endif %}>{{ text }}</option>{% endfor %}
+      </select>
+    </label>
+    {# last: only a login with Ortsfeuerwehren below it has this list #}
+    {% if feuerwehren %}
+    <label>Ortsfeuerwehr
+      <select name="feuerwehr" autocomplete="off">
+        <option value="">Alle</option>
+        {% for value, text in feuerwehren %}<option value="{{ value }}"{% if value == filter.feuerwehr %} selected{% endif %}>{{ text }}</option>{% endfor %}
+      </select>
+    </label>
+    {% endif %}
+  </div>
+  <p><button type="submit" class="btn-primary">Suchen</button></p>
+</form>
+{% endif %}
+<div id="berichte" aria-live="polite">
+{% if notice %}
+<p class="alert{% if not retry %} alert-error{% endif %}" role="status">{{ notice }}
+  {% if retry %}<a href="/dienstberichte">Erneut versuchen</a>{% endif %}</p>
+{% elif result is none %}
+<p class="muted center">Filter wählen und „Suchen“ tippen.</p>
+{% elif not result.rows %}
+<p class="muted center">Keine Berichte mit diesen Filtern.</p>
+{% else %}
+<p class="muted result-count">{{ result.total }} Bericht{{ "e" if result.total != 1 }}{% if result.total > result.rows|length %}, die neuesten {{ result.rows|length }} gezeigt{% endif %}</p>
+{% set back = filter.qs() %}
+<ul class="list">
+  {% for r in result.rows %}
+  <li>
+    <a class="list-item" href="/dienstberichte/{{ r.id }}?nr={{ r.number|urlencode }}&amp;{{ back }}">
+      <span class="list-text">
+        <strong>{{ r.title }}</strong>
+        <small>{% if r.beginn %}{{ r.beginn.strftime("%d.%m.%Y %H:%M") }} · {% endif %}{{ r.number }}{% if r.abteilung %} · {{ r.abteilung }}{% endif %}{% if r.gruppe %} · {{ r.gruppe }}{% endif %}{% if feuerwehren and r.feuerwehr %} · {{ r.feuerwehr }}{% endif %}{% if not r.locked %} · nicht gesperrt{% endif %}</small>
+      </span>
+      <span class="chevron" aria-hidden="true">›</span>
+    </a>
+  </li>
+  {% endfor %}
+</ul>
+{% if result.total > result.rows|length %}<p class="muted center">Mehr als {{ max_rows }} Berichte – bitte Filter enger wählen.</p>{% endif %}
+{% endif %}
+</div>
+{% endblock %}

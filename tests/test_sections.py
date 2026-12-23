@@ -178,3 +178,38 @@ def test_future_start_is_upcoming_not_current():
     assert len(sec.current) == 1 and len(sec.past) == 1  # end-only record counts as current
     rank = section_from_json(DIENSTGRADE, [{"id": "1", "bezeichnung": "HFM", "von": "2027-03-01"}], TODAY)
     assert rank.current == () and rank.past == () and len(rank.upcoming) == 1
+
+
+def test_summary_counts_einweisungsfahrten_per_vehicle_and_the_fuehrungszeugnis_by_bis():
+    data = [
+        {"bezeichnung": "Einweisungsfahrt", "von": "2024-01-01", "bis": None, "auflagen": "MD_HLF - 14-44-1"},
+        {"bezeichnung": "Einweisungsfahrt", "von": "2025-01-01", "bis": None, "auflagen": "MD_MTW - 14-17-1"},
+        {"bezeichnung": "Einweisungsfahrt", "von": "2025-02-01", "bis": None},  # no vehicle named
+        {"bezeichnung": "Führungszeugnis", "von": "2022-06-01", "bis": None},  # no Bis: 3 years
+        {"bezeichnung": "Führungszeugnis", "bis": "2023-01-01"},  # Bis counts, even without Von
+        {"bezeichnung": "Führungszeugnis"},  # neither: never valid
+    ]
+    sec = section_from_json(TAUGLICHKEITEN, data, TODAY)
+    summary = {v.title: (v.state, v.until) for v in sec.summary}
+    assert summary == {
+        "Einweisungsfahrt – MD_HLF - 14-44-1": ("ok", None),
+        "Einweisungsfahrt – MD_MTW - 14-17-1": ("ok", None),
+        "Einweisungsfahrt": ("ok", None),
+        "Führungszeugnis": ("expired", dt.date(2025, 6, 1)),
+    }
+    assert len(sec.entries) == 6  # the history keeps every entry
+    data[3] = {"bezeichnung": "Führungszeugnis", "von": "2022-06-01", "bis": "2030-01-01"}
+    summary = {v.title: v.until for v in section_from_json(TAUGLICHKEITEN, data, TODAY).summary}
+    assert summary["Führungszeugnis"] == dt.date(2030, 1, 1)  # a Bis is taken as it is
+
+
+def test_the_length_of_a_fuehrungszeugnis_without_bis_is_configured():
+    from feueron_mobile.feueron.sections import SECTIONS, with_fuehrungszeugnis_years
+    data = [{"bezeichnung": "Führungszeugnis", "von": "2022-06-01", "bis": None}]
+    five = with_fuehrungszeugnis_years(TAUGLICHKEITEN, 5)
+    assert five.summary_default_years == {"Führungszeugnis": 5}
+    assert TAUGLICHKEITEN.summary_default_years == {"Führungszeugnis": 3}  # unchanged
+    summary = {v.title: (v.state, v.until) for v in section_from_json(five, data, TODAY).summary}
+    assert summary == {"Führungszeugnis": ("ok", dt.date(2027, 6, 1))}
+    other = next(d for d in SECTIONS if d is not TAUGLICHKEITEN)
+    assert with_fuehrungszeugnis_years(other, 5) is other

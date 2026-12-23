@@ -389,22 +389,30 @@ class ReportWizard:
         if not mine:
             raise StepSkipped("Person nicht gefunden")
         before = mine[0]
+        fields = {S.ENTRY_TAUGLICHKEIT_STATUS: S.BULK_TAUGLICHKEIT_DONE}
+        if pt.vehicle:  # an Einweisungsfahrt names its vehicle (owner, 2026-12-23)
+            fields[S.ENTRY_TAUGLICHKEIT_AUFLAGEN] = pt.vehicle
+        vehicle_ok = not pt.vehicle
         with contextlib.suppress(StepFailed):  # the check below decides
             await p.open_entry(S.DBU_MANNS, before.id)
             await p.submit(S.DBU_MANNS, S.ENTRY_TAUGLICHKEIT,
                            {S.ENTRY_TAUGLICHKEIT: pt.kind.tauglichkeit}, S.DBU_MANNS)
-            await p.submit(S.DBU_MANNS, "save",
-                           {S.ENTRY_TAUGLICHKEIT_STATUS: S.BULK_TAUGLICHKEIT_DONE}, S.DBU_MANNS)
+            await p.submit(S.DBU_MANNS, "save", fields, S.DBU_MANNS)
             if pt.kind.atemschutz:
                 await p.open_entry(S.DBU_MANNS, before.id)
                 await p.submit(S.DBU_MANNS, "save", {S.ENTRY_UNDER_AS: "true"}, S.DBU_MANNS)
+            if pt.vehicle:  # the entry, opened again, shows what feueron kept
+                await p.open_entry(S.DBU_MANNS, before.id)
+                kept = parse_form(await p.content()).inputs_by_name.get(S.ENTRY_TAUGLICHKEIT_AUFLAGEN, "")
+                vehicle_ok = " ".join(kept.split()) == pt.vehicle
         now = next((e for e in await self._entries() if e.id == before.id), None)
         await p.goto(S.DBU_MANNS)  # leave a form feueron may still hold open
         # it must carry the Tauglichkeit (and be under Atemschutz), and nothing else may change
         if (now is None or now.tauglichkeit.casefold() != feueron_label.casefold()
                 or (pt.kind.atemschutz and now.unter_as != GRID_YES)
                 or dataclasses.replace(now, tauglichkeit=before.tauglichkeit,
-                                       unter_as=before.unter_as) != before):
+                                       unter_as=before.unter_as) != before
+                or not vehicle_ok):
             return [pt.title]
         if pt.kind.atemschutz:
             under_as.append(pt)

@@ -1,2 +1,2 @@
-{% from "macros/report.html" import extra_group %}
+{% from "macros/report.html" import extra_group with context %}
 {{ extra_group(group, roles, values, chosen, errors, fire_people=fire_people) }}

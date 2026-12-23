@@ -268,7 +268,7 @@ html { scroll-behavior: smooth; scroll-padding-top: calc(120px + env(safe-area-i
              color: var(--muted); font-size: .85rem; overflow-wrap: anywhere; }
 .menu-panel .logout { padding: 0 .25rem .25rem; }
 .menu-panel .btn-ghost { width: 100%; border-color: var(--border); }
-@media (max-width: 44rem) {
+@media (max-width: 52rem) {  /* four links and Abmelden need about 50rem */
   .nav-wide { display: none; }
   .menu { display: block; }
 }
@@ -312,6 +312,10 @@ textarea { resize: vertical; line-height: 1.4; }
 .people .person:not(:has(input[type="checkbox"]:checked)) .role { display: none; }
 .people .person:not(:has(option[value="A"]:checked, option[value="B"]:checked,
   option[value="AGT_UEBUNG"]:checked, option[value="AGT_STRECKE"]:checked)) .vn { display: none; }
+/* the vehicle only for an Einweisungsfahrt */
+.people .einweisung { flex-basis: 100%; font-weight: 400; }
+.people .person:not(:has(input[type="checkbox"]:checked)) .einweisung,
+.people .person:not(:has(option[value="EINWEISUNGSFAHRT"]:checked)) .einweisung { display: none; }
 .extra-group h3 { font-size: .95rem; margin: .75rem 0 .25rem; }
 /* several Feuerwehren: one folded group each, loaded when opened */
 .fire-groups { display: grid; gap: .5rem; }
@@ -417,4 +421,22 @@ textarea { resize: vertical; line-height: 1.4; }
 .tg-table th.tg-sort a:hover { color: var(--accent-text); }
 .tg-table th[aria-sort] a { color: var(--accent-text); }
 .tg-arrow { display: inline-block; margin-left: .2em; font-size: .7em; vertical-align: .1em; }
+/* many columns (Übersicht, Einweisungen): the table scrolls sideways, the names stay */
+.tg-wide { overflow-x: auto; }
+.tg-wide .tg-table th[scope=row] { position: sticky; left: 0; z-index: 1; background: var(--surface);
+                                   min-width: 7.5rem; }
+.tg-wide .tg-table td { width: 3rem; }
+/* one column per vehicle: the names run upwards */
+.tg-vertical .tg-table thead th.tg-head a { writing-mode: vertical-rl; transform: rotate(180deg);
+                                            max-height: 10rem; overflow-wrap: anywhere; }
+.tg-vertical .tg-head .tg-arrow { margin: .2rem 0 0; }
 .tg-head .tg-arrow { display: block; margin: .1rem auto 0; }
+
+/* --- Berichte ------------------------------------------------------------- */
+.berichte-suche { padding-top: .75rem; }
+.berichte-suche .field-error { display: block; }
+.pre-line { white-space: pre-line; }
+.plain-list { list-style: none; margin: 0; padding: 0; }
+.plain-list li { padding: .45rem 0; }
+.plain-list li + li { border-top: 1px solid var(--border); }
+.block { display: block; }

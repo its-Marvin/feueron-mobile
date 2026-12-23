@@ -10,6 +10,7 @@ Pure functions only (no I/O), so this is tested without a browser. The Playwrigh
 from ...localtime import de_date, de_time
 from .models import (
     DEFAULT_LERNEINHEITEN,
+    EINWEISUNG_ROLE,
     EXTRA_ABTEILUNGEN_MAX,
     GRID_FUNKTION,
     GRID_YES,
@@ -98,6 +99,7 @@ __all__ = [
     "Member",
     "ModuleSlot",
     "PERSONS_MAX",
+    "EINWEISUNG_ROLE",
     "PERSON_TAUGLICHKEITEN",
     "PERSON_TAUGLICHKEIT_ABTEILUNGEN",
     "PLZ_MAX",

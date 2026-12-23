@@ -28,7 +28,7 @@
     {% for m in draft.modules %}<dt>{% if draft.modules|length > 1 %}{{ loop.index }}. {% endif %}Modul</dt><dd>{{ m.label }} · {{ m.lerneinheit|capitalize }} · {{ m.beginn.strftime("%H:%M") }}–{{ m.ende.strftime("%H:%M") }}</dd>{% endfor %}
     {% if draft.tauglichkeit %}<dt>Tauglichkeit</dt><dd>{{ draft.tauglichkeit.label }}</dd>{% endif %}
     {% for st in draft.staff %}<dt>{{ st.role_label }}</dt><dd>{{ st.member.name }}{% if st.vorbereitung %} · Vor-/Nachbereitung {{ st.vorbereitung }}{% endif %}</dd>{% endfor %}
-    {% for pt in draft.person_tauglichkeiten %}<dt>{{ pt.kind.label }}</dt><dd>{{ pt.member.name }}{% if pt.minutes %} · {{ pt.minutes }} Minuten unter Atemschutz{% endif %}</dd>{% endfor %}
+    {% for pt in draft.person_tauglichkeiten %}<dt>{{ pt.kind.label }}</dt><dd>{{ pt.member.name }}{% if pt.minutes %} · {{ pt.minutes }} Minuten unter Atemschutz{% endif %}{% if pt.vehicle %} · {{ pt.vehicle }}{% endif %}</dd>{% endfor %}
   </dl>
   {% endif %}
 </section>

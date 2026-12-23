@@ -113,7 +113,11 @@ class FakeFeueron(BaseHTTPRequestHandler):
             return self._json({"children": [{"organisationId": "10", "bezeichnung": "Musterdorf",
                                              "selectable": True, "children": [
                 {"organisationId": "11", "bezeichnung": "Musterdorf-Nord, OF", "selectable": True,
-                 "children": []}]}]})
+                 "legacyFwk": "DEF0001A", "children": []},
+                {"organisationId": "12", "bezeichnung": "Musterdorf-Süd, OF", "selectable": True,
+                 "legacyFwk": "DEF0009", "children": []},
+                {"organisationId": "13", "bezeichnung": "Ohne Code", "selectable": True,
+                 "legacyFwk": "DEF 0001*", "children": []}]}]})
         if path == "/feueron/api/personen/1/stammdaten":
             return self._json(STAMMDATEN)
         if path == "/feueron/api/personen/1/abzeichen":
@@ -290,7 +294,10 @@ def test_person_filters_via_api(fake_server):
         session = await gw.login("max", "geheim")
         options = await session.person_filter_options()
         assert options.abteilungen == ("Einsatzabteilung",) and options.gruppen == ("Atemschutz",)
-        assert options.feuerwehren == (("11", "Musterdorf-Nord, OF"),)
+        assert options.feuerwehren == (("11", "Musterdorf-Nord, OF"), ("12", "Musterdorf-Süd, OF"),
+                                       ("13", "Ohne Code"))
+        # their codes for feueron's old pages; one that isn't a plain code is left out
+        assert options.fwks == (("11", "DEF0001A"), ("12", "DEF0009"))
         calls = len(FakeFeueron.api_calls)
         assert await session.person_filter_options() == options  # kept for a while
         assert len(FakeFeueron.api_calls) == calls
@@ -321,7 +328,7 @@ def test_a_choice_list_that_fails_hides_only_its_own_filter(fake_server, status)
         session = await gw.login("max", "geheim")
         options = await session.person_filter_options()
         assert options.gruppen == () and options.abteilungen == ("Einsatzabteilung",)
-        assert options.feuerwehren == (("11", "Musterdorf-Nord, OF"),)
+        assert options.feuerwehren[0] == ("11", "Musterdorf-Nord, OF")
         await session.close()
 
     try:

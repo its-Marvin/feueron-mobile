@@ -7,6 +7,7 @@ import datetime as dt
 import functools
 import hashlib
 import logging
+import re
 import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
@@ -37,7 +38,11 @@ from .feueron import (
     ReportNotSaved,
     SessionExpired,
 )
+from .feueron.berichte import MAX_ROWS as REPORT_ROWS_MAX
+from .feueron.berichte import STATUS, default_filter
+from .feueron.berichte import filter_from as report_filter_from
 from .feueron.dienstbericht import (
+    EINWEISUNG_ROLE,
     EXTRA_ABTEILUNGEN_MAX,
     MODULE_MINUTES,
     MODULES_MAX,
@@ -57,13 +62,18 @@ from .feueron.dienstbericht import (
 from .feueron.persons import FILTER_VALUE_MAX, FilterOptions, PersonFilter
 from .feueron.sections import format_minutes
 from .feueron.tauglichkeiten import (
+    EINWEISUNGEN,
     SORT_NAME,
     VIEW_BY_KEY,
     VIEWS,
     View,
     ambiguous_count,
+    einweisung_vehicle,
+    einweisungen_view,
+    is_vehicle_key,
     rows_for,
     sort_rows,
+    with_fuehrungszeugnis_years,
 )
 from .security import (
     LOGIN_CSRF_COOKIE,
@@ -105,6 +115,8 @@ DRAFT_COOKIE = "fm_entwurf"
 # Plain (non-htmx) forms and the page they are sent from, to lead back there after a login.
 # The browser sends no Referer (Referrer-Policy: no-referrer).
 FORM_PAGES = {"/dienstbericht": "/dienstbericht/neu", "/dienstbericht/entwurf": "/dienstbericht/neu"}
+#: A report's number as feueron's list gives it ("2026-123").
+REPORT_NUMBER = re.compile(r"\d{4}-\d{1,8}")
 #: Parts of a page that are opened as a page without JavaScript: a login leads back to the page.
 TABLE_PAGES = {"/tauglichkeiten/tabelle": "/tauglichkeiten"}
 
@@ -240,9 +252,11 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
     tauglichkeiten = tuple(Choice(value, label) for value, label in settings.tauglichkeiten)
     templates.env.globals.update(has_modules=has_modules, is_youth=is_youth,
                                  has_person_tauglichkeiten=has_person_tauglichkeiten,
+                                 einweisung_vehicle=einweisung_vehicle, EINWEISUNG_ROLE=EINWEISUNG_ROLE,
                                  MODULES_MAX=MODULES_MAX,
                                  MODULE_MINUTES=MODULE_MINUTES, static_url=static_url,
-                                 TAUGLICHKEITEN=tauglichkeiten, VERSION=__version__)
+                                 TAUGLICHKEITEN=tauglichkeiten, VERSION=__version__,
+                                 FUEHRUNGSZEUGNIS_YEARS=settings.fuehrungszeugnis_years)
     app.state.store = store
     app.state.throttle = throttle
     app.state.pair_throttle = pair_throttle
@@ -627,7 +641,10 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         wanted = clean_query(params.get("feuerwehr"), 12)
         known = {i for i, _ in options.feuerwehren} if options else set()
         sort = clean_query(params.get("sort"), 20)
-        if sort not in {part.key for part in view.parts}:
+        if view.key == EINWEISUNGEN:  # its columns are the vehicles: checked once they are loaded
+            if not is_vehicle_key(sort):
+                sort = SORT_NAME
+        elif sort not in {part.key for part in view.parts}:
             sort = SORT_NAME  # also a part of another view: after the view changed
         return TgChoice(view, wanted if wanted in known else "", sort,
                         clean_query(params.get("richtung"), 4) == "ab")
@@ -638,9 +655,39 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         return {"options": options, "view_choices": VIEW_CHOICES, "view": choice.view,
                 "feuerwehr": choice.feuerwehr, "tg": choice, "qs": choice.qs()}
 
-    async def load_tauglichkeiten(session: AppSession, choice: TgChoice) -> dict:
+    async def einweisungen(session: AppSession, choice: TgChoice, options: FilterOptions | None,
+                           ctx: dict) -> View | None:
+        """The Einweisungen view with the Feuerwehr's vehicles as its columns; None (and a
+        notice in `ctx`) when there are none to show."""
+        if options and options.feuerwehren and not choice.feuerwehr:
+            ctx["notice"] = "Wähle eine Ortsfeuerwehr: Fahrzeuge führt feueron je Feuerwehr."
+            return None
+        try:
+            vehicles = await session.feueron.feuerwehr_vehicles(choice.feuerwehr)
+        except NotFound:
+            ctx["notice"] = "Für diese Feuerwehr gibt es in feueron keine Fahrzeugliste."
+            return None
+        except AccessDenied:
+            ctx["notice"] = "Du darfst die Fahrzeuge in feueron nicht abrufen."
+            return None
+        except FeueronUnavailable:
+            ctx["notice"], ctx["retry"] = "feueron ist gerade nicht erreichbar.", True
+            return None
+        view = einweisungen_view((v.value, v.label) for v in vehicles)
+        if len(view.parts) < 2:  # only the general column
+            ctx["notice"] = "feueron liefert für diese Feuerwehr keine Fahrzeuge."
+            return None
+        return view
+
+    async def load_tauglichkeiten(session: AppSession, choice: TgChoice,
+                                  options: FilterOptions | None) -> dict:
         view = choice.view
         ctx: dict = {"rows": None, "notice": None, "retry": False, "ambiguous": 0}
+        if view.key == EINWEISUNGEN:
+            found = await einweisungen(session, choice, options, ctx)
+            if found is None:
+                return ctx
+            view = ctx["view"] = found  # the columns the table shows
         try:
             data = await session.feueron.tauglichkeiten(choice.feuerwehr)
         except NotFound:
@@ -650,6 +697,7 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         except FeueronUnavailable:
             ctx["notice"], ctx["retry"] = "feueron ist gerade nicht erreichbar.", True
         else:
+            view = with_fuehrungszeugnis_years(view, settings.fuehrungszeugnis_years)
             ctx["rows"] = sort_rows(rows_for(data, view, localtime.today()), view, choice.sort,
                                     choice.descending)
             ctx["ambiguous"] = ambiguous_count(ctx["rows"])
@@ -670,13 +718,81 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         """The table: an htmx partial; without JavaScript the whole page with it."""
         session = await current_session(request)
         ctx = await tauglichkeit_context(request, session)
-        ctx.update(await load_tauglichkeiten(session, ctx["tg"]))
+        ctx.update(await load_tauglichkeiten(session, ctx["tg"], ctx["options"]))
         if not request.headers.get("HX-Request"):
             return render(request, "tauglichkeiten.html", session=session, lazy=False, **ctx)
         resp = render(request, "partials/tauglichkeiten_table.html", session=session, oob=True, **ctx)
         # the address follows the choice, so the back button and a reload bring it back
         resp.headers["HX-Replace-Url"] = "/tauglichkeiten" + (f"?{ctx['qs']}" if ctx["qs"] else "")
         return resp
+
+    # --- Berichte: list and read Dienstberichte -------------------------------------
+    async def report_list_context(session: AppSession, params: Any) -> dict:
+        """The search form (feueron's choices) and the filter as sent ("suchen"), else the
+        default; nothing is searched here."""
+        ctx: dict[str, Any] = {"search": None, "filter": default_filter(localtime.today()),
+                               "errors": {}, "feuerwehren": (), "notice": None, "retry": False,
+                               "result": None, "statuses": [(k, v[1]) for k, v in STATUS.items()]}
+        try:
+            search = await session.feueron.report_search_options()
+        except AccessDenied:
+            ctx["notice"] = "Du darfst in feueron keine Dienstberichte suchen."
+            return ctx
+        except (FeueronUnavailable, NotFound):
+            ctx["notice"], ctx["retry"] = "feueron ist gerade nicht erreichbar.", True
+            return ctx
+        options = await filter_options(session)
+        # the person filter's Feuerwehren, by the code feueron's Dienstbuch uses
+        feuerwehren = tuple((code, label) for oid, label in (options.feuerwehren if options else ())
+                            if (code := options.fwk_of(oid) if options else ""))
+        ctx.update(search=search, feuerwehren=feuerwehren)
+        if params.get("suchen"):
+            ctx["filter"], ctx["errors"] = report_filter_from(params, search, tuple(c for c, _ in feuerwehren),
+                                                       localtime.today())
+        return ctx
+
+    @app.get("/dienstberichte")
+    async def report_list(request: Request) -> Response:
+        """The Berichte page: filters, and the reports they find once the user searches."""
+        session = await current_session(request)
+        ctx = await report_list_context(session, request.query_params)
+        if ctx["search"] is not None and request.query_params.get("suchen") and not ctx["errors"]:
+            try:
+                ctx["result"] = await session.feueron.search_reports(ctx["filter"])
+            except AccessDenied:
+                ctx["notice"] = "Du darfst in feueron keine Dienstberichte suchen."
+            except (FeueronUnavailable, NotFound):
+                ctx["notice"], ctx["retry"] = "feueron ist gerade nicht erreichbar.", True
+        status = 422 if ctx["errors"] else 200
+        return render(request, "berichte.html", status, session=session, max_rows=REPORT_ROWS_MAX,
+                      today=localtime.today(), **ctx)
+
+    @app.get("/dienstberichte/{report_id}")
+    async def report_view(request: Request, report_id: str) -> Response:
+        """One report, read from feueron's pages. Opened from the list: `nr` is its number there."""
+        session = await current_session(request)
+        number = request.query_params.get("nr", "")
+        if not report_id.isdigit() or len(report_id) > 12 or not REPORT_NUMBER.fullmatch(number):
+            return render(request, "bericht.html", 404, session=session, report=None, back="",
+                          notice="Diesen Bericht gibt es nicht. Bitte aus der Liste öffnen.")
+        ctx = await report_list_context(session, request.query_params)
+        back = ctx["filter"].qs() if request.query_params.get("suchen") and not ctx["errors"] else ""
+        if ctx["search"] is None:
+            return render(request, "bericht.html", 503 if ctx["retry"] else 403, session=session,
+                          report=None, back=back, notice=ctx["notice"])
+        try:
+            report = await session.feueron.read_report(report_id, number, ctx["filter"])
+        except NotFound:
+            return render(request, "bericht.html", 404, session=session, report=None, back=back,
+                          notice="feueron zeigt diesen Bericht nicht (mehr). Bitte neu suchen.")
+        except AccessDenied:
+            return render(request, "bericht.html", 403, session=session, report=None, back=back,
+                          notice="Du darfst diesen Bericht in feueron nicht sehen.")
+        except FeueronUnavailable:
+            return render(request, "bericht.html", 503, session=session, report=None, back=back,
+                          notice="feueron ist gerade nicht erreichbar.", retry=True)
+        return render(request, "bericht.html", session=session, report=report, number=number,
+                      back=back)
 
     # --- Dienstbericht ----------------------------------------------------------
     def loaded_people(options: ReportOptions, values: Iterable[str], abteilungen: Iterable[str]
@@ -752,6 +868,7 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         return {"options": options, "abteilung": abteilung, "topics": sorted_topics(topics),
                 "members": members, "staff_group": staff, "extra_groups": groups,
                 "roles": roles_for(abteilung), "fire_people": fire_people, "fire_vehicles": fire_vehicles,
+                "form_vehicles": options.vehicles,  # the vehicles on the form (Einweisungsfahrt)
                 "all_members": members + (staff[1] if staff else ())
                 + tuple(m for _, g in groups for m in g)}
 

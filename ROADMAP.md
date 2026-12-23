@@ -6,12 +6,7 @@ admins) and [DEVELOPMENT.md](DEVELOPMENT.md) (technical); the changes of each ve
 
 ## Planned features
 
-- Persons: reports
-- Tauglichkeiten: Einweisungsfahrten per vehicle. feueron's entries don't say which vehicle; the
-  Dienstbericht could write the vehicle into a field of the Tauglichkeit (older entries would be
-  completed by hand in feueron), and the Tauglichkeiten page would then show one column per vehicle
-- Dienstbericht: roles Fahrzeugführer and Maschinist
-- Dienstbericht: list and edit your own reports
+- Dienstbericht: edit your own reports
 - Nebenbericht (Einsatzbericht)
 
 ## Open topics: verify against real feueron
@@ -38,6 +33,11 @@ marked `UNVERIFIED`.
 - The report "Tauglichkeiten Übersicht" with an account that has fewer rights
 - Ausbildungsfortschritt: the names and statuses of QS2 and of the old Truppmannausbildung Teil 1/2 and
   Grundausbildung in the Ausbildungen tab (only QS1 was seen); `ausbildung.BASIC_TRAINING_*`
+- Einweisungsfahrt per vehicle: when feueron copies the person entry's "Auflagen Stichwort" to the
+  person's Tauglichkeit (assumed: when the report is locked), and that the Einweisungen view then shows it
+- Reading Dienstberichte: the search with another Feuerwehr (`fwk`), whether Dbu-Abschluss opens read only
+  with a plain GET, and whether opening a report needs a search in the same session first (the app
+  searches again when the Berichtsnummer does not match)
 - Tauglichkeit für alle: that the bulk change leaves the other fields of Ausbilder entries untouched
   (the app compares the entries before and after)
 

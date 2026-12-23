@@ -11,11 +11,14 @@ from __future__ import annotations
 
 import datetime as dt
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from .. import localtime
 from ..localtime import de_date
+
+#: feueron's name of a Führungszeugnis (the person page and the Tauglichkeiten page)
+FUEHRUNGSZEUGNIS = "Führungszeugnis"
 
 # --- configuration --------------------------------------------------------------
 
@@ -35,6 +38,11 @@ class SectionDef:
     hide_values: dict[str, str] = field(default_factory=dict)
     #: show a "current status" list: latest validity per title (Tauglichkeiten)
     summarize: bool = False
+    #: in that list, kinds counted per value of one of their facts: title -> the fact's label
+    #: (an Einweisungsfahrt per vehicle, which stands in "Auflagen")
+    summary_by: dict[str, str] = field(default_factory=dict)
+    #: in that list, kinds that without "Bis" are valid this many years after "Von": title -> years
+    summary_default_years: dict[str, int] = field(default_factory=dict)
 
     @property
     def anchor(self) -> str:
@@ -80,7 +88,10 @@ SECTIONS: tuple[SectionDef, ...] = (
                 "ort": "Ort", "einsatzNr": "Einsatz-Nr.", "auflagen": "Auflagen", "info1": "Info",
                 "info2": "Info 2", "infoAtemschutz": "Info Atemschutz",
                 "extendedOrganisationName": "Organisation", "voraussetzungenStatus": "Voraussetzungen"},
-               hide_values={"voraussetzungenStatus": "ERFUELLT"}, summarize=True),
+               hide_values={"voraussetzungenStatus": "ERFUELLT"}, summarize=True,
+               # as on the Tauglichkeiten page (owner, 2026-12-23)
+               summary_by={"Einweisungsfahrt": "Auflagen"},
+               summary_default_years={FUEHRUNGSZEUGNIS: 3}),  # see `with_fuehrungszeugnis_years`
     SectionDef("fahrerlaubnisse", "Fahrerlaubnisse", G_ED,
                {"bezeichnung": "Klasse", "ausstellungsbehoerde": "Ausstellungsbehörde",
                 "fuehrerscheinnummer": "Führerscheinnummer", "info1": "Info", "info2": "Info 2"},
@@ -280,18 +291,37 @@ def years_before(d: dt.date, years: int) -> dt.date:
         return d.replace(year=d.year - years, day=28)
 
 
-def summarize(entries: list[Entry], today: dt.date) -> tuple[Validity, ...]:
+def years_after(d: dt.date, years: int) -> dt.date:
+    try:
+        return d.replace(year=d.year + years)
+    except ValueError:  # 29 February
+        return d.replace(year=d.year + years, day=28)
+
+
+def summarize(entries: list[Entry], today: dt.date, by: dict[str, str] | None = None,
+              default_years: dict[str, int] | None = None) -> tuple[Validity, ...]:
     """Latest validity per title; expired and soon-expiring first.
 
     An active entry without an end date is valid indefinitely and wins over dated ones.
-    Kinds that expired more than EXPIRED_VISIBLE_YEARS ago are left out (still in the history)."""
+    Kinds that expired more than EXPIRED_VISIBLE_YEARS ago are left out (still in the history).
+    `by`: titles counted per value of a fact ("Einweisungsfahrt – <vehicle>"); `default_years`:
+    titles that, without an end date, are valid that long after their start (none without a start)."""
     latest: dict[str, dt.date] = {}
     for e in entries:
         if e.upcoming:  # not valid yet: must not hide an expired one of the same kind
             continue
         until = e.end if e.end else (dt.date.max if e.active else None)
-        if until and (e.title not in latest or until > latest[e.title]):
-            latest[e.title] = until
+        years = (default_years or {}).get(e.title, 0)
+        if years and not e.end:  # without "Bis" counted from "Von"; never valid without either
+            if e.start is None:
+                continue
+            until = years_after(e.start, years)
+        title = e.title
+        if by and e.title in by:
+            detail = next((v for label, v in e.facts if label == by[e.title]), "")
+            title = f"{e.title} – {detail}" if detail else e.title
+        if until and (title not in latest or until > latest[title]):
+            latest[title] = until
     cutoff = years_before(today, EXPIRED_VISIBLE_YEARS)
     out = []
     for title, until in latest.items():
@@ -308,10 +338,19 @@ def summarize(entries: list[Entry], today: dt.date) -> tuple[Validity, ...]:
     return tuple(sorted(out, key=lambda v: (order[v.state], v.until or dt.date.max, v.title)))
 
 
+def with_fuehrungszeugnis_years(defn: SectionDef, years: int) -> SectionDef:
+    """The section with the configured length of a Führungszeugnis without "Bis"
+    (FM_FUEHRUNGSZEUGNIS_JAHRE)."""
+    if FUEHRUNGSZEUGNIS not in defn.summary_default_years:
+        return defn
+    return replace(defn, summary_default_years={**defn.summary_default_years, FUEHRUNGSZEUGNIS: years})
+
+
 def section_from_json(defn: SectionDef, data: Any, today: dt.date | None = None) -> Section:
     today = today or localtime.today()
     items = data if isinstance(data, list) else []
     entries = [e for e in (entry_from_json(i, defn, today) for i in items) if e]
     entries.sort(key=lambda e: (not e.active, -e.sort_date.toordinal()))  # current first
-    summary = summarize(entries, today) if defn.summarize else ()
+    summary = (summarize(entries, today, defn.summary_by, defn.summary_default_years)
+               if defn.summarize else ())
     return Section(defn, tuple(entries), summary)

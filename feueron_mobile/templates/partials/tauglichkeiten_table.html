@@ -30,6 +30,7 @@
   <span class="tg-sym" aria-hidden="true">{{ symbols[s.state] }}</span>
   <span class="tg-tip" role="tooltip"><strong>{{ part.title }}</strong>: {{ status_text(s) }}
     {%- if s.parts %}<span class="tg-parts">{% for p, sub in s.parts %}<span class="tg-part tg-part-{{ sub.state }}">{{ p.title }}: {{ status_text(sub) }}</span>{% endfor %}</span>{% endif -%}
+    {%- if s.entries %}<span class="tg-parts">{% for e in s.entries %}<span class="tg-part">{{ e.auflagen or "ohne Fahrzeug" }}{% if e.start %}, seit {{ e.start|date_de }}{% endif %}</span>{% endfor %}</span>{% endif -%}
   </span>
 </span>
 {%- endmacro %}
@@ -40,7 +41,7 @@
 <p class="card section muted">{% if view.gruppe and gruppe_known %}In der Gruppe „{{ view.gruppe }}“ der Einsatzabteilung ist niemand eingetragen.{% elif view.gruppe %}In der Einsatzabteilung hat niemand einen Eintrag dazu.{% else %}In der Einsatzabteilung ist niemand eingetragen.{% endif %}</p>
 {% else %}
 <p class="result-count">{{ rows|length }} Person{{ "en" if rows|length != 1 }}{% if view.gruppe %}{% if gruppe_known %} der Gruppe „{{ view.gruppe }}“{% else %} mit einem Eintrag dazu{% endif %}{% endif %}</p>
-<div class="card tg-card">
+<div class="card tg-card{% if view.parts|length > 4 %} tg-wide{% endif %}{% if view.key == "einweisungen" %} tg-vertical{% endif %}">
   <table class="tg-table">
     <caption class="sr-only">Tauglichkeiten, Ansicht {{ view.title }}</caption>
     <thead>
@@ -65,7 +66,7 @@
   <li><span class="tg tg-expired"><span class="tg-sym" aria-hidden="true">✕</span></span> abgelaufen</li>
   <li><span class="tg tg-none"><span class="tg-sym" aria-hidden="true">–</span></span> nicht vorhanden</li>
 </ul>
-<p class="hint">Antippen zeigt die Daten, eine Spaltenüberschrift sortiert danach.{% if view.key == "uebersicht" %} Atemschutz ist gültig, solange alle vier Teile gültig sind (Ansicht „Atemschutz“).{% endif %}</p>
+<p class="hint">Antippen zeigt die Daten, eine Spaltenüberschrift sortiert danach.{% if view.key == "uebersicht" %} Atemschutz ist gültig, solange alle vier Teile gültig sind (Ansicht „Atemschutz“). Ein Führungszeugnis gilt bis zu seinem „Bis“; ist keins eingetragen, {{ FUEHRUNGSZEUGNIS_YEARS }} Jahr{{ "e" if FUEHRUNGSZEUGNIS_YEARS != 1 }} ab „Von“. Bei Erste Hilfe zählt der neueste Eintrag.{% elif view.key == "einweisungen" %} Eine Einweisungsfahrt gilt unbefristet. Das Fahrzeug steht in feueron im „Auflagen Stichwort“ der Tauglichkeit. „Allgemein“ zählt jede Einweisungsfahrt, auch ohne oder mit unbekanntem Fahrzeug; Antippen zeigt, was eingetragen ist. Privatfahrzeuge und Anhänger sind ausgelassen.{% endif %}</p>
 {% if ambiguous %}
 <p class="hint">{{ ambiguous }} Personen haben den gleichen Namen wie eine andere Person. Die feueron-Auswertung nennt keine Personalnummer, deshalb „?“.</p>
 {% endif %}

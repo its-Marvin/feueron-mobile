@@ -167,6 +167,33 @@
     countPeople();
   }
 
+  // --- Einweisungsfahrt: the vehicle is one of those ticked in the report ----------
+  // The server lists the vehicles it knew; vehicles of a Feuerwehr loaded later only show up
+  // here. Only vehicles marked data-einweisung (no private cars or trailers) are offered.
+  function tickedVehicles() {
+    var out = [];
+    Array.prototype.forEach.call(
+      document.querySelectorAll("input[name='fahrzeug'][data-einweisung]:checked"), function (box) {
+        var label = box.closest("label");
+        var text = label ? label.textContent.replace(/\s+/g, " ").trim() : box.value;
+        if (!out.some(function (v) { return v.value === box.value; })) out.push({ value: box.value, text: text });
+      });
+    return out;
+  }
+
+  function syncEinweisung() {
+    var vehicles = tickedVehicles();
+    Array.prototype.forEach.call(document.querySelectorAll("select[data-einweisung-fahrzeug]"), function (sel) {
+      var current = sel.value;
+      while (sel.options.length > 1) sel.remove(1);
+      vehicles.forEach(function (v) {
+        var option = new Option(v.text, v.value);
+        option.selected = v.value === current;
+        sel.add(option);
+      });
+    });
+  }
+
   // --- Draft: the unsent form, kept on this device for one account ---------------
   // Stored per owner (an anonymous marker of the account the page was made for). After
   // a new login the fresh form asks the server to fill it in again (/dienstbericht/entwurf).
@@ -342,11 +369,15 @@
   });
   document.addEventListener("change", function (e) {
     if (e.target && e.target.name === "person") countPeople();
+    var name = (e.target && e.target.name) || "";
+    if (name === "fahrzeug") syncEinweisung();
   });
   document.addEventListener("DOMContentLoaded", setupPeople);
   document.addEventListener("DOMContentLoaded", function () { markErrors(true); });
   document.addEventListener("htmx:afterSettle", function () { markErrors(false); announceProgress(); });
   document.addEventListener("htmx:afterSettle", setupPeople);
+  document.addEventListener("DOMContentLoaded", syncEinweisung);
+  document.addEventListener("htmx:afterSettle", syncEinweisung);
   document.addEventListener("input", saveSoon);
   document.addEventListener("change", saveSoon);
   document.addEventListener("htmx:afterSettle", function () { if (draftForm()) saveSoon(); });

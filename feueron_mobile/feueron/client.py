@@ -32,6 +32,21 @@ from ..config import Settings
 from . import selectors as S
 from .api import api_get
 from .ausbildung import ModuleProgress, basic_levels, in_training, progress_from_json
+from .berichte import (
+    MAX_ROWS,
+    ReportFilter,
+    ReportList,
+    ReportView,
+    SearchOptions,
+    fields_from_page,
+    newest_first,
+    persons_from_grid,
+    rows_from_json,
+    search_fields,
+    search_options_from_page,
+    vehicles_from_page,
+    with_missing,
+)
 from .dienstbericht import (
     Choice,
     Member,
@@ -68,7 +83,7 @@ from .persons import (
     merge_and_filter,
     search_terms,
 )
-from .sections import SECTIONS, Section, SectionDef, section_from_json
+from .sections import SECTIONS, Section, SectionDef, section_from_json, with_fuehrungszeugnis_years
 from .tauglichkeiten import (
     TAUGLICHKEIT_ABTEILUNGEN,
     VIEWS,
@@ -96,6 +111,10 @@ class FeueronSession(Protocol):
     async def report_gruppe(self, gruppe: str, fwk: str = "") -> tuple[Member, ...]: ...
     async def report_members(self, abteilung: str, fwk: str) -> tuple[Member, ...]: ...
     async def report_vehicles(self, fwk: str) -> tuple[Choice, ...]: ...
+    async def feuerwehr_vehicles(self, feuerwehr: str = "") -> tuple[Choice, ...]: ...
+    async def report_search_options(self) -> SearchOptions: ...
+    async def search_reports(self, f: ReportFilter) -> ReportList: ...
+    async def read_report(self, report_id: str, number: str, f: ReportFilter) -> ReportView: ...
     async def create_report(self, draft: ReportDraft,
                             progress: Progress | None = None) -> ReportResult: ...
     async def close(self) -> None: ...
@@ -254,7 +273,8 @@ class PlaywrightFeueronSession:
                 except FeueronUnavailable:
                     return defn.title
             raw[defn.endpoint] = data
-            return section_from_json(defn, data)
+            return section_from_json(with_fuehrungszeugnis_years(defn, self._settings.fuehrungszeugnis_years),
+                                     data)
 
         loaded = await asyncio.gather(*(fetch_section(d) for d in SECTIONS))
         sections = tuple(s for s in loaded if isinstance(s, Section) and s.entries)
@@ -452,6 +472,107 @@ class PlaywrightFeueronSession:
                                     {S.PICK_FWK: search})
             return vehicles_from_json(vehicles)
         return await self._cached("fahrzeuge:" + fwk, lambda: self._with_page(work))
+
+    async def feuerwehr_vehicles(self, feuerwehr: str = "") -> tuple[Choice, ...]:
+        """The vehicles of one of the person filter's Feuerwehren (organisation id), or of the
+        login's own unit ("") where it has none below it. NotFound when feueron's vehicle list
+        can't be searched for it (a Samtgemeinde itself has no vehicles)."""
+        options = await self.report_options()
+        if not feuerwehr:
+            if options.per_feuerwehr:
+                raise NotFound()
+            return options.vehicles
+        if not feuerwehr.isdigit():
+            raise ValueError("organisation id must be digits")
+        fwk = (await self.person_filter_options()).fwk_of(feuerwehr)
+        if not fwk:
+            raise NotFound()
+        if options.feuerwehr(fwk) is None:  # not in the pickers' chooser
+            if fwk == options.fwk and not options.per_feuerwehr:
+                return options.vehicles
+            raise NotFound()
+        return await self.report_vehicles(fwk)
+
+    # --- Reading Dienstberichte: feueron's Dienstbuch search, GET requests only ----------
+
+    @staticmethod
+    async def _open_report_search(p: FeueronPages) -> None:
+        """The Dienstbuch tab of feueron's search."""
+        await p.goto(S.DBU_SEARCH_START)
+        if not p.path().endswith(S.DBU_SEARCH):
+            raise AccessDenied()  # no search module for this user
+        await p.submit(S.DBU_SEARCH, S.DBU_SEARCH_TAB, {}, S.DBU_SEARCH)
+
+    async def _run_report_search(self, p: FeueronPages, f: ReportFilter) -> None:
+        await self._open_report_search(p)
+        await p.submit(S.DBU_SEARCH_DBU, S.DBU_SEARCH_SUBMIT, search_fields(f), S.DBU_SEARCH_DBU)
+
+    async def report_search_options(self) -> SearchOptions:
+        async def work(p: FeueronPages) -> SearchOptions:
+            await self._open_report_search(p)
+            return search_options_from_page(await p.content())
+        return await self._cached("berichte-suche", lambda: self._with_page(work))
+
+    async def search_reports(self, f: ReportFilter) -> ReportList:
+        """The reports the search finds, newest first; at most MAX_ROWS (`total` says how many)."""
+        async def work(p: FeueronPages) -> ReportList:
+            await self._run_report_search(p, f)
+            try:  # all hits at once (verified); the newest MAX_ROWS are shown
+                rows, total = rows_from_json(await p.api(S.DBU_SEARCH_DBU, S.DBU_SEARCH_LIST_PARAMS))
+            except ValueError:
+                raise FeueronUnavailable("unexpected report list") from None
+            if f.feuerwehr:  # only the chosen Feuerwehr's, whatever feueron made of the choice
+                rows = [r for r in rows if r.fwk == f.feuerwehr]
+                total = len(rows)
+            return ReportList(newest_first(rows)[:MAX_ROWS], max(total, len(rows)))
+        return await self._with_page(work)
+
+    async def read_report(self, report_id: str, number: str, f: ReportFilter) -> ReportView:
+        """One report's pages, read only. `number`: its Berichtsnummer from the list: a report
+        that opens with another number is not shown (the search runs again first)."""
+        if not report_id.isdigit() or len(report_id) > 12:
+            raise ValueError("report id must be digits")
+
+        async def open_it(p: FeueronPages) -> tuple[tuple[str, str], ...] | None:
+            await p.goto(S.DBU_SEARCH_DBU, {"action": "select", "id": report_id})
+            if not p.path().endswith(S.DBU_MAIN):
+                return None
+            fields = fields_from_page(await p.content())
+            shown = next((v for k, v in fields if k == "Berichtsnummer"), "")
+            return fields if shown == number else None
+
+        async def work(p: FeueronPages) -> ReportView | None:
+            fields = await open_it(p)
+            if fields is None:  # feueron may need its search first (or the list is old)
+                await self._run_report_search(p, f)
+                fields = await open_it(p)
+                if fields is None:
+                    return None
+            view = ReportView(report_id, fields)
+            await p.goto(S.DBU_FZG)
+            if p.path().endswith(S.DBU_FZG):
+                view = dataclasses.replace(view, vehicles=vehicles_from_page(await p.content()))
+            else:
+                view = with_missing(view, "Fahrzeuge")
+            await p.goto(S.DBU_MANNS)
+            try:
+                if not p.path().endswith(S.DBU_MANNS):
+                    raise StepFailed()
+                people = await p.grid(S.DBU_MANNS, S.DBU_MANNS_LIST_PARAMS, persons_from_grid, "Personen")
+                view = dataclasses.replace(view, persons=tuple(people))
+            except StepFailed:
+                view = with_missing(view, "Personen")
+            await p.goto(S.DBU_ABSCHLUSS)  # UNVERIFIED read only
+            if p.path().endswith(S.DBU_ABSCHLUSS):
+                view = dataclasses.replace(view, closing=fields_from_page(await p.content()))
+            else:
+                view = with_missing(view, "Abschluss")
+            return view
+
+        found = await self._with_page(work)
+        if found is None:
+            raise NotFound()
+        return found
 
     async def create_report(self, draft: ReportDraft,
                             progress: Progress | None = None) -> ReportResult:

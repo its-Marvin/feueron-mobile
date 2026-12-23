@@ -493,6 +493,30 @@ def test_grids_show_atemschutz():
 
 
 def test_einweisungsfahrt_is_given_to_single_people_without_a_time():
-    draft, errors = _validate(person=["11"], rolle_11="EINWEISUNGSFAHRT", vn_11="")
+    draft, errors = _validate(person=["11"], rolle_11="EINWEISUNGSFAHRT", vn_11="",
+                              fahrzeug=["501"], fzg_11="501")
     assert errors == {}
-    assert draft.person_tauglichkeiten == (PersonTauglichkeit(REPORT_MEMBERS[ABT][0], EINWEISUNG, ""),)
+    assert draft.person_tauglichkeiten == (
+        PersonTauglichkeit(REPORT_MEMBERS[ABT][0], EINWEISUNG, "", "MD_HLF - 14-44-1"),)
+    assert draft.person_tauglichkeiten[0].title == "Einweisungsfahrt Max Mustermann (MD_HLF - 14-44-1)"
+
+
+@pytest.mark.parametrize("form", [
+    {},  # no vehicle chosen
+    {"fzg_11": "502"},  # a vehicle of the form, but not ticked in this report
+    {"fzg_11": "999"},  # not on the form at all
+])
+def test_einweisungsfahrt_needs_one_of_the_reports_vehicles(form):
+    draft, errors = _validate(person=["11"], rolle_11="EINWEISUNGSFAHRT", fahrzeug=["501"], **form)
+    assert draft is None and errors == {
+        "fzg_11": "Fahrzeug der Einweisungsfahrt wählen: eines der Fahrzeuge dieses Berichts."}
+
+
+def test_einweisungsfahrt_not_on_a_trailer():
+    options = dataclasses.replace(REPORT_OPTIONS, vehicles=(*REPORT_OPTIONS.vehicles, Choice("509", "Anhänger 1")))
+    base = {"abteilung": ABT, "datum": "2026-12-13", "beginn": "19:00", "ende": "21:30",
+            "thema": REPORT_TOPICS[ABT][0].key, "rolle_11": "EINWEISUNGSFAHRT", "fzg_11": "509"}
+    lists = {"person": ["11"], "fahrzeug": ["509"]}
+    draft, errors = validate_draft(lambda n: base.get(n, ""), lambda n: lists.get(n, []), options,
+                                   REPORT_TOPICS[ABT], REPORT_MEMBERS[ABT], today=TODAY)
+    assert draft is None and "fzg_11" in errors

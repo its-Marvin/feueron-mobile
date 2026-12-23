@@ -26,7 +26,7 @@
     {% if session %}
     {% set here = request.url.path %}
     {% macro nav_links() %}
-      {% for href, label, section in [("/personen", "Personen", "/personen"), ("/tauglichkeiten", "Tauglichkeiten", "/tauglichkeiten"), ("/dienstbericht/neu", "Dienstbericht", "/dienstbericht")] %}
+      {% for href, label, section in [("/personen", "Personen", "/personen"), ("/tauglichkeiten", "Tauglichkeiten", "/tauglichkeiten"), ("/dienstbericht/neu", "Dienstbericht", "/dienstbericht"), ("/dienstberichte", "Berichte", "/dienstberichte")] %}
       <a href="{{ href }}"{% if here == section or here.startswith(section ~ "/") %} aria-current="page"{% endif %}>{{ label }}</a>
       {% endfor %}
     {% endmacro %}

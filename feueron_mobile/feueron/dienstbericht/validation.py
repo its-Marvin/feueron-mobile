@@ -7,6 +7,7 @@ import unicodedata
 from collections.abc import Callable, Iterable
 
 from ... import localtime
+from ..tauglichkeiten import einweisung_vehicle, vehicle_auflagen
 from .models import (
     KM_MAX,
     MODULE_MINUTES,
@@ -224,7 +225,15 @@ def validate_draft(
                 if not minutes:
                     errors[f"vn_{pid}"] = "Zeit unter Atemschutz angeben, z. B. 20 (Minuten) oder 0:20."
                     continue
-            own.append(PersonTauglichkeit(member, kind, minutes))
+            vehicle = ""
+            if kind.vehicle:  # one of the vehicles ticked in this report
+                use = next((v for v in vehicles if v.id == get(f"fzg_{pid}")), None)
+                if use is None or not einweisung_vehicle(use.label):
+                    errors[f"fzg_{pid}"] = ("Fahrzeug der Einweisungsfahrt wählen: eines der "
+                                            "Fahrzeuge dieses Berichts.")
+                    continue
+                vehicle = vehicle_auflagen(use.label)
+            own.append(PersonTauglichkeit(member, kind, minutes, vehicle))
             continue
         if role == ROLE_PARTICIPANT:
             continue

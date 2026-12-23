@@ -205,12 +205,13 @@ def pair_key(client: str, user: str) -> str:
 
 #: Pages a login may lead back to. Only the app's own pages: no open redirect.
 _LOGIN_TARGETS = re.compile(r"/(?:personen(?:/\d{1,12}(?:/ausbildungsfortschritt)?)?|tauglichkeiten"
-                            r"|dienstbericht/(?:neu|fortschritt))")
+                            r"|dienstbericht/(?:neu|fortschritt)|dienstberichte)")
 
 #: Query strings only where they hold a choice, never free text (no search terms, i.e. names, in
-#: the login URL): the parameters allowed per page, each once, with a short value of [a-z0-9].
+#: the login URL): the parameters allowed per page, each once, with a short value of [a-z0-9-]
+#: (a sort key may be "fzg-<id>"). The Berichte list's filters hold names: not kept.
 _LOGIN_TARGET_PARAMS = {"/tauglichkeiten": frozenset({"ansicht", "feuerwehr", "sort", "richtung"})}
-_CHOICE_VALUE = re.compile(r"[a-z0-9]{1,20}")
+_CHOICE_VALUE = re.compile(r"[a-z0-9][a-z0-9-]{0,19}")
 
 
 def login_target(target: str | None) -> str | None:

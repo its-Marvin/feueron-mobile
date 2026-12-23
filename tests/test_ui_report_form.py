@@ -265,3 +265,57 @@ def test_feuerwehren_opened_quickly_offer_nobody_twice_and_retry_after_a_lost_an
             await browser.close()
 
     asyncio.run(run())
+
+
+def test_einweisungsfahrt_offers_the_ticked_vehicles(served):
+    url, gateway = served
+
+    async def run():
+        async with async_playwright() as p:
+            browser, page, errors = await _open_form(p, url)
+            field = page.locator("select[name=fzg_11]")
+            await page.check("input[name=person][value='11']")
+            assert not await field.is_visible()  # only with the role Einweisungsfahrt
+            await page.select_option("select[name=rolle_11]", "EINWEISUNGSFAHRT")
+            assert await field.is_visible()
+
+            async def offered():
+                return [await o.get_attribute("value") for o in await field.locator("option").all()]
+            assert await offered() == [""]  # no vehicle ticked yet
+            await page.check("input[name=fahrzeug][value='502']")
+            await page.check("input[name=fahrzeug][value='501']")
+            assert await offered() == ["", "501", "502"]
+            await field.select_option("502")
+            await page.uncheck("input[name=fahrzeug][value='501']")
+            assert await offered() == ["", "502"] and await field.input_value() == "502"
+            await page.uncheck("input[name=fahrzeug][value='502']")
+            assert await offered() == [""] and await field.input_value() == ""
+            assert errors == []
+            await browser.close()
+
+    asyncio.run(run())
+
+
+def test_einweisungsfahrt_offers_vehicles_of_a_feuerwehr_loaded_later(served):
+    url, gateway = served
+    gateway.next_feuerwehren = True
+
+    async def run():
+        async with async_playwright() as p:
+            browser, page, errors = await _open_form(p, url)
+            people = page.locator("#personen details.fire-group")
+            await people.nth(0).locator("summary").click()
+            await page.wait_for_selector("#personen input[name=person][value='61']")
+            await page.check("input[name=person][value='61']")
+            await page.select_option("select[name=rolle_61]", "EINWEISUNGSFAHRT")
+            vehicles = page.locator("details.fire-group:has(.fire-load[hx-get*='fahrzeuge'])")
+            await vehicles.nth(0).locator("summary").click()
+            await page.wait_for_selector("input[name=fahrzeug][value='601']")
+            await page.check("input[name=fahrzeug][value='601']")
+            options = page.locator("select[name=fzg_61] option")
+            assert [await o.text_content() for o in await options.all()] == [
+                "– Fahrzeug wählen –", "NH_LF - 14-42-1"]
+            assert errors == []
+            await browser.close()
+
+    asyncio.run(run())

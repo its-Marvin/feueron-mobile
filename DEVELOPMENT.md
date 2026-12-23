@@ -34,6 +34,7 @@ browser ──HTTPS──► FastAPI (Jinja + htmx) ──► SessionStore ─�
 | `feueron_mobile/feueron/selectors.py` | **All** feueron URLs, CSS selectors and API paths. Update this file when feueron changes |
 | `feueron_mobile/feueron/persons.py` | Pure logic: umlaut-tolerant search variants, result filtering, JSON → dataclasses |
 | `feueron_mobile/feueron/tauglichkeiten.py` | Pure logic for the Tauglichkeiten page: feueron's report CSV → entries, the views and their columns (`VIEWS`, feueron's names per column), state per person and column |
+| `feueron_mobile/feueron/berichte.py` | Pure logic for reading Dienstberichte: the search filter (`filter_from`, `search_fields`), feueron's result grid → `ReportRow`s, a report's read pages (label/value pairs, the vehicle table, the people grid) → `ReportView` |
 | `feueron_mobile/feueron/ausbildung.py` | Pure logic for the Ausbildungsfortschritt: who is still in training (`in_training`), a person's Ausbildungsmodule → stages with open and done modules; the QS1/QS2 catalogue comes from `ausbildungsmodule.json` |
 | `feueron_mobile/feueron/sections.py` | Generic list sections of the person page (`SECTIONS`): title/date/facts extraction, current vs. past, validity summary |
 | `feueron_mobile/feueron/dienstbericht/` | Pure logic for reports: `models.py` (the report, its parts, rules per Abteilung), `validation.py` (the form against feueron's choices), `parsing.py` (feueron's wizard pages, pickers, grids and Dienstart/Thema menu). The package re-exports all of it |
@@ -54,7 +55,7 @@ The routes only talk to the `FeueronGateway`/`FeueronSession` protocols, so test
 | GET | `/personen/{id}` | Person detail: master data, one feueron request (id must be digits) |
 | GET | `/personen/{id}/ausbildungsfortschritt?q=` | htmx: the Ausbildungsfortschritt in place of its button (one slow feueron request, `/api/personen/{id}/ausbildungsmodule`); errors stay in the card. Without htmx: the whole person page with it |
 | GET | `/personen/{id}/abschnitte?q=` | htmx: partial with the person's list sections (a feueron request each) and their links in the jump bar (`hx-swap-oob`); errors stay on the page (200, "Erneut laden" only when feueron was unreachable). Without htmx (the page's `<noscript>` link): the whole person page with the sections in it |
-| GET | `/tauglichkeiten?ansicht=&feuerwehr=` | The Tauglichkeiten page (view and Ortsfeuerwehr dropdowns); the table follows through htmx |
+| GET | `/tauglichkeiten?ansicht=&feuerwehr=` | The Tauglichkeiten page (views `uebersicht`, `atemschutz`, `einweisungen`; Ortsfeuerwehr dropdown); the table follows through htmx. `einweisungen` has one column per vehicle of the chosen Feuerwehr (`feuerwehr_vehicles`, sort key `fzg-<id>`) |
 | GET | `/tauglichkeiten/tabelle?ansicht=&feuerwehr=` | htmx: the table (feueron's report, people of the Einsatzabteilung); the answer replaces the address (`HX-Replace-Url`). Without htmx (the `<noscript>` link and the form's button): the whole page with it |
 | GET | `/dienstbericht/neu` | Report form; choices come from feueron (cached 10 min per session). With the draft marker cookie (`fm_entwurf=1`, set by `report.js`) a small loading page instead, which sends the draft to `/dienstbericht/entwurf`; `?ohne_entwurf=1` skips it |
 | GET | `/dienstbericht/abteilung?abteilung=` | htmx partial: Dienstart/Thema and people of one Abteilung (people via `hx-swap-oob`) |
@@ -65,6 +66,8 @@ The routes only talk to the `FeueronGateway`/`FeueronSession` protocols, so test
 | POST | `/dienstbericht/entwurf` | Session CSRF token; the form again, filled in with a draft kept on the device (sent by `report.js` after a new login). Sends nothing to feueron |
 | GET | a POST-only address (`/dienstbericht`, `/dienstbericht/entwurf`, `/logout`) | Opened as a page (reload, old tab): 303 to the form's page (`FORM_PAGES`) or `/`, which leads through the login when needed. Other wrong methods: plain 405 |
 | GET | `/dienstbericht/fortschritt` | Progress while the report is entered (htmx polls it every 2 s, `HX-Redirect` when done); afterwards the outcome, or the form again with the error |
+| GET | `/dienstberichte?abteilung=&von=&bis=&status=&feuerwehr=&suchen=1` | Search Dienstberichte (read only). Nothing is searched without `suchen`; only values the form offers are taken, `von` is required, at most three years; invalid filters → 422 with the messages. One feueron search (all rows in one answer), newest 200 shown |
+| GET | `/dienstberichte/{id}?nr=&<filters>` | One report, read only: fields, Fahrzeuge, Personen, Abschluss (parts that could not be read are named). `id` digits, `nr` `YYYY-N`; feueron's Berichtsnummer must match `nr`, otherwise 404 |
 | GET | `/healthz` | Liveness |
 
 ## Security model
@@ -383,6 +386,10 @@ feueron (attended sessions, owner's account) and what is only assumed (`UNVERIFI
   ("Qualifikationsstufe Einsatzfähigkeit", `QS1`) (2026-12-21)
 - The pickers' Feuerwehr chooser (`fwkedit.do`) and searching an Ortsfeuerwehr with a Samtgemeinde login
   (2026-12-22)
+- The Dienstbericht search (`ea-standard-search`, tab Dienstbuch, its fields and the grid JSON with all rows
+  at once), opening a report (`?action=select&id=`) and reading Dbu-Main, Dbu-Fzg and Dbu-Manns; the
+  person entry's field "Auflagen Stichwort" of a Tauglichkeit (text, at most 80 characters), and that the
+  organisation tree's `legacyFwk` is the pickers' Feuerwehr code (2026-12-23)
 
 ## Adding a feueron feature
 

@@ -33,7 +33,7 @@ def test_menu_button_on_a_phone(served):
             await page.tap(".menu summary")
             assert await panel.is_visible()
             links = panel.locator("nav a")
-            assert await links.all_text_contents() == ["Personen", "Tauglichkeiten", "Dienstbericht"]
+            assert await links.all_text_contents() == ["Personen", "Tauglichkeiten", "Dienstbericht", "Berichte"]
             assert await panel.locator("a[aria-current=page]").text_content() == "Tauglichkeiten"
             assert await panel.locator("button", has_text="Abmelden").is_visible()
             await page.touchscreen.tap(200, 700)  # a tap outside closes it
@@ -61,11 +61,29 @@ def test_links_in_the_bar_on_a_wide_screen(served):
             await _login(page, url, "/personen")
             assert not await page.locator(".menu").is_visible()
             nav = page.locator(".mainnav")
-            assert await nav.locator("a").all_text_contents() == ["Personen", "Tauglichkeiten", "Dienstbericht"]
+            assert await nav.locator("a").all_text_contents() == [
+                "Personen", "Tauglichkeiten", "Dienstbericht", "Berichte"]
             assert await nav.locator("a[aria-current=page]").text_content() == "Personen"
             assert await page.locator(".nav-wide button", has_text="Abmelden").is_visible()
             await nav.locator("a", has_text="Tauglichkeiten").click()
             await page.wait_for_url("**/tauglichkeiten")
+            await browser.close()
+
+    asyncio.run(run())
+
+
+def test_the_bar_fits_just_above_the_menu_width(served):
+    url, _ = served
+
+    async def run():
+        async with async_playwright() as p:
+            browser = await p.chromium.launch()
+            page = await browser.new_page(viewport={"width": 834, "height": 800})  # 52rem + 2px
+            await _login(page, url, "/personen")
+            assert await page.locator(".mainnav").is_visible()
+            fits = await page.evaluate(
+                "() => { const b = document.querySelector('.topbar'); return b.scrollWidth <= b.clientWidth; }")
+            assert fits
             await browser.close()
 
     asyncio.run(run())
