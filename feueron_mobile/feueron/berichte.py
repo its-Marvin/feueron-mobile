@@ -353,6 +353,8 @@ class ReportPerson:
     funktion: str = ""
     zeiten: str = ""
     unter_as: bool = False
+    #: the entry's "Erlangte Tauglichkeit" (feueron's grid leaves the key out when there is none)
+    tauglichkeit: str = ""
 
 
 def persons_from_grid(data: Any) -> tuple[list[ReportPerson], int]:
@@ -367,7 +369,8 @@ def persons_from_grid(data: Any) -> tuple[list[ReportPerson], int]:
         if not rid.isdigit() or len(rid) > 12:
             continue
         out.append(ReportPerson(rid, _text(r.get("person")), _text(r.get("funktion")),
-                                _text(r.get("zeiten")), _text(r.get("unterAs")).casefold() == "ja"))
+                                _text(r.get("zeiten")), _text(r.get("unterAs")).casefold() == "ja",
+                                _text(r.get(S.DBU_MANNS_TAUGLICHKEIT))))
     total = _text(data.get("totalrows"), 10)
     return out, int(total) if total.isdigit() else len(out)
 
@@ -389,6 +392,17 @@ class ReportView:
     def title(self) -> str:
         parts = [self.field("Dienstart"), self.field("Thema")]
         return " – ".join(p for p in parts if p) or "Dienstbericht"
+
+    @property
+    def when(self) -> str:
+        """Beginn and Ende ("21.12.2026 18:00 – 19:00"; the end's date only on another day)."""
+        start, end = self.field("Beginn"), self.field("Ende")
+        if not end or end == start:
+            return start
+        day, _, time = end.partition(" ")
+        if time and start.partition(" ")[0] == day:
+            end = time
+        return f"{start} – {end}" if start else f"bis {end}"
 
 
 def with_missing(view: ReportView, what: str) -> ReportView:

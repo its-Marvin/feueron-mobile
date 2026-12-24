@@ -549,25 +549,44 @@ class PlaywrightFeueronSession:
                 if fields is None:
                     return None
             view = ReportView(report_id, fields)
-            await p.goto(S.DBU_FZG)
-            if p.path().endswith(S.DBU_FZG):
+            if await tab(p, S.DBU_TAB_FZG, S.DBU_FZG):
                 view = dataclasses.replace(view, vehicles=vehicles_from_page(await p.content()))
             else:
                 view = with_missing(view, "Fahrzeuge")
-            await p.goto(S.DBU_MANNS)
             try:
-                if not p.path().endswith(S.DBU_MANNS):
+                if not await tab(p, S.DBU_TAB_MANNS, S.DBU_MANNS):
                     raise StepFailed()
                 people = await p.grid(S.DBU_MANNS, S.DBU_MANNS_LIST_PARAMS, persons_from_grid, "Personen")
                 view = dataclasses.replace(view, persons=tuple(people))
             except StepFailed:
                 view = with_missing(view, "Personen")
-            await p.goto(S.DBU_ABSCHLUSS)  # UNVERIFIED read only
-            if p.path().endswith(S.DBU_ABSCHLUSS):
+            if await tab(p, S.DBU_TAB_ABSCHLUSS, S.DBU_ABSCHLUSS):
                 view = dataclasses.replace(view, closing=fields_from_page(await p.content()))
             else:
                 view = with_missing(view, "Abschluss")
             return view
+
+        async def tab(p: FeueronPages, name: str, target: str) -> bool:
+            """To another page of the open report with feueron's tab, as its read-only view does
+            (the page's own form, nothing filled in). From the report page that is open; if that
+            fails, once more from the report's first page (a tab that did not open leaves
+            feueron elsewhere)."""
+            here = "/" + p.path().rsplit("/", 1)[-1]
+            if here.startswith("/ea-standard-Dbu-"):
+                try:
+                    await p.submit(here, name, {}, target)
+                    return True
+                except StepFailed:
+                    if here == S.DBU_MAIN:
+                        return False
+            await p.goto(S.DBU_MAIN)
+            if not p.path().endswith(S.DBU_MAIN):
+                return False
+            try:
+                await p.submit(S.DBU_MAIN, name, {}, target)
+            except StepFailed:
+                return False
+            return True
 
         found = await self._with_page(work)
         if found is None:

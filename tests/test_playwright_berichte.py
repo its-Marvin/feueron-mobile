@@ -1,5 +1,6 @@
 """The client reading Dienstberichte from a local fake of feueron's search and report pages
-(layout as recorded 2026-12-23, values made up). Reading sends no form of a report."""
+(layout as recorded 2026-12-23, values made up). Reading moves between the report's pages with
+feueron's tabs only, as its read-only view does: no edit mode, nothing saved."""
 from __future__ import annotations
 
 import asyncio
@@ -36,6 +37,8 @@ class B:
         cls.no_search_module = False
         cls.list_broken = False
         cls.abschluss_missing = False
+        cls.page = ""  # the report page feueron's tabs led to (a plain GET shows it empty)
+        cls.no_fzg_tab = False
 
 
 class FakeBerichte(FakeDienstbuch):
@@ -65,17 +68,26 @@ class FakeBerichte(FakeDienstbuch):
                 rid = q.get("id", "")
                 if rid not in REPORTS or (B.select_needs_search and not B.searched):
                     return self._redirect("/feueron/ea-standard-search-filter.do")
-                B.opened = rid
+                B.opened, B.page = rid, "ea-standard-Dbu-Main.do"
                 return self._redirect("/feueron/ea-standard-dispatch-DBU.do")
         if name == "ea-standard-dispatch-DBU.do":
             W.gets.append(self.path)
             return self._redirect("/feueron/ea-standard-Dbu-Main.do")
-        if B.opened and name in ("ea-standard-Dbu-Main.do", "ea-standard-Dbu-Fzg.do", "ea-standard-Dbu-Abschluss.do"):
+        if B.opened and name in ("ea-standard-Dbu-Main.do", "ea-standard-Dbu-Fzg.do", "ea-standard-Dbu-Abschluss.do",
+                                 "ea-standard-Dbu-Manns.do"):
             W.gets.append(self.path)
+            if name == "ea-standard-Dbu-Manns.do" and q.get("submitName") == "listdata.data":
+                if B.page != name:  # as feueron: nothing without its tab
+                    return self._json({"totalrows": 0, "rows": []})
+                return super().do_GET()
+            if name == "ea-standard-Dbu-Main.do":
+                B.page = name
             return self._read_page(name)
         return super().do_GET()
 
     def _read_page(self, name: str):
+        if name != "ea-standard-Dbu-Main.do" and B.page != name:  # a plain GET: empty, as seen in feueron
+            return self._html(_form(name, '<table id=fahrzeuge><tr><td>Fahrzeug</td></tr></table>'))
         nr, _, _ = REPORTS[B.opened]
         if B.wrong_number:
             nr = "2026-99"
@@ -93,14 +105,29 @@ class FakeBerichte(FakeDienstbuch):
             return self._html(_form("ea-standard-Dbu-Fzg.do",
                 '<table id=fahrzeuge><tr><td class="recordListHeaderCell">Fahrzeug</td><td>Bes.</td></tr>'
                 '<tr><td>MD_HLF - 14-44-1</td><td>1/8</td></tr></table>'))
-        if B.abschluss_missing:
-            return self._redirect("/feueron/fehler.do")
+        if name == "ea-standard-Dbu-Manns.do":
+            return self._html(_form(name, '<div id="grid"></div>'))
         return self._html(_form("ea-standard-Dbu-Abschluss.do",
             '<div class="editDiv"><span class="labelSpan">Verfasser:</span>'
             '<span class="editSpan">Max Mustermann</span></div>'))
 
+    TABS = {"fzg": "ea-standard-Dbu-Fzg.do", "manns": "ea-standard-Dbu-Manns.do",
+            "abschluss": "ea-standard-Dbu-Abschluss.do"}
+
     def do_POST(self):
         name = self.path.partition("?")[0].rsplit("/", 1)[-1]
+        if B.opened and name.startswith("ea-standard-Dbu-"):  # feueron's tabs in the read-only view
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
+            form = dict(urllib.parse.parse_qsl(body, keep_blank_values=True))
+            W.posts.append((name, form.get("submitName", ""), form))
+            assert form.get("OWASP-CSRFTOKEN") == "TOKEN-1"
+            target = self.TABS.get(form.get("submitName", ""))
+            if target is None or name != B.page or (B.no_fzg_tab and target.endswith("Fzg.do")):
+                return self._redirect("/feueron/fehler.do")
+            if target.endswith("Abschluss.do") and B.abschluss_missing:
+                return self._redirect("/feueron/fehler.do")
+            B.page = target
+            return self._redirect("/feueron/" + target)
         if name not in ("ea-standard-search-filter.do", "ea-standard-search-dienstbuch-filter.do"):
             return super().do_POST()
         body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
@@ -127,14 +154,21 @@ def berichte():
     server = ThreadingHTTPServer(("127.0.0.1", 0), FakeBerichte)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     W.entries = [{"id": "9001", "pid": "11", "label": "Mustermann, Max", "role": "A", "modul": "", "art": "",
-                  "zeiten": "wie Bericht", "vn": "", "leiter": ""}]
+                  "zeiten": "wie Bericht", "vn": "", "leiter": ""},
+                 {"id": "9002", "pid": "12", "label": "Musterfrau, Erika", "role": "", "modul": "", "art": "",
+                  "zeiten": "wie Bericht", "vn": "", "leiter": "", "taugl": "1035"}]
     yield f"http://127.0.0.1:{server.server_address[1]}/feueron"
     server.shutdown()
 
 
 def _report_posts():
-    """Forms sent to a report's own pages: reading must send none."""
+    """Forms sent to a report's own pages: reading sends only feueron's tabs."""
     return [(n, s) for n, s, _ in W.posts if n.startswith("ea-standard-Dbu-") or n == "ea-standard-new.do"]
+
+
+#: The tabs a read takes: Main -> Fahrzeuge -> Personen -> Abschluss
+READ_TABS = [("ea-standard-Dbu-Main.do", "fzg"), ("ea-standard-Dbu-Fzg.do", "manns"),
+             ("ea-standard-Dbu-Manns.do", "abschluss")]
 
 
 def test_the_search_gives_feuerons_choices_and_its_hits(berichte):
@@ -158,16 +192,19 @@ def test_the_search_gives_feuerons_choices_and_its_hits(berichte):
     asyncio.run(_with_gateway(_settings(berichte), run))
 
 
-def test_a_report_is_read_with_get_requests_only(berichte):
+def test_a_report_is_read_with_feuerons_tabs_only(berichte):
     async def run(gw):
         session = await gw.login("max", "geheim")
         view = await session.read_report("4711", "2026-17", FILTER)
         assert view.title == "Übungsdienst – Thema 4711" and view.field("Berichtsnummer") == "2026-17"
         assert view.vehicles.rows == (("MD_HLF - 14-44-1", "1/8"),)
-        assert [(p.name, p.funktion) for p in view.persons] == [("Mustermann, Max", "Ausbilder/Leiter")]
+        assert [(p.name, p.funktion, p.tauglichkeit) for p in view.persons] == [
+            ("Mustermann, Max", "Ausbilder/Leiter", ""), ("Musterfrau, Erika", "Teilnehmer", "Einweisungsfahrt")]
         assert view.closing == (("Verfasser", "Max Mustermann"),) and view.missing == ()
         assert B.searches == []  # opened straight away
-        assert _report_posts() == []
+        assert _report_posts() == READ_TABS  # no edit mode, no save
+        assert all(set(form) == {"submitName", "OWASP-CSRFTOKEN"} for page, _, form in W.posts
+                   if page.startswith("ea-standard-Dbu-"))  # nothing filled in
         assert session._page.url == "about:blank"
         await session.close()
 
@@ -211,6 +248,22 @@ def test_a_page_of_the_report_that_does_not_open_is_named(berichte):
         session = await gw.login("max", "geheim")
         view = await session.read_report("4711", "2026-17", FILTER)
         assert view.missing == ("Abschluss",) and view.persons
+        await session.close()
+
+    asyncio.run(_with_gateway(_settings(berichte), run))
+
+
+def test_without_the_vehicles_tab_the_people_are_still_read(berichte):
+    B.no_fzg_tab = True
+
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        view = await session.read_report("4711", "2026-17", FILTER)
+        assert view.missing == ("Fahrzeuge",) and view.vehicles.rows == ()
+        assert [p.name for p in view.persons] == ["Mustermann, Max", "Musterfrau, Erika"]  # from Main, its tab
+        assert view.closing == (("Verfasser", "Max Mustermann"),)
+        assert _report_posts() == [("ea-standard-Dbu-Main.do", "fzg"), ("ea-standard-Dbu-Main.do", "manns"),
+                                   ("ea-standard-Dbu-Manns.do", "abschluss")]
         await session.close()
 
     asyncio.run(_with_gateway(_settings(berichte), run))

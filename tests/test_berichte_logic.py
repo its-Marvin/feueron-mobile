@@ -151,3 +151,19 @@ def test_login_targets_of_the_new_pages():
     assert login_target("/tauglichkeiten?ansicht=einweisungen&feuerwehr=11&sort=fzg-501") == \
         "/tauglichkeiten?ansicht=einweisungen&feuerwehr=11&sort=fzg-501"
     assert login_target("/tauglichkeiten?sort=-x") is None
+
+
+def test_a_reports_time_span_and_its_peoples_tauglichkeiten():
+    from feueron_mobile.feueron.berichte import ReportView, persons_from_grid
+
+    def when(*fields):
+        return ReportView("1", fields).when
+    assert when(("Beginn", "21.12.2026 18:00"), ("Ende", "21.12.2026 19:00")) == "21.12.2026 18:00 – 19:00"
+    assert when(("Beginn", "21.12.2026 22:00"), ("Ende", "22.12.2026 01:00")) == \
+        "21.12.2026 22:00 – 22.12.2026 01:00"  # another day: with its date
+    assert when(("Beginn", "21.12.2026 18:00")) == "21.12.2026 18:00"
+    assert when(("Ende", "21.12.2026 19:00")) == "bis 21.12.2026 19:00" and when() == ""
+    rows, total = persons_from_grid({"totalrows": 2, "rows": [
+        {"id": 1, "person": "Mustermann, Max", "funktion": "Teilnehmer", "erlangteTauglichkeit": "Einweisungsfahrt"},
+        {"id": 2, "person": "Musterfrau, Erika", "funktion": "Teilnehmer"}]})  # none: the key is left out
+    assert [p.tauglichkeit for p in rows] == ["Einweisungsfahrt", ""] and total == 2

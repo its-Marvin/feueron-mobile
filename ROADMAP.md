@@ -35,8 +35,8 @@ marked `UNVERIFIED`.
   Grundausbildung in the Ausbildungen tab (only QS1 was seen); `ausbildung.BASIC_TRAINING_*`
 - Einweisungsfahrt per vehicle: when feueron copies the person entry's "Auflagen Stichwort" to the
   person's Tauglichkeit (assumed: when the report is locked), and that the Einweisungen view then shows it
-- Reading Dienstberichte: the search with another Feuerwehr (`fwk`), whether Dbu-Abschluss opens read only
-  with a plain GET, and whether opening a report needs a search in the same session first (the app
+- Reading Dienstberichte: the search with another Feuerwehr (`fwk`), whether the tab "abschluss" opens
+  Dbu-Abschluss in the read-only view, and whether opening a report needs a search in the same session first (the app
   searches again when the Berichtsnummer does not match)
 - Tauglichkeit für alle: that the bulk change leaves the other fields of Ausbilder entries untouched
   (the app compares the entries before and after)

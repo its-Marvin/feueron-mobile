@@ -387,7 +387,9 @@ feueron (attended sessions, owner's account) and what is only assumed (`UNVERIFI
 - The pickers' Feuerwehr chooser (`fwkedit.do`) and searching an Ortsfeuerwehr with a Samtgemeinde login
   (2026-12-22)
 - The Dienstbericht search (`ea-standard-search`, tab Dienstbuch, its fields and the grid JSON with all rows
-  at once), opening a report (`?action=select&id=`) and reading Dbu-Main, Dbu-Fzg and Dbu-Manns; the
+  at once), opening a report (`?action=select&id=`) and reading Dbu-Main, Dbu-Fzg and Dbu-Manns, reached
+  with feueron's tabs (the page's form with submitName `fzg`/`manns`, as its read-only view does; a plain
+  GET of those pages showed them empty); the
   person entry's field "Auflagen Stichwort" of a Tauglichkeit (text, at most 80 characters), and that the
   organisation tree's `legacyFwk` is the pickers' Feuerwehr code (2026-12-23)
 

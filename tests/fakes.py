@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import datetime as dt
 from dataclasses import replace
 
@@ -64,11 +65,13 @@ REPORT_ROWS = (
 REPORT_VIEW = ReportView(
     "4711",
     fields=(("Organisation", "Musterdorf, OF"), ("Berichtsnummer", "2026-17"),
-            ("Beginn", "10.12.2026 19:00"), ("Dienstart", "Übungsdienst"), ("Thema", "Technische Hilfe"),
+            ("Beginn", "10.12.2026 19:00"), ("Ende", "10.12.2026 21:00"), ("Dienstart", "Übungsdienst"),
+            ("Thema", "Technische Hilfe"),
             ("Bemerkung", "Rettungsschere geübt\nzweite Zeile")),
     vehicles=Table(("Fahrzeug", "Bes.", "Gef.km"), (("MD_HLF - 14-44-1", "1/8", "12"),)),
     persons=(ReportPerson("1", "Mustermann, Max", "Ausbilder/Leiter"),
-             ReportPerson("2", "Musterfrau, Erika", "Teilnehmer", "10.12.2026 19:30 - 21:00", True)),
+             ReportPerson("2", "Musterfrau, Erika", "Teilnehmer", "10.12.2026 19:30 - 21:00", True,
+                          "Einsatzübung unter Atemschutz")),
     closing=(("Verfasser", "Max Mustermann"),),
 )
 
@@ -335,6 +338,11 @@ class FakeSession:
             raise AccessDenied()
         if self.bericht_mode == "unavailable":
             raise FeueronUnavailable()
+        if self.bericht_mode == "empty":  # read, but nothing entered
+            return dataclasses.replace(REPORT_VIEW, vehicles=Table((), ()), persons=())
+        if self.bericht_mode == "unreadable":  # those pages did not open
+            return dataclasses.replace(REPORT_VIEW, vehicles=Table((), ()), persons=(),
+                                       missing=("Fahrzeuge", "Personen"))
         return REPORT_VIEW
 
     async def create_report(self, draft, progress=None):

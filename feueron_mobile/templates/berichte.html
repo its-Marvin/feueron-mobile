@@ -7,7 +7,8 @@
 {% if errors.get(name) %}<small class="field-error" id="err-{{ name }}">{{ errors[name] }}</small>{% endif %}
 {%- endmacro %}
 {% if search %}
-<form method="get" action="/dienstberichte" class="card filters berichte-suche" role="search">
+{# the answer opens at its hits (#treffer): on a phone the filters fill the screen #}
+<form method="get" action="/dienstberichte#treffer" class="card filters berichte-suche" role="search">
   <input type="hidden" name="suchen" value="1">
   <div class="filter-fields">
     <label>Abteilung
@@ -46,22 +47,22 @@
 {% endif %}
 <div id="berichte" aria-live="polite">
 {% if notice %}
-<p class="alert{% if not retry %} alert-error{% endif %}" role="status">{{ notice }}
+<p class="alert{% if not retry %} alert-error{% endif %}" role="status" id="treffer">{{ notice }}
   {% if retry %}<a href="/dienstberichte">Erneut versuchen</a>{% endif %}</p>
 {% elif result is none %}
 <p class="muted center">Filter wählen und „Suchen“ tippen.</p>
 {% elif not result.rows %}
-<p class="muted center">Keine Berichte mit diesen Filtern.</p>
+<p class="muted center" id="treffer">Keine Berichte mit diesen Filtern.</p>
 {% else %}
-<p class="muted result-count">{{ result.total }} Bericht{{ "e" if result.total != 1 }}{% if result.total > result.rows|length %}, die neuesten {{ result.rows|length }} gezeigt{% endif %}</p>
+<p class="muted result-count" id="treffer">{{ result.total }} Bericht{{ "e" if result.total != 1 }}{% if result.total > result.rows|length %}, die neuesten {{ result.rows|length }} gezeigt{% endif %}</p>
 {% set back = filter.qs() %}
 <ul class="list">
   {% for r in result.rows %}
   <li>
     <a class="list-item" href="/dienstberichte/{{ r.id }}?nr={{ r.number|urlencode }}&amp;{{ back }}">
       <span class="list-text">
-        <strong>{{ r.title }}</strong>
-        <small>{% if r.beginn %}{{ r.beginn.strftime("%d.%m.%Y %H:%M") }} · {% endif %}{{ r.number }}{% if r.abteilung %} · {{ r.abteilung }}{% endif %}{% if r.gruppe %} · {{ r.gruppe }}{% endif %}{% if feuerwehren and r.feuerwehr %} · {{ r.feuerwehr }}{% endif %}{% if not r.locked %} · nicht gesperrt{% endif %}</small>
+        <strong>{{ r.number }} · {{ r.title }}</strong>
+        <small>{% if r.beginn %}{{ r.beginn.strftime("%d.%m.%Y %H:%M") }}{% if r.abteilung %} · {% endif %}{% endif %}{{ r.abteilung }}{% if r.gruppe %} · {{ r.gruppe }}{% endif %}{% if feuerwehren and r.feuerwehr %} · {{ r.feuerwehr }}{% endif %}{% if not r.locked %} · nicht gesperrt{% endif %}</small>
       </span>
       <span class="chevron" aria-hidden="true">›</span>
     </a>

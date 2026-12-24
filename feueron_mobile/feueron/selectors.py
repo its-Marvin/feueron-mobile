@@ -147,6 +147,9 @@ SEL_DBU_ENTRY_OPTIONS = "select[name='selectedAusbildungsleiterId'] option"
 #: or "wie Bericht..."), dauerVorNachbereitung}]} from DBU_MANNS with PICK_LIST_PARAMS
 #: (verified 2026-12-14). UNVERIFIED: paging with "pagenum" (all rows came at once).
 DBU_MANNS_LIST_PARAMS = PICK_LIST_PARAMS
+#: A row's "Erlangte Tauglichkeit" in that grid: its name as text, the key left out when there is
+#: none (verified 2026-12-23: "Einweisungsfahrt", "Einsatzübung unter Atemschutz")
+DBU_MANNS_TAUGLICHKEIT = "erlangteTauglichkeit"
 
 # One person entry, edited on the Personen page (verified 2026-12-14, attended):
 # GET DBU_MANNS?action=select&id=<entry> selects it, "change" opens it for editing.
@@ -213,13 +216,17 @@ SEL_DBU_ERRORS = ".errors, .error, .formerrors, .fehler, .meldung-fehler"
 # (submitName DBU_SEARCH_TAB, answered on the same address) shows the Dienstbuch's search
 # form, whose action is DBU_SEARCH_DBU. "do_search" runs it with the fields below; the hits
 # come as grid JSON from DBU_SEARCH_DBU with DBU_SEARCH_LIST_PARAMS. A hit opens with
-# GET DBU_SEARCH_DBU?action=select&id=<id> (302 via ea-standard-dispatch-DBU.do to DBU_MAIN);
-# the report's pages DBU_FZG and DBU_MANNS then answer GET, read only.
+# GET DBU_SEARCH_DBU?action=select&id=<id> (302 via ea-standard-dispatch-DBU.do to DBU_MAIN).
+# Its other pages are reached as feueron's own read-only view does: the page's form with one of
+# the tab names below as submitName (recorded: Main -> "manns"/"fzg", Fzg -> "manns",
+# Manns -> "fzg"; no ea-edit-start, so nothing is changed). A plain GET of DBU_FZG or DBU_MANNS
+# right after opening showed no vehicles and no people (owner, 2026-12-23).
 # feueron sends all hits at once, whatever the page size (235 of 235 with pagesize 10).
 # UNVERIFIED: DBU_SEARCH_FWK with another Feuerwehr than the login's
-# (the form has feueron's Feuerwehr chooser, like the pickers); GET DBU_ABSCHLUSS of a report
-# opened read only; whether "select" needs the search in the same feueron session (the app
-# runs it again when the report did not open).
+# (the form has feueron's Feuerwehr chooser, like the pickers); Manns -> "abschluss" in a report
+# opened read only (used by the wizard in edit mode); whether "select" needs the search in the
+# same feueron session (the app runs it again when the report did not open).
+DBU_TAB_FZG, DBU_TAB_MANNS, DBU_TAB_ABSCHLUSS = "fzg", "manns", "abschluss"
 DBU_SEARCH_START = "/modul-switch.do?modul=ea-standard-search"
 DBU_SEARCH = "/ea-standard-search-filter.do"
 DBU_SEARCH_TAB = "tab_dienstbuch"

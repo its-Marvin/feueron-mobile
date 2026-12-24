@@ -27,7 +27,10 @@ def test_a_search_lists_the_reports_and_links_them(client, gateway):
     [f] = gateway.sessions[-1].report_searches
     assert (f.abteilung, f.von.isoformat(), f.bis, f.status, f.feuerwehr) == (
         "Einsatzabteilung FF", "2026-01-01", None, "gesperrt", "DEF0001A")
-    assert "Übungsdienst – Technische Hilfe" in r.text and "10.12.2026 19:00 · 2026-17" in r.text
+    assert "<strong>2026-17 · Übungsdienst – Technische Hilfe</strong>" in r.text
+    assert "<small>10.12.2026 19:00 · Einsatzabteilung FF · 1. Zug · Musterdorf, OF</small>" in r.text
+    # the answer opens at its hits, and the form sends there again
+    assert 'id="treffer">1 Bericht' in r.text and 'action="/dienstberichte#treffer"' in r.text
     assert ('href="/dienstberichte/4711?nr=2026-17&amp;abteilung=Einsatzabteilung+FF&amp;von=2026-01-01'
             '&amp;status=gesperrt&amp;feuerwehr=DEF0001A&amp;suchen=1"') in r.text
     assert "Jugendarbeit" not in r.text
@@ -51,6 +54,7 @@ def test_wrong_dates_are_refused(client, gateway, params, field, text):
     login(client)
     r = client.get("/dienstberichte", params={"suchen": "1", **params})
     assert r.status_code == 422 and f'id="err-{field}"' in r.text and text in r.text
+    assert 'id="treffer"' not in r.text  # stays at the form, with the error
     assert gateway.sessions[-1].report_searches == []
 
 
@@ -65,7 +69,7 @@ def test_nothing_found(client):
     login(client)
     r = client.get("/dienstberichte", params={"suchen": "1", "von": "2026-01-01", "abteilung": "Jugendfeuerwehr",
                                               "status": "gesperrt"})
-    assert "Keine Berichte mit diesen Filtern." in r.text
+    assert 'id="treffer">Keine Berichte mit diesen Filtern.' in r.text
 
 
 @pytest.mark.parametrize(("mode", "text"), [("denied", "keine Dienstberichte suchen"),
@@ -86,11 +90,26 @@ def test_a_report_reads_its_pages(client, gateway):
     assert "<dt>Bemerkung</dt><dd class=\"pre-line\">Rettungsschere geübt\nzweite Zeile</dd>" in r.text
     assert "<strong>MD_HLF - 14-44-1</strong>" in r.text and "Bes.: 1/8 · Gef.km: 12" in r.text
     assert "Musterfrau, Erika</strong> · Teilnehmer · unter Atemschutz" in r.text
+    assert '<small class="block">Tauglichkeit: Einsatzübung unter Atemschutz</small>' in r.text
+    assert r.text.count("Tauglichkeit:") == 1  # Max has none
+    assert '<p class="muted">2026-17 · 10.12.2026 19:00 – 21:00</p>' in r.text
     assert "10.12.2026 19:30 - 21:00" in r.text
     assert "<dt>Verfasser</dt>" in r.text
-    assert 'href="/dienstberichte?von=2026-01-01&amp;suchen=1"' in r.text  # back to the list
+    assert 'href="/dienstberichte?von=2026-01-01&amp;suchen=1#treffer"' in r.text  # back to the list
     assert gateway.sessions[-1].report_reads == [("4711", "2026-17")]
 
+
+
+def test_a_report_without_vehicles_or_people_says_so(client, gateway):
+    login(client)
+    gateway.sessions[-1].bericht_mode = "empty"
+    r = client.get("/dienstberichte/4711", params={"nr": "2026-17"})
+    assert "Keine Fahrzeuge eingetragen." in r.text and "Keine Personen eingetragen." in r.text
+    assert "Nicht lesbar" not in r.text
+    gateway.sessions[-1].bericht_mode = "unreadable"
+    r = client.get("/dienstberichte/4711", params={"nr": "2026-17"})
+    assert "Nicht lesbar: Fahrzeuge, Personen." in r.text
+    assert "Keine Fahrzeuge" not in r.text and "<h2>Personen" not in r.text
 
 @pytest.mark.parametrize(("report_id", "nr"), [("47x1", "2026-17"), ("4711", ""), ("4711", "17"),
                                                 ("4711", "2026-17; DROP"), ("1" * 13, "2026-17")])
