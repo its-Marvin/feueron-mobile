@@ -225,6 +225,8 @@ Requirements from the owner: **no Java**, tests and README required. Security is
   "Von" (corrected by the owner the same day; the length is configurable, `FM_FUEHRUNGSZEUGNIS_JAHRE`,
   default 3). The Einweisungen view's first column "Allgemein" is green for
   any Einweisungsfahrt, with or without a known vehicle; its tooltip lists the entries (Auflagen, Von).
+- A login that may read Dienstberichte but no Einsatzberichte can use the list too: it never gets feueron's
+  general search, only the Dienstbuch's (checked by the owner, 2026-12-25).
 - Dienstberichte list: every report feueron lists for the login, narrowed with filters; nothing is listed
   until the user searches. Read only.
 

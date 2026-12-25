@@ -91,6 +91,9 @@ def test_the_bar_fits_just_above_the_menu_width(served):
             height = "() => document.querySelector('.topbar').getBoundingClientRect().height"
             assert await page.evaluate(height) == 64
             await page.evaluate("() => { document.querySelector('.logout-user').textContent = 'M'.repeat(35); }")
+            assert await page.evaluate(height) == 64
+            # also where the system's font is wider: only the username gives way, nothing wraps
+            await page.evaluate("() => { document.body.style.letterSpacing = '.6px'; }")
             assert await page.evaluate(
                 "() => { const b = document.querySelector('.topbar'); return b.scrollWidth <= b.clientWidth; }")
             assert await page.evaluate(height) == 64

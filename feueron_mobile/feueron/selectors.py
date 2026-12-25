@@ -222,6 +222,10 @@ SEL_DBU_ERRORS = ".errors, .error, .formerrors, .fehler, .meldung-fehler"
 # Manns -> "fzg"; no ea-edit-start, so nothing is changed). A plain GET of DBU_FZG or DBU_MANNS
 # right after opening showed no vehicles and no people (owner, 2026-12-23).
 # feueron sends all hits at once, whatever the page size (235 of 235 with pagesize 10).
+# DBU_SEARCH_START goes through ea-standard-search-dispatch.do, which chooses the tab. A login that
+# may read Dienstberichte but no Einsatzberichte does not end on DBU_SEARCH; the app then uses
+# DBU_SEARCH_DBU, where feueron led there or else with a plain GET. Works with such a login (owner,
+# 2026-12-25); which of the two ways feueron takes was not recorded.
 # UNVERIFIED: DBU_SEARCH_FWK with another Feuerwehr than the login's
 # (the form has feueron's Feuerwehr chooser, like the pickers); Manns -> "abschluss" in a report
 # opened read only (used by the wizard in edit mode); whether "select" needs the search in the

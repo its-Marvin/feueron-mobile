@@ -35,6 +35,9 @@ class B:
         cls.opened = ""  # the report opened
         cls.wrong_number = False  # True: an opened report shows another number
         cls.no_search_module = False
+        #: a login without Einsatzberichte: "dbu" feueron leads to the Dienstbuch's search,
+        #: "start" to its start page (the Dienstbuch's search opens by its own address only)
+        cls.only_dbu = ""
         cls.list_broken = False
         cls.abschluss_missing = False
         cls.page = ""  # the report page feueron's tabs led to (a plain GET shows it empty)
@@ -50,7 +53,9 @@ class FakeBerichte(FakeDienstbuch):
             return super().do_GET()
         if name == "modul-switch.do" and q.get("modul") == "ea-standard-search":
             W.gets.append(self.path)
-            return self._redirect("/feueron/" + ("start.do" if B.no_search_module else "ea-standard-search-filter.do"))
+            page = {"": "ea-standard-search-filter.do", "dbu": "ea-standard-search-dienstbuch-filter.do",
+                    "start": "start.do"}[B.only_dbu]
+            return self._redirect("/feueron/" + ("start.do" if B.no_search_module else page))
         if name == "ea-standard-search-filter.do":
             W.gets.append(self.path)
             return self._html(_form("ea-standard-search-filter.do", '<input type="hidden" name="x" value="">'))
@@ -70,6 +75,9 @@ class FakeBerichte(FakeDienstbuch):
                     return self._redirect("/feueron/ea-standard-search-filter.do")
                 B.opened, B.page = rid, "ea-standard-Dbu-Main.do"
                 return self._redirect("/feueron/ea-standard-dispatch-DBU.do")
+            if not B.only_dbu:
+                return self._redirect("/feueron/start.do")
+            return self._search_form()
         if name == "ea-standard-dispatch-DBU.do":
             W.gets.append(self.path)
             return self._redirect("/feueron/ea-standard-Dbu-Main.do")
@@ -134,10 +142,14 @@ class FakeBerichte(FakeDienstbuch):
         form = dict(urllib.parse.parse_qsl(body, keep_blank_values=True))
         W.posts.append((name, form.get("submitName", ""), form))
         assert form.get("OWASP-CSRFTOKEN") == "TOKEN-1"
+        assert not (B.only_dbu and name == "ea-standard-search-filter.do")  # not for this login
         if form.get("submitName") == "do_search":
             B.searches.append(form)
             B.searched = True
         # the Dienstbuch tab, answered on the address it was sent to (as recorded)
+        return self._search_form()
+
+    def _search_form(self):
         return self._html(_form("ea-standard-search-dienstbuch-filter.do",
             _select("artEinsatz", ["E", "P", "V"], "E")
             + _select("dbuAbteilung", ["", "Einsatzabteilung FF", "Jugendfeuerwehr"])
@@ -187,6 +199,24 @@ def test_the_search_gives_feuerons_choices_and_its_hits(berichte):
         assert B.searches[-1]["fwk"] == "DEF0001A" and [r.id for r in result.rows] == ["4711"]
         assert _report_posts() == []
         assert session._page.url == "about:blank"
+        await session.close()
+
+    asyncio.run(_with_gateway(_settings(berichte), run))
+
+
+@pytest.mark.parametrize("led_to", ["dbu", "start"])
+def test_a_login_without_einsatzberichte_searches_and_reads_dienstberichte(berichte, led_to):
+    B.only_dbu = led_to
+
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        options = await session.report_search_options()
+        assert options.abteilungen == ("Einsatzabteilung FF", "Jugendfeuerwehr")
+        result = await session.search_reports(FILTER)
+        assert [r.id for r in result.rows] == ["4712", "4711"]
+        assert [(n, s) for n, s, _ in W.posts] == [("ea-standard-search-dienstbuch-filter.do", "do_search")]
+        view = await session.read_report("4711", "2026-17", FILTER)
+        assert view.field("Berichtsnummer") == "2026-17" and view.persons
         await session.close()
 
     asyncio.run(_with_gateway(_settings(berichte), run))
@@ -269,12 +299,13 @@ def test_without_the_vehicles_tab_the_people_are_still_read(berichte):
     asyncio.run(_with_gateway(_settings(berichte), run))
 
 
-def test_without_the_search_module_or_with_a_broken_list(berichte):
+def test_without_the_search_module_or_with_a_broken_list(berichte, caplog):
     async def run(gw):
         session = await gw.login("max", "geheim")
         B.no_search_module = True
         with pytest.raises(AccessDenied):
             await session.report_search_options()
+        assert "feueron led to start.do, then start.do" in caplog.text
         B.no_search_module, B.list_broken = False, True
         with pytest.raises(FeueronUnavailable):
             await session.search_reports(FILTER)

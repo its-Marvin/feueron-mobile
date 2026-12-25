@@ -63,6 +63,11 @@ body {
 .logout-user { display: block; max-width: 8rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
                font-size: .75rem; font-weight: 400; line-height: 1.2; }
 .nav-wide .btn-ghost { line-height: 1.2; }
+/* a tight bar: only the username gets shorter; a wrapped line would make the bar higher than the
+   64px that everything sticking below it counts on */
+.brand, .mainnav { flex-shrink: 0; white-space: nowrap; }
+.topbar > .nav-wide:not(.mainnav), .nav-wide .logout { min-width: 0; }
+.nav-wide .btn-ghost { max-width: 100%; }
 
 /* --- layout ------------------------------------------------------------- */
 .content {

@@ -497,11 +497,21 @@ class PlaywrightFeueronSession:
 
     @staticmethod
     async def _open_report_search(p: FeueronPages) -> None:
-        """The Dienstbuch tab of feueron's search."""
+        """The Dienstbuch tab of feueron's search. feueron opens the search on its general tab
+        (Einsatzberichte); a login that may only read Dienstberichte does not get that one."""
         await p.goto(S.DBU_SEARCH_START)
-        if not p.path().endswith(S.DBU_SEARCH):
-            raise AccessDenied()  # no search module for this user
-        await p.submit(S.DBU_SEARCH, S.DBU_SEARCH_TAB, {}, S.DBU_SEARCH)
+        landed = p.path()
+        if landed.endswith(S.DBU_SEARCH):
+            await p.submit(S.DBU_SEARCH, S.DBU_SEARCH_TAB, {}, S.DBU_SEARCH)
+            return
+        if not landed.endswith(S.DBU_SEARCH_DBU):  # neither tab: ask for the Dienstbuch's itself
+            await p.goto(S.DBU_SEARCH_DBU)
+        if not p.path().endswith(S.DBU_SEARCH_DBU) or not await p.has_field(S.DBU_SEARCH_ABTEILUNG):
+            # page names only, nothing personal: says where feueron led this login
+            log.warning("no Dienstbuch search: feueron led to %s, then %s",
+                        landed.rsplit("/", 1)[-1], p.path().rsplit("/", 1)[-1])
+            await p.debug_dump("berichtesuche")
+            raise AccessDenied()
 
     async def _run_report_search(self, p: FeueronPages, f: ReportFilter) -> None:
         await self._open_report_search(p)

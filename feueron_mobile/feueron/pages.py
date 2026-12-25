@@ -151,6 +151,10 @@ class FeueronPages:
     def path(self) -> str:
         return urlsplit(self.page.url).path
 
+    async def has_field(self, name: str) -> bool:
+        """Whether the page has a form field of that name (one of ours, never user input)."""
+        return await self.page.locator(f"[name='{name}']").count() > 0
+
     async def goto(self, path: str, params: dict[str, str] | None = None) -> None:
         url = self.settings.feueron_base_url + path
         if params:
