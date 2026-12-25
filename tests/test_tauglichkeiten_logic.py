@@ -226,6 +226,7 @@ def test_a_fuehrungszeugnis_counts_until_bis_or_three_years_without_one():
 def test_vehicles_without_einweisung_and_their_names():
     assert not einweisung_vehicle("Privat-PKW Müller") and not einweisung_vehicle("PRIVATFAHRZEUG")
     assert not einweisung_vehicle("Anhänger Ölschaden") and not einweisung_vehicle("TSA-ANHÄNGER")
+    assert not einweisung_vehicle("Feuerwehrhaus") and not einweisung_vehicle("Haus 1")
     assert einweisung_vehicle("MD_HLF - 14-44-1")
     assert vehicle_auflagen("  MD_HLF  -  14-44-1 ") == "MD_HLF - 14-44-1"
     assert len(vehicle_auflagen("X" * 120)) == 80

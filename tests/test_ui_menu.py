@@ -36,6 +36,7 @@ def test_menu_button_on_a_phone(served):
             assert await links.all_text_contents() == ["Personen", "Tauglichkeiten", "Dienstbericht", "Berichte"]
             assert await panel.locator("a[aria-current=page]").text_content() == "Tauglichkeiten"
             assert await panel.locator("button", has_text="Abmelden").is_visible()
+            assert await panel.locator(".menu-user").text_content() == f"Angemeldet als {GOOD_USER}"
             await page.touchscreen.tap(200, 700)  # a tap outside closes it
             assert not await panel.is_visible()
             await page.tap(".menu summary")
@@ -65,6 +66,8 @@ def test_links_in_the_bar_on_a_wide_screen(served):
                 "Personen", "Tauglichkeiten", "Dienstbericht", "Berichte"]
             assert await nav.locator("a[aria-current=page]").text_content() == "Personen"
             assert await page.locator(".nav-wide button", has_text="Abmelden").is_visible()
+            user = page.locator(".nav-wide .logout-user")  # who is logged in, in the button
+            assert await user.is_visible() and await user.text_content() == GOOD_USER
             await nav.locator("a", has_text="Tauglichkeiten").click()
             await page.wait_for_url("**/tauglichkeiten")
             await browser.close()
@@ -84,6 +87,13 @@ def test_the_bar_fits_just_above_the_menu_width(served):
             fits = await page.evaluate(
                 "() => { const b = document.querySelector('.topbar'); return b.scrollWidth <= b.clientWidth; }")
             assert fits
+            # the longest username (35 characters) is cut, the bar still fits and is no higher
+            height = "() => document.querySelector('.topbar').getBoundingClientRect().height"
+            assert await page.evaluate(height) == 64
+            await page.evaluate("() => { document.querySelector('.logout-user').textContent = 'M'.repeat(35); }")
+            assert await page.evaluate(
+                "() => { const b = document.querySelector('.topbar'); return b.scrollWidth <= b.clientWidth; }")
+            assert await page.evaluate(height) == 64
             await browser.close()
 
     asyncio.run(run())

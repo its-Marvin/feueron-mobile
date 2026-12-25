@@ -59,6 +59,10 @@ body {
 .brand img { border-radius: 7px; box-shadow: 0 0 0 1px rgba(255,255,255,.35); }
 .brand em { font-style: normal; font-weight: 400; opacity: .85; }
 .logout { margin: 0; }
+/* who is logged in, as a second line in the button; a long name is cut (the tooltip has all of it) */
+.logout-user { display: block; max-width: 8rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+               font-size: .75rem; font-weight: 400; line-height: 1.2; }
+.nav-wide .btn-ghost { line-height: 1.2; }
 
 /* --- layout ------------------------------------------------------------- */
 .content {
@@ -373,20 +377,46 @@ textarea { resize: vertical; line-height: 1.4; }
 .result-count { margin: 0 0 .5rem; font-size: .9rem; }
 
 /* --- Tauglichkeiten --------------------------------------------------------- */
-.tg-wahl { padding-top: .75rem; }
+.tg-wahl { padding-top: .75rem; position: relative; }
+/* the help: a question mark in the corner of the filter card, its text opens over the page */
+.filters .tg-help summary { position: absolute; top: 0; right: .35rem; width: var(--tap); min-height: 2.4rem;
+                            justify-content: center; border-radius: 10px; }
+.filters .tg-help summary::after { content: none; }
+.tg-help summary span { display: inline-flex; align-items: center; justify-content: center; width: 1.5rem;
+                        height: 1.5rem; border: 2px solid currentColor; border-radius: 50%; color: var(--muted);
+                        font-size: .9rem; font-weight: 700; line-height: 1; }
+.tg-help summary:hover span, .tg-help[open] summary span { color: var(--accent-text); }
+.tg-help-panel { position: absolute; top: 2.5rem; right: .5rem; z-index: 8; width: min(24rem, calc(100% - 1rem));
+                 padding: .25rem 1rem; background: var(--surface); border: 1px solid var(--border);
+                 border-radius: var(--radius); box-shadow: 0 8px 24px rgba(0,0,0,.18); font-size: .9rem; }
+.tg-help-panel p { margin: .6rem 0; }
 #tabelle { transition: opacity .15s; }
 #tabelle-bereich.htmx-request #tabelle { opacity: .5; }
 #tabelle-bereich.htmx-request .tg-loading { display: block; }
 .loading-first { color: var(--muted); font-style: italic; }
 .tg-card { padding: 0; overflow: visible; }
-.tg-table { width: 100%; border-collapse: collapse; }
-.tg-table th, .tg-table td { padding: .5rem .35rem; border-top: 1px solid var(--border); }
-.tg-table thead th { border-top: 0; font-size: .75rem; font-weight: 600; color: var(--muted);
-                     text-align: center; vertical-align: bottom; hyphens: manual; line-height: 1.2; }
-.tg-table thead th:first-child { text-align: left; }
-.tg-table th[scope=row] { text-align: left; font-weight: 500; padding-left: 1rem; overflow-wrap: anywhere; }
-.tg-table td { text-align: center; width: 3.6rem; }
-.tg-table tr > :last-child { padding-right: .75rem; }
+/* Head and body are boxes of their own: the head sticks to the page below the top bar, both scroll
+   sideways when the columns don't fit (kept in step by tauglichkeiten.js), the page scrolls down.
+   So that head and body line up, a row is a flex line of fixed widths; the names take the rest. */
+.tg-table, .tg-table thead, .tg-table tbody { display: block; }
+.tg-table thead { position: sticky; top: calc(64px + env(safe-area-inset-top)); z-index: 3;
+                  overflow-x: auto; overflow-y: hidden; scrollbar-width: none; background: var(--surface);
+                  border-bottom: 1px solid var(--border);
+                  border-radius: calc(var(--radius) - 1px) calc(var(--radius) - 1px) 0 0; }
+.tg-table thead::-webkit-scrollbar { display: none; }
+.tg-table tbody { overflow-x: auto; border-radius: 0 0 calc(var(--radius) - 1px) calc(var(--radius) - 1px); }
+.tg-table tr { display: flex; width: max-content; min-width: 100%; }
+.tg-table th, .tg-table td { flex: 0 0 auto; width: 3.4rem; min-width: 0; padding: .5rem .1rem;
+                             display: flex; align-items: center; justify-content: center; }
+.tg-table tbody tr + tr > * { border-top: 1px solid var(--border); }
+.tg-table thead th { flex-direction: column; justify-content: flex-end; font-size: .75rem; font-weight: 600;
+                     color: var(--muted); text-align: center; hyphens: manual; line-height: 1.2; }
+.tg-table tr > :first-child { flex-grow: 1; width: 7.5rem; padding-left: 1rem; position: sticky; left: 0;
+                              z-index: 1; background: var(--surface); }
+.tg-table thead th:first-child { align-items: flex-start; text-align: left; }
+.tg-table th[scope=row] { justify-content: flex-start; text-align: left; font-weight: 500; overflow-wrap: anywhere; }
+.tg-table th[scope=row] a { min-width: 0; }
+.tg-table tr > :last-child { width: 4.5rem; padding-right: .4rem; }
 .tg { position: relative; display: inline-flex; align-items: center; justify-content: center;
       width: 1.9rem; height: 1.9rem; border-radius: 50%; font-weight: 700; font-size: .95rem;
       color: #fff; cursor: default; }
@@ -410,8 +440,10 @@ textarea { resize: vertical; line-height: 1.4; }
 .tg-part-soon { border-left-color: #ef6c00; }
 .tg-part-expired { border-left-color: #e57373; }
 .tg-part-none, .tg-part-unknown { border-left-color: var(--muted); }
-.tg-legend { list-style: none; display: flex; flex-wrap: wrap; gap: .4rem 1rem; padding: 0;
-             margin: .75rem 0 0; color: var(--muted); font-size: .85rem; }
+/* always in view: at the bottom of the screen, or right below a short table */
+.tg-legend { list-style: none; display: flex; flex-wrap: wrap; gap: .25rem 1rem; margin: 0;
+             position: sticky; bottom: 0; z-index: 3; background: var(--bg); color: var(--muted); font-size: .85rem;
+             padding: .5rem 0 calc(.5rem + env(safe-area-inset-bottom)); }
 .tg-legend li { display: inline-flex; align-items: center; gap: .35rem; }
 .tg-legend .tg { width: 1.3rem; height: 1.3rem; font-size: .7rem; }
 
@@ -421,11 +453,6 @@ textarea { resize: vertical; line-height: 1.4; }
 .tg-table th.tg-sort a:hover { color: var(--accent-text); }
 .tg-table th[aria-sort] a { color: var(--accent-text); }
 .tg-arrow { display: inline-block; margin-left: .2em; font-size: .7em; vertical-align: .1em; }
-/* many columns (Übersicht, Einweisungen): the table scrolls sideways, the names stay */
-.tg-wide { overflow-x: auto; }
-.tg-wide .tg-table th[scope=row] { position: sticky; left: 0; z-index: 1; background: var(--surface);
-                                   min-width: 7.5rem; }
-.tg-wide .tg-table td { width: 3rem; }
 /* one column per vehicle: the names run upwards */
 .tg-vertical .tg-table thead th.tg-head a { writing-mode: vertical-rl; transform: rotate(180deg);
                                             max-height: 10rem; overflow-wrap: anywhere; }

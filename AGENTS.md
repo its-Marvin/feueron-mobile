@@ -154,6 +154,7 @@ Requirements from the owner: **no Java**, tests and README required. Security is
 
 - The top bar links Personen, Tauglichkeiten, Dienstbericht (and since v1.4.0 Berichte). Below 52rem they and Abmelden go behind a menu
   button (a `<details>`, works without JS; `static/js/menu.js` only closes it on a tap outside or Esc).
+- The username is shown in the Abmelden button (wide) and above it in the menu (owner, 2026-12-25).
 
 ## Decisions (2026-12-21, dependency updates)
 
@@ -214,7 +215,12 @@ Requirements from the owner: **no Java**, tests and README required. Security is
   to read, and more columns on the Tauglichkeiten page (owner).
 - Dienstbericht: a person with the role Einweisungsfahrt picks one of the vehicles ticked in the report.
 - Tauglichkeiten page: the Übersicht also gets Erste-Hilfe and Führungszeugnis; a third view "Einweisungen"
-  has one column per vehicle, leaving out vehicles whose name contains "privat" or "Anhänger".
+  has one column per vehicle, leaving out vehicles whose name contains "privat", "Anhänger" or "haus"
+  (the last added by the owner, 2026-12-25). The same vehicles are not offered for an Einweisungsfahrt in the Dienstbericht.
+- The table head stays visible on long lists in every view (owner, 2026-12-25): it sticks
+  below the top bar while the whole page scrolls. The table must never scroll up and down in a box of its own.
+  The legend is always in view, at the bottom of the screen or right below a short table. The help text is
+  behind a question mark in the filter card.
 - An Einweisungsfahrt never expires. A Führungszeugnis counts until its "Bis"; without one, 3 years after
   "Von" (corrected by the owner the same day; the length is configurable, `FM_FUEHRUNGSZEUGNIS_JAHRE`,
   default 3). The Einweisungen view's first column "Allgemein" is green for

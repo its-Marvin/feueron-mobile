@@ -30,15 +30,15 @@
       <a href="{{ href }}"{% if here == section or here.startswith(section ~ "/") %} aria-current="page"{% endif %}>{{ label }}</a>
       {% endfor %}
     {% endmacro %}
-    {% macro logout_form() %}
+    {% macro logout_form(show_user=False) %}
     <form method="post" action="/logout" class="logout">
       <input type="hidden" name="csrf_token" value="{{ session.csrf_token }}">
-      <button type="submit" class="btn-ghost" title="Abmelden ({{ session.username }})">Abmelden</button>
+      <button type="submit" class="btn-ghost" title="Abmelden ({{ session.username }})">Abmelden{% if show_user %}<span class="logout-user">{{ session.username }}</span>{% endif %}</button>
     </form>
     {% endmacro %}
     {# wide screens: the links in the bar; narrow ones: the same links behind a menu button #}
     <nav class="mainnav nav-wide" aria-label="Bereiche">{{ nav_links() }}</nav>
-    <div class="nav-wide">{{ logout_form() }}</div>
+    <div class="nav-wide">{{ logout_form(show_user=True) }}</div>
     <details class="menu" data-menu>
       <summary aria-label="Menü"><span class="burger" aria-hidden="true"></span></summary>
       <div class="menu-panel">

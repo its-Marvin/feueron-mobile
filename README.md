@@ -53,7 +53,7 @@ Sie funktioniert auf dem Smartphone genauso wie auf Tablet und Desktop.
   Führungszeugnis), „Atemschutz“
   mit den vier Teilen: G26.3 bzw. Eignung Atemschutz (E ASG G3), Unterweisung, Strecke (jährliche
   Belastungsübung) und Übung (Einsatzübung oder Einsatz unter Atemschutz), und „Einweisungen“ mit einer
-  Spalte je Fahrzeug der Ortsfeuerwehr (ohne Fahrzeuge, deren Name „privat“ oder „Anhänger“ enthält). Die Ansicht „Atemschutz“ zeigt nur
+  Spalte je Fahrzeug der Ortsfeuerwehr (ohne Fahrzeuge, deren Name „privat“, „Anhänger“ oder „Haus“ enthält). Die Ansicht „Atemschutz“ zeigt nur
   die Mitglieder der Gruppe „Atemschutz“ (gibt es die in feueron nicht: alle mit einem Atemschutz-Eintrag).
   Atemschutz ist gültig, solange alle vier Teile es sind. Bei Erste Hilfe zählt der neueste Eintrag, egal
   unter welchem der vier feueron-Namen (Ausbildung in Erster Hilfe, Erste Hilfe, Erstausbildung bzw.
@@ -65,7 +65,8 @@ Sie funktioniert auf dem Smartphone genauso wie auf Tablet und Desktop.
   ergänzen). Mit Ortsfeuerwehren muss für „Einweisungen“ eine gewählt sein. Je Person und Tauglichkeit ein Zeichen: grün gültig, orange läuft in 90 Tagen ab, rot
   abgelaufen, grau nicht vorhanden. Antippen (oder mit der Maus darauf zeigen) zeigt die Daten.
   Ein Tipp auf eine Spaltenüberschrift sortiert danach (zuerst, was fehlt oder zuerst abläuft), ein zweiter
-  dreht die Reihenfolge um. Wer
+  dreht die Reihenfolge um. Tabellenkopf und Zeichenerklärung bleiben beim Scrollen sichtbar, die Hilfe
+  steckt hinter dem Fragezeichen im Filter. Wer
   Ortsfeuerwehren unter sich hat, kann eine auswählen. Grundlage ist feuerons Auswertung „Tauglichkeiten
   Übersicht“, die feueron in einem Rutsch liefert.
 - **Nur das Aktuelle**: beendete oder abgelaufene Einträge sind eingeklappt („frühere Einträge anzeigen“).

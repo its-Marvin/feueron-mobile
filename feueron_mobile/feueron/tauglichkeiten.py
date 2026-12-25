@@ -100,8 +100,9 @@ EINWEISUNGSFAHRT = "Einweisungsfahrt"
 #: says, even nothing or a name that is no vehicle of the list (owner, 2026-12-23).
 EINWEISUNG_ALLE = Part("fzg-alle", "Allgemein", "Einweisungsfahrt (jedes Fahrzeug)", (EINWEISUNGSFAHRT,),
                        never_expires=True, details=True)
-#: Vehicles whose name contains one of these get no column (owner): private cars, trailers.
-EINWEISUNG_EXCLUDED = ("privat", "anhänger")
+#: Vehicles whose name contains one of these get no column (owner): private cars, trailers,
+#: buildings ("haus").
+EINWEISUNG_EXCLUDED = ("privat", "anhänger", "haus")
 #: feueron's "Auflagen Stichwort" holds at most this many characters (maxlength, 2026-12-23).
 AUFLAGEN_MAX = 80
 #: The view of the Einweisungsfahrten: its parts are the vehicles, see `einweisungen_view`.
@@ -132,7 +133,7 @@ def vehicle_auflagen(label: str) -> str:
 
 
 def einweisung_vehicle(label: str) -> bool:
-    """Whether a vehicle gets an Einweisungsfahrt (column and choice): not private cars or trailers."""
+    """Whether a vehicle gets an Einweisungsfahrt (column and choice): see EINWEISUNG_EXCLUDED."""
     folded = label.casefold()
     return not any(word in folded for word in EINWEISUNG_EXCLUDED)
 

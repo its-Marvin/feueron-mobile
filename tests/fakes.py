@@ -75,9 +75,10 @@ REPORT_VIEW = ReportView(
     closing=(("Verfasser", "Max Mustermann"),),
 )
 
-#: Vehicles of the person filter's Feuerwehren (feuerwehr_vehicles), private ones and trailers too.
+#: Vehicles of the person filter's Feuerwehren (feuerwehr_vehicles), private ones, trailers and buildings too.
 TG_VEHICLES = {"11": (Choice("501", "MD_HLF - 14-44-1"), Choice("502", "MD_MTW - 14-17-1"),
-                      Choice("503", "Privatfahrzeug"), Choice("504", "Anhänger Verkehrssicherung"))}
+                      Choice("503", "Privatfahrzeug"), Choice("504", "Anhänger Verkehrssicherung"),
+                      Choice("505", "Feuerwehrhaus"))}
 
 #: The Einsatzabteilung's people as /api/personen lists them (for the Tauglichkeiten page).
 TG_PERSONS = [

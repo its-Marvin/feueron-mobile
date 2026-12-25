@@ -169,7 +169,7 @@
 
   // --- Einweisungsfahrt: the vehicle is one of those ticked in the report ----------
   // The server lists the vehicles it knew; vehicles of a Feuerwehr loaded later only show up
-  // here. Only vehicles marked data-einweisung (no private cars or trailers) are offered.
+  // here. Only vehicles marked data-einweisung (no private cars, trailers or buildings) are offered.
   function tickedVehicles() {
     var out = [];
     Array.prototype.forEach.call(

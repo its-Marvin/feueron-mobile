@@ -32,7 +32,7 @@ def test_the_overview_table(client, gateway):
     assert "4 Personen" in r.text
     assert 'title="Sonder- und Wegerechte">' in r.text and '>Sonder­rechte</a>' in r.text
     assert '<a href="/personen/1">Max Mustermann</a>' in r.text
-    assert "<th scope=\"row\">Fritz Extern</th>" in r.text  # only in the report: no link
+    assert '<th scope="row" role="rowheader">Fritz Extern</th>' in r.text  # only in the report: no link
     row = r.text.split("Max Mustermann")[1].split("</tr>")[0]
     assert [s.split('"')[0] for s in row.split('class="tg tg-')[1:]] == [
         "ok", "soon", "expired", "ok", "none", "none"]
@@ -177,6 +177,7 @@ def test_einweisungen_have_one_column_per_vehicle_of_the_ortsfeuerwehr(client, g
     assert r.headers["HX-Replace-Url"] == "/tauglichkeiten?ansicht=einweisungen&feuerwehr=11"
     assert ">MD_HLF - 14-44-1</a>" in r.text and ">MD_MTW - 14-17-1</a>" in r.text
     assert ">Privatfahrzeug<" not in r.text and "Anhänger Verkehrssicherung" not in r.text
+    assert "Feuerwehrhaus" not in r.text
     assert "tg-vertical" in r.text and "Eine Einweisungsfahrt gilt unbefristet" in r.text
     row = r.text.split("Hans Ohnefurcht")[1].split("</tr>")[0]
     assert [s.split('"')[0] for s in row.split('class="tg tg-')[1:]] == ["ok", "ok", "none"]
@@ -249,7 +250,7 @@ def test_the_overview_has_erste_hilfe_and_fuehrungszeugnis(client):
     login(client)
     r = client.get("/tauglichkeiten/tabelle", headers=HX)
     assert ">Erste Hilfe</a>" in r.text and ">Führungs­zeugnis</a>" in r.text
-    assert "tg-wide" in r.text and "ist keins eingetragen, 3 Jahre ab" in r.text
+    assert "ist keins eingetragen, 3 Jahre ab" in r.text
     row = r.text.split("Hans Ohnefurcht")[1].split("</tr>")[0]
     assert "Führungszeugnis</strong>: abgelaufen am" in row
 
