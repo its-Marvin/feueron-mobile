@@ -127,6 +127,27 @@ def test_the_report_form_keeps_everything_when_the_abteilung_does_not_load(serve
     _run(served, "/dienstbericht/neu", check)
 
 
+def test_the_last_good_abteilung_is_known_as_soon_as_its_people_are_there(served):
+    async def check(page, gateway):
+        async def handler(route):
+            await (route.abort() if "Einsatz" in route.request.url else route.continue_())
+        await page.route("**/dienstbericht/abteilung*", handler)
+        # chosen again right after the answer, before htmx has settled the new content
+        await page.evaluate("""() => {
+          const sel = document.querySelector("select[name=abteilung]");
+          document.addEventListener("htmx:afterOnLoad", () => setTimeout(() => {
+            sel.value = "Einsatzabteilung FF";
+            sel.dispatchEvent(new Event("change", { bubbles: true }));
+          }, 0), { once: true });
+        }""")
+        await page.select_option("select[name=abteilung]", "Jugendfeuerwehr")
+        await page.wait_for_selector(ERROR)
+        assert await page.input_value("select[name=abteilung]") == "Jugendfeuerwehr"
+        assert await page.locator("input[name=person][value='21']").count() == 1
+
+    _run(served, "/dienstbericht/neu", check)
+
+
 def test_another_abteilungs_people_can_be_tried_again(served):
     async def check(page, gateway):
         await page.route("**/dienstbericht/weitere*", _fail("offline"))

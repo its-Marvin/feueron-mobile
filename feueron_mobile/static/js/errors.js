@@ -110,6 +110,13 @@
     if (isFormSelect(elt)) clearSelect(elt);
     else if (target && (elt.getAttribute("hx-trigger") || "").indexOf("every") !== 0) clear(target);
   });
+  // The new content is in the page: its Abteilung is the good one at once. htmx settles a moment
+  // later, and by then another one may be chosen. (The other dropdown, #weitere-wahl, always
+  // goes back to empty.)
+  document.addEventListener("htmx:afterRequest", function (e) {
+    var elt = e.detail.elt;
+    if (e.detail.successful && isFormSelect(elt) && elt.name === "abteilung") good.set(elt, elt.value);
+  });
   document.addEventListener("htmx:afterSettle", function () { setTimeout(remember, 0); });
   document.addEventListener("DOMContentLoaded", remember);
 })();
