@@ -36,6 +36,29 @@
     });
   }
 
+  // Moving on with the keyboard: the focus must not end up behind the head, the legend or the
+  // column of names, or cut off at the edge. The browser only counts the page and the table.
+  function showFocus() {
+    var el = document.activeElement;
+    var body = el && el.closest && el.closest(".tg-table > tbody");
+    if (!body || !el.matches(":focus-visible")) return;
+    var at = el.getBoundingClientRect(), frame = body.getBoundingClientRect();
+    var legend = document.querySelector(".tg-legend");
+    if (el.closest("td")) {
+      var left = el.closest("tr").cells[0].getBoundingClientRect().right + EDGE;
+      var right = Math.min(frame.right, document.documentElement.clientWidth) - EDGE;
+      if (at.left < left) body.scrollLeft -= left - at.left;
+      else if (at.right > right) body.scrollLeft += at.right - right;
+    }
+    var top = body.parentNode.tHead.offsetHeight + EDGE, bar = document.querySelector(".topbar");
+    if (bar) top += bar.getBoundingClientRect().bottom;
+    var bottom = window.innerHeight - EDGE;
+    if (legend && getComputedStyle(legend).position === "sticky") bottom -= legend.offsetHeight;
+    var by = at.top < top ? at.top - top : (at.bottom > bottom ? at.bottom - bottom : 0);
+    if (by) window.scrollBy({ top: by, behavior: "instant" });
+  }
+
+  document.addEventListener("focusin", function () { requestAnimationFrame(showFocus); });
   document.addEventListener("scroll", function (e) {  // scroll events don't bubble: capture
     if (e.target.matches && e.target.matches(".tg-table > thead, .tg-table > tbody")) sync(e.target);
     placeTips();

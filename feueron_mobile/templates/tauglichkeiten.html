@@ -33,7 +33,7 @@
   <div id="tabelle" aria-live="polite">
     {% if lazy %}
     <div hx-get="/tauglichkeiten/tabelle{% if qs %}?{{ qs }}{% endif %}" hx-trigger="load" hx-target="#tabelle"
-         hx-indicator="#tabelle-bereich">
+         hx-indicator="#tabelle-bereich" hx-sync="#tg-wahl:replace">
       <p class="card section loading-first" role="status">Tauglichkeiten werden geladen …</p>
       <noscript><p class="card section"><a class="btn-secondary" href="/tauglichkeiten/tabelle{% if qs %}?{{ qs }}{% endif %}">Tauglichkeiten anzeigen</a></p></noscript>
     </div>

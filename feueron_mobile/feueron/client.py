@@ -13,10 +13,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import datetime as dt
 import logging
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any, Protocol, TypeVar, cast
+from urllib.parse import urlsplit
 
 from playwright.async_api import (
     Browser,
@@ -29,8 +31,9 @@ from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeout
 
 from ..config import Settings
+from ..localtime import de_date, de_time
 from . import selectors as S
-from .api import api_get
+from .api import api_get, browser_gone
 from .ausbildung import ModuleProgress, basic_levels, in_training, progress_from_json
 from .berichte import (
     MAX_ROWS,
@@ -63,8 +66,10 @@ from .dienstbericht import (
 )
 from .errors import (
     AccessDenied,
+    FeueronBusy,
     FeueronUnavailable,
     LoginFailed,
+    LoginIncomplete,
     NotFound,
     SessionExpired,
 )
@@ -114,7 +119,8 @@ class FeueronSession(Protocol):
     async def feuerwehr_vehicles(self, feuerwehr: str = "") -> tuple[Choice, ...]: ...
     async def report_search_options(self) -> SearchOptions: ...
     async def search_reports(self, f: ReportFilter) -> ReportList: ...
-    async def read_report(self, report_id: str, number: str, f: ReportFilter) -> ReportView: ...
+    async def read_report(self, report_id: str, number: str, f: ReportFilter,
+                          beginn: dt.datetime | None = None) -> ReportView: ...
     async def create_report(self, draft: ReportDraft,
                             progress: Progress | None = None) -> ReportResult: ...
     async def close(self) -> None: ...
@@ -124,6 +130,8 @@ class FeueronGateway(Protocol):
     async def login(self, username: str, password: str) -> FeueronSession: ...
     async def start(self) -> None: ...
     async def stop(self) -> None: ...
+    def healthy(self) -> bool: ...
+    async def recover(self) -> None: ...
 
 
 # JavaScript run inside feueron's login page: select the organisation by its
@@ -147,6 +155,9 @@ _SELECT_ORG_JS = """
 #: How long a login that looks failed may still move on to feueron's start page (by script).
 LOGIN_SETTLE_MS = 1500
 
+#: How long starting the browser may take (ms).
+LAUNCH_TIMEOUT_MS = 30_000
+
 #: How long the choices of the report form are reused (feueron is slow to ask).
 REPORT_CACHE_SECONDS = 600
 #: How long a person's sections are reused within one session (back and forth from the search
@@ -154,7 +165,6 @@ REPORT_CACHE_SECONDS = 600
 #: Shown again only after feueron confirmed that its session still lives.
 PERSON_CACHE_SECONDS = 60
 PERSON_CACHE_MAX = 20
-
 
 
 class PlaywrightFeueronSession:
@@ -171,6 +181,7 @@ class PlaywrightFeueronSession:
         self._pages = FeueronPages(settings, context, page)
         self._cache: dict[str, tuple[float, Any]] = {}
         self._person_cache: dict[tuple[str, str], tuple[float, Any]] = {}
+        self._entering = False  # a report is being entered: the page is taken for minutes
 
     async def _api(self, path: str, params: dict[str, str] | None = None) -> Any:
         return await api_get(self._context, self._settings, path, params)
@@ -352,12 +363,12 @@ class PlaywrightFeueronSession:
             data = await self._with_page(lambda p: p.person_report(body))
             try:
                 entries, names = entries_from_csv(data)
+                per_gruppe = {g: frozenset(p.id for p in persons_from_json(
+                    list(members[i * len(abteilungen):(i + 1) * len(abteilungen)])))
+                    for i, g in enumerate(gruppen)}
+                return TauglichkeitenData(persons_from_json(list(lists)), entries, names, per_gruppe)
             except ValueError:
-                raise FeueronUnavailable("unexpected report from feueron") from None
-            per_gruppe = {g: frozenset(p.id for p in persons_from_json(
-                list(members[i * len(abteilungen):(i + 1) * len(abteilungen)])))
-                for i, g in enumerate(gruppen)}
-            return TauglichkeitenData(persons_from_json(list(lists)), entries, names, per_gruppe)
+                raise FeueronUnavailable("unexpected answer from feueron") from None
         return await self._person_cached("tauglichkeiten", organisation, load)
 
     # --- Dienstbericht: feueron's old wizard pages, driven in the hidden page ------
@@ -372,6 +383,9 @@ class PlaywrightFeueronSession:
         return value
 
     async def _with_page(self, work: Callable[[FeueronPages], Awaitable[T]]) -> T:
+        """FeueronBusy while a report is being entered: waiting for the page would take minutes."""
+        if self._entering:
+            raise FeueronBusy()
         async with self._lock:
             try:
                 return await work(self._pages)
@@ -382,6 +396,8 @@ class PlaywrightFeueronSession:
             except PlaywrightTimeout:
                 raise FeueronUnavailable("feueron did not respond in time") from None
             except PlaywrightError:
+                if browser_gone(self._context):
+                    raise SessionExpired() from None
                 raise FeueronUnavailable("feueron page failed") from None
             finally:
                 # feueron pages poll in the background and would keep the session alive
@@ -537,9 +553,11 @@ class PlaywrightFeueronSession:
             return ReportList(newest_first(rows)[:MAX_ROWS], max(total, len(rows)))
         return await self._with_page(work)
 
-    async def read_report(self, report_id: str, number: str, f: ReportFilter) -> ReportView:
-        """One report's pages, read only. `number`: its Berichtsnummer from the list: a report
-        that opens with another number is not shown (the search runs again first)."""
+    async def read_report(self, report_id: str, number: str, f: ReportFilter,
+                          beginn: dt.datetime | None = None) -> ReportView:
+        """One report's pages, read only. `number`, `beginn`: its Berichtsnummer and Beginn from
+        the list: a report that opens with others is not shown (the search runs again first).
+        The number alone is not enough: each Ortsfeuerwehr counts its own."""
         if not report_id.isdigit() or len(report_id) > 12:
             raise ValueError("report id must be digits")
 
@@ -548,8 +566,10 @@ class PlaywrightFeueronSession:
             if not p.path().endswith(S.DBU_MAIN):
                 return None
             fields = fields_from_page(await p.content())
-            shown = next((v for k, v in fields if k == "Berichtsnummer"), "")
-            return fields if shown == number else None
+            shown = {k: v for k, v in reversed(fields)}  # the first of each label
+            p.last_read = shown.get("Berichtsnummer", "")
+            same_time = beginn is None or shown.get("Beginn", "") == f"{de_date(beginn)} {de_time(beginn)}"
+            return fields if p.last_read == number and same_time else None
 
         async def work(p: FeueronPages) -> ReportView | None:
             fields = await open_it(p)
@@ -559,8 +579,9 @@ class PlaywrightFeueronSession:
                 if fields is None:
                     return None
             view = ReportView(report_id, fields)
-            if await tab(p, S.DBU_TAB_FZG, S.DBU_FZG):
-                view = dataclasses.replace(view, vehicles=vehicles_from_page(await p.content()))
+            vehicles = vehicles_from_page(await p.content()) if await tab(p, S.DBU_TAB_FZG, S.DBU_FZG) else None
+            if vehicles is not None:
+                view = dataclasses.replace(view, vehicles=vehicles)
             else:
                 view = with_missing(view, "Fahrzeuge")
             try:
@@ -605,16 +626,23 @@ class PlaywrightFeueronSession:
 
     async def create_report(self, draft: ReportDraft,
                             progress: Progress | None = None) -> ReportResult:
-        async with self._lock:
-            try:
-                return await ReportWizard(self._pages, draft, progress).run()
-            except PlaywrightTimeout:
-                raise FeueronUnavailable("feueron did not respond in time") from None
-            except PlaywrightError:
-                raise FeueronUnavailable("feueron page failed") from None
-            finally:
-                with contextlib.suppress(PlaywrightError):
-                    await self._page.goto("about:blank")
+        self._entering = True  # before the lock: nobody queues up behind this job
+        try:
+            async with self._lock:
+                try:
+                    result = await ReportWizard(self._pages, draft, progress).run()
+                    if browser_gone(self._context):  # what is saved stays; the session is over
+                        result = dataclasses.replace(result, session_ended=True)
+                    return result
+                except PlaywrightTimeout:
+                    raise FeueronUnavailable("feueron did not respond in time") from None
+                except PlaywrightError:
+                    raise FeueronUnavailable("feueron page failed") from None
+                finally:
+                    with contextlib.suppress(PlaywrightError):
+                        await self._page.goto("about:blank")
+        finally:
+            self._entering = False
 
     async def close(self) -> None:
         async with self._lock:
@@ -628,34 +656,80 @@ class PlaywrightFeueronSession:
             except PlaywrightError:
                 log.info("feueron logout request failed; closing context anyway")
             finally:
-                await self._context.close()
+                with contextlib.suppress(PlaywrightError):  # the browser may be gone
+                    await self._context.close()
 
 
 class PlaywrightFeueronGateway:
+    """All sessions share one Chromium. When it dies (out of memory, say) its sessions are lost;
+    it is started again at the next login or health check."""
+
     def __init__(self, settings: Settings):
         self._settings = settings
         self._pw: Playwright | None = None
         self._browser: Browser | None = None
+        self._launching = asyncio.Lock()
+        self._stopped = False
 
     async def start(self) -> None:
+        self._stopped = False
         self._pw = await async_playwright().start()
-        self._browser = await self._pw.chromium.launch(headless=self._settings.headless)
+        self._browser = await self._launch(self._pw)
+
+    async def _launch(self, pw: Playwright) -> Browser:
+        return await pw.chromium.launch(headless=self._settings.headless, timeout=LAUNCH_TIMEOUT_MS)
 
     async def stop(self) -> None:
+        self._stopped = True
         if self._browser:
-            await self._browser.close()
+            with contextlib.suppress(PlaywrightError):
+                await self._browser.close()
         if self._pw:
             await self._pw.stop()
 
-    async def login(self, username: str, password: str) -> FeueronSession:
+    def healthy(self) -> bool:
+        """Whether the browser runs: without it nobody can log in."""
+        return self._browser is not None and self._browser.is_connected()
+
+    async def recover(self) -> None:
+        """Start the browser again if it is gone (one attempt at a time). FeueronUnavailable:
+        it doesn't start."""
+        async with self._launching:
+            if self.healthy():
+                return
+            if self._pw is None or self._stopped:
+                raise FeueronUnavailable("browser not started")
+            log.error("the browser is gone, starting it again")
+            try:
+                self._browser = await self._launch(self._pw)
+            except Exception as exc:  # noqa: BLE001 - Playwright's own process may be gone too
+                log.warning("browser did not start (%s), restarting Playwright", type(exc).__name__)
+                try:
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(self._pw.stop(), timeout=5)
+                    self._pw = await async_playwright().start()
+                    self._browser = await self._launch(self._pw)
+                except Exception as exc:  # noqa: BLE001
+                    log.error("browser did not start: %s", type(exc).__name__)
+                    raise FeueronUnavailable("browser did not start") from None
+
+    async def _new_context(self) -> BrowserContext:
+        if not self.healthy():
+            await self.recover()
         if self._browser is None:
             raise FeueronUnavailable("browser not started")
+        try:
+            return await self._browser.new_context(
+                locale="de-DE",
+                timezone_id="Europe/Berlin",
+                service_workers="block",
+            )
+        except PlaywrightError:
+            raise FeueronUnavailable("browser failed") from None
+
+    async def login(self, username: str, password: str) -> FeueronSession:
         s = self._settings
-        context = await self._browser.new_context(
-            locale="de-DE",
-            timezone_id="Europe/Berlin",
-            service_workers="block",
-        )
+        context = await self._new_context()
         context.set_default_timeout(s.browser_timeout_ms)
         try:
             page = await context.new_page()
@@ -688,6 +762,10 @@ class PlaywrightFeueronGateway:
                     await page.wait_for_url(lambda url: S.LOGIN_PATH not in url, timeout=LOGIN_SETTLE_MS)
                     await page.wait_for_load_state("domcontentloaded")
 
+            if S.LOGIN_PATH in page.url and await page.locator(S.SEL_PASS).count() == 0 \
+                    and (await page.title()).strip() not in S.EXPIRED_TITLES:
+                # A wrong password brings the login form again; this is another page.
+                raise _login_incomplete(page)
             if await is_logged_out(page):
                 message = ""
                 errors = page.locator(S.SEL_LOGIN_ERRORS)
@@ -695,7 +773,12 @@ class PlaywrightFeueronGateway:
                     message = (await errors.first.inner_text()).strip()
                 raise LoginFailed(message or "login rejected")
 
-            info = await api_get(context, s, S.API_CONTEXT_INFO)
+            try:
+                info = await api_get(context, s, S.API_CONTEXT_INFO)
+            except (SessionExpired, AccessDenied):  # neither the login form nor a session
+                if browser_gone(context):
+                    raise FeueronUnavailable("browser failed") from None
+                raise _login_incomplete(page) from None
             org_id = str(((info or {}).get("organisation") or {}).get("id", ""))
             if not org_id.isdigit():
                 raise FeueronUnavailable("no organisation id in context-info")
@@ -705,17 +788,25 @@ class PlaywrightFeueronGateway:
             user_name = " ".join(str((info or {}).get("userRealname") or "").split())[:50]
             return PlaywrightFeueronSession(s, context, page, organisation_id=org_id,
                                             user_name=user_name)
-        except LoginFailed:
-            await context.close()
-            raise
         except PlaywrightTimeout:
-            await context.close()
+            await _close(context)
             # no exception chain: Playwright's call log of fill() contains the typed value
             raise FeueronUnavailable("feueron did not respond in time") from None
         except PlaywrightError:
             # connection refused, DNS, TLS, ... (same reason for dropping the chain)
-            await context.close()
+            await _close(context)
             raise FeueronUnavailable("feueron could not be reached") from None
         except BaseException:
-            await context.close()
+            await _close(context)
             raise
+
+
+async def _close(context: BrowserContext) -> None:
+    with contextlib.suppress(PlaywrightError):  # the browser may be gone
+        await context.close()
+
+
+def _login_incomplete(page: Page) -> LoginIncomplete:
+    # only the page's name: its content or query could hold what was typed
+    log.warning("login not finished: feueron led to %s", urlsplit(page.url).path.rsplit("/", 1)[-1])
+    return LoginIncomplete()

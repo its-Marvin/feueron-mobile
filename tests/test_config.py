@@ -20,6 +20,16 @@ def test_wrong_tauglichkeiten_stop_the_start(raw):
         parse_tauglichkeiten(raw)
 
 
+def test_secure_cookies_are_only_turned_off_by_a_clear_no(monkeypatch):
+    for raw, secure in (("", True), ("  ", True), ("true", True), ("ON", True), ("false", False), ("0", False)):
+        monkeypatch.setenv("FM_COOKIE_SECURE", raw)
+        assert Settings.from_env().cookie_secure is secure, raw
+    for typo in ("ture", "ja", "nein", "2"):
+        monkeypatch.setenv("FM_COOKIE_SECURE", typo)
+        with pytest.raises(ValueError, match="FM_COOKIE_SECURE"):
+            Settings.from_env()
+
+
 def test_tauglichkeiten_come_from_the_environment(monkeypatch):
     monkeypatch.setenv("FM_TAUGLICHKEITEN", "48:Unterweisung Atemschutz")
     assert Settings.from_env().tauglichkeiten == (("48", "Unterweisung Atemschutz"),)

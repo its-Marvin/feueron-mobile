@@ -14,13 +14,14 @@ from __future__ import annotations
 import csv
 import datetime as dt
 import io
+import itertools
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 
 from .persons import fold
+from .sections import EINWEISUNGSFAHRT, ERSTE_HILFE_NAMES, valid_until, validity_state
 from .sections import FUEHRUNGSZEUGNIS as FUEHRUNGSZEUGNIS_NAME
-from .sections import SOON_DAYS
 
 #: Only these Abteilungen are listed (owner): matched by name prefix ("Einsatzabteilung FF").
 TAUGLICHKEIT_ABTEILUNGEN = ("Einsatzabteilung",)
@@ -87,15 +88,12 @@ AS_UEBUNG = Part("uebung", "Übung", "Übung oder Einsatz unter Atemschutz",
 ATEMSCHUTZ = Part("atemschutz", "Atem\u00adschutz", "Atemschutz (alle vier Teile)",
                   parts=(AS_G26, AS_UNTERWEISUNG, AS_STRECKE, AS_UEBUNG))
 # Erste Hilfe under any of feueron's four names, the latest entry counts (owner, 2026-12-23).
-ERSTE_HILFE = Part("erste-hilfe", "Erste Hilfe", "Erste Hilfe",
-                   ("Ausbildung in Erster Hilfe", "Erste Hilfe", "Erstausbildung Erste Hilfe",
-                    "Fortbildung Erste Hilfe"), latest=True)
+ERSTE_HILFE = Part("erste-hilfe", "Erste Hilfe", "Erste Hilfe", ERSTE_HILFE_NAMES, latest=True)
 #: A Führungszeugnis counts until its "Bis"; without one 3 years after "Von" (owner, 2026-12-23).
 #: The length is configured (FM_FUEHRUNGSZEUGNIS_JAHRE, see `with_fuehrungszeugnis_years`).
 FUEHRUNGSZEUGNIS_YEARS = 3
 FUEHRUNGSZEUGNIS = Part("fuehrungszeugnis", "Führungs\u00adzeugnis", "Führungszeugnis",
                         (FUEHRUNGSZEUGNIS_NAME,), default_years=FUEHRUNGSZEUGNIS_YEARS)
-EINWEISUNGSFAHRT = "Einweisungsfahrt"
 #: The Einweisungen view's first column: any Einweisungsfahrt, whatever its "Auflagen Stichwort"
 #: says, even nothing or a name that is no vehicle of the list (owner, 2026-12-23).
 EINWEISUNG_ALLE = Part("fzg-alle", "Allgemein", "Einweisungsfahrt (jedes Fahrzeug)", (EINWEISUNGSFAHRT,),
@@ -232,8 +230,11 @@ def _decode(data: bytes) -> str:
 
 def entries_from_csv(data: bytes) -> tuple[dict[str, tuple[Entry, ...]], dict[str, str]]:
     """The report's rows by folded person name. ValueError when it is not the expected report."""
-    reader = csv.reader(io.StringIO(_decode(data)), delimiter=";")
-    header = [h.strip() for h in next(reader, [])]
+    try:  # a stray quote or line break: csv.Error is no ValueError
+        rows = list(itertools.islice(csv.reader(io.StringIO(_decode(data)), delimiter=";"), MAX_ROWS + 1))
+    except csv.Error:
+        raise ValueError("unreadable report") from None
+    header = [h.strip() for h in rows[0]] if rows else []
     try:
         i_name, i_title, i_from, i_to = (header.index(h) for h in ("Name", "Bezeichnung", "Von", "Bis"))
     except ValueError:
@@ -243,9 +244,7 @@ def entries_from_csv(data: bytes) -> tuple[dict[str, tuple[Entry, ...]], dict[st
     found: dict[str, list[Entry]] = {}
     names: dict[str, str] = {}
     dated = unreadable = 0  # date fields with a value; of these, ones that aren't dd.mm.yyyy
-    for n, row in enumerate(reader):
-        if n >= MAX_ROWS:
-            break
+    for row in rows[1:]:
         if len(row) < width:
             continue
         name, title = _SPACES.sub(" ", row[i_name]).strip(), _SPACES.sub(" ", row[i_title]).strip()
@@ -282,21 +281,17 @@ def person_from_json(item: object) -> Person | None:
 
 
 def persons_from_json(lists: list[object]) -> tuple[Person, ...]:
+    """The people of feueron's lists. ValueError when an answer is no list: with people missing,
+    two of the same name could be taken for one."""
     seen: dict[str, Person] = {}
     for items in lists:
-        for item in items if isinstance(items, list) else []:
+        if not isinstance(items, list):
+            raise ValueError("unexpected person list")
+        for item in items:
             p = person_from_json(item)
             if p and p.id not in seen:
                 seen[p.id] = p
     return tuple(sorted(seen.values(), key=lambda p: (p.key, p.id)))
-
-
-def _state(until: dt.date | None, today: dt.date) -> str:
-    if until is None:
-        return "ok"
-    if until < today:
-        return "expired"
-    return "soon" if (until - today).days <= SOON_DAYS else "ok"
 
 
 def status_of(part: Part, entries: tuple[Entry, ...], today: dt.date) -> Status:
@@ -309,35 +304,14 @@ def status_of(part: Part, entries: tuple[Entry, ...], today: dt.date) -> Status:
     found = [e for e in entries
              if e.title in part.names and not (e.start and e.start > today)  # not valid yet
              and (not part.auflagen or name_key(e.auflagen) == part.auflagen)]
-    if part.default_years:  # without "Bis" counted from "Von": never valid without either
-        found = [e for e in found if e.end or e.start]
-    if not found:
+    until = valid_until(((e.start, e.end) for e in found), today, latest=part.latest,
+                        never_expires=part.never_expires, default_years=part.default_years)
+    if until is None:
         return Status("none")
-    if part.never_expires:
-        shown = tuple(sorted(found, key=lambda e: e.start or dt.date.min, reverse=True))
-        return Status("ok", entries=shown if part.details else ())
-    if part.latest:
-        found = [max(found, key=lambda e: (e.start or dt.date.min, e.end or dt.date.max))]
-    untils = [_until(e, part.default_years) for e in found]
-    dated = [end for end in untils if end is not None]
-    if len(dated) < len(untils):  # one without an end: unbefristet
-        return Status("ok")
-    best = max(dated)
-    return Status(_state(best, today), best)
-
-
-def add_years(d: dt.date, years: int) -> dt.date:
-    try:
-        return d.replace(year=d.year + years)
-    except ValueError:  # 29 February
-        return d.replace(year=d.year + years, day=28)
-
-
-def _until(e: Entry, default_years: int) -> dt.date | None:
-    """Until when an entry counts: its "Bis"; without one, `default_years` after "Von"."""
-    if e.end or not default_years or e.start is None:
-        return e.end
-    return add_years(e.start, default_years)
+    shown = tuple(sorted(found, key=lambda e: e.start or dt.date.min, reverse=True)) if part.details else ()
+    if until == dt.date.max:  # unbefristet
+        return Status("ok", entries=shown)
+    return Status(validity_state(until, today), until, entries=shown)
 
 
 def _unknown(part: Part) -> Status:

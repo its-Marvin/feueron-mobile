@@ -47,8 +47,8 @@
 {% endif %}
 <div id="berichte" aria-live="polite">
 {% if notice %}
-<p class="alert{% if not retry %} alert-error{% endif %}" role="status" id="treffer">{{ notice }}
-  {% if retry %}<a href="/dienstberichte">Erneut versuchen</a>{% endif %}</p>
+<p class="alert{% if not retry and not busy %} alert-error{% endif %}" role="status" id="treffer">{{ notice }}
+  {% if busy %}<a href="/dienstbericht/fortschritt">Fortschritt ansehen</a>{% elif retry %}<a href="/dienstberichte{% if retry_qs %}?{{ retry_qs }}#treffer{% endif %}">Erneut versuchen</a>{% endif %}</p>
 {% elif result is none %}
 <p class="muted center">Filter wählen und „Suchen“ tippen.</p>
 {% elif not result.rows %}
@@ -58,14 +58,16 @@
 {% set back = filter.qs() %}
 <ul class="list">
   {% for r in result.rows %}
+  {# without a proper number the report can't be checked when it opens: no link #}
   <li>
-    <a class="list-item" href="/dienstberichte/{{ r.id }}?nr={{ r.number|urlencode }}&amp;{{ back }}">
+    <{% if r.link %}a href="/dienstberichte/{{ r.id }}?{{ r.link }}&amp;{{ back }}"{% else %}div{% endif %} class="list-item">
       <span class="list-text">
-        <strong>{{ r.number }} · {{ r.title }}</strong>
+        <strong>{{ r.number or "ohne Nummer" }} · {{ r.title }}</strong>
         <small>{% if r.beginn %}{{ r.beginn.strftime("%d.%m.%Y %H:%M") }}{% if r.abteilung %} · {% endif %}{% endif %}{{ r.abteilung }}{% if r.gruppe %} · {{ r.gruppe }}{% endif %}{% if feuerwehren and r.feuerwehr %} · {{ r.feuerwehr }}{% endif %}{% if not r.locked %} · nicht gesperrt{% endif %}</small>
+        {% if not r.link %}<small>Nur in feueron zu öffnen.</small>{% endif %}
       </span>
-      <span class="chevron" aria-hidden="true">›</span>
-    </a>
+      {% if r.link %}<span class="chevron" aria-hidden="true">›</span>{% endif %}
+    </{{ "a" if r.link else "div" }}>
   </li>
   {% endfor %}
 </ul>

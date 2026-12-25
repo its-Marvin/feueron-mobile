@@ -37,7 +37,7 @@ def test_form_without_configuration_has_no_tauglichkeit(gateway):
 def test_chosen_tauglichkeit_goes_to_feueron_and_shows_in_the_result(client, gateway):
     login(client)
     _, data = _form(client)
-    page = send(client, dict(data, tauglichkeit="1035"))
+    page = send(client, dict(data, tauglichkeit="1035", person=["11"]))
     assert gateway.sessions[0].reports[0].tauglichkeit == Choice("1035", "Einweisungsfahrt")
     assert "<dt>Tauglichkeit</dt><dd>Einweisungsfahrt</dd>" in page.text
 

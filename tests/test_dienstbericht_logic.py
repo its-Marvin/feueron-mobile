@@ -20,6 +20,7 @@ from feueron_mobile.feueron.dienstbericht import (
     entry_is_done,
     first_entries,
     grid_times,
+    km_rows,
     max_modules,
     members_from_json,
     options_from_new_form,
@@ -28,7 +29,9 @@ from feueron_mobile.feueron.dienstbericht import (
     places_from_json,
     report_number,
     roles_for,
+    same_km,
     shows_report,
+    shows_text,
     sorted_topics,
     split_duration,
     split_time,
@@ -188,7 +191,7 @@ def test_chosen_place_wins_over_typed_address():
 
 
 def test_training_fields():
-    draft, _ = _validate(modul_1="13", lerneinheit_1="PRAXIS")
+    draft, _ = _validate(modul_1="13", lerneinheit_1="PRAXIS", person=["11"])
     (slot,) = draft.modules
     assert (slot.modul, slot.label, slot.lerneinheit) == ("13", "MGA - 5.1 Erste Hilfe", "PRAXIS")
     assert (slot.beginn, slot.ende) == (draft.beginn, draft.ende)  # one module: the whole time
@@ -199,7 +202,7 @@ def test_training_fields():
 
 def test_several_modules_share_the_time():
     draft, errors = _validate(beginn="19:00", ende="21:30", modul_1="1", lerneinheit_1="THEORIE",
-                              modul_3="13", lerneinheit_3="PRAXIS")  # gaps don't matter
+                              modul_3="13", lerneinheit_3="PRAXIS", person=["11"])  # gaps don't matter
     assert errors == {}
     assert [(m.modul, m.lerneinheit, m.lerneinheit_label) for m in draft.modules] == [
         ("1", "THEORIE", "Theorie"), ("13", "PRAXIS", "Praxis")]
@@ -217,7 +220,7 @@ def test_number_of_modules_follows_the_duration():
 
 
 def test_a_module_is_chosen_only_once():
-    _, errors = _validate(modul_1="13", modul_2="13")
+    _, errors = _validate(modul_1="13", modul_2="13", person=["11"])
     assert errors == {"modul_2": "Dieses Modul ist schon gewählt."}
 
 
@@ -382,11 +385,13 @@ def test_report_page_is_recognised_by_its_first_page():
     draft = ReportDraft(abteilung="Einsatzabteilung FF", beginn=dt.datetime(2026, 12, 14, 19, 0),
                         ende=dt.datetime(2026, 12, 14, 21, 0),
                         topic=Topic("Dienstabend", "Modulare Grundlagenausbildung"))
-    page = ("<td>Beginn:</td><td>14.12.2026 19:00</td><td>Ende:</td><td>14.12.2026 21:00</td>"
+    page = ("<td>Abteilung:</td><td>Einsatzabteilung FF</td>"
+            "<td>Beginn:</td><td>14.12.2026 19:00</td><td>Ende:</td><td>14.12.2026 21:00</td>"
             "<td>Dauer:</td><td>02 Std.</td><td>Dienstart:</td><td>Dienstabend</td>"
             "<td>Thema:</td><td>Modulare Grundlagenausbildung</td>")
     assert shows_report(page, draft)
     assert not shows_report(page.replace("21:00", "21:30"), draft)
+    assert not shows_report(page.replace("Einsatzabteilung FF", "Jugendfeuerwehr"), draft)
     assert not shows_report(page.replace("Dienstabend", "Übungsdienst"), draft)
     assert not shows_report("<h2>Interner Fehler (Servlet/JSP)</h2>", draft)
     # a Thema that only starts the same is another report
@@ -397,6 +402,7 @@ def test_report_page_is_recognised_by_its_first_page():
             '<span class="requiredSpan">&nbsp;</span>{}</div>')
     value = '<span class="editSpan"> {}</span>'
     feueron = "".join((
+        span.format("Abteilung:", value.format("Einsatzabteilung FF")),
         span.format("Beginn:", value.format("14.12.2026") + span.format("", "") + value.format("19:00")),
         span.format("Ende:", value.format("14.12.2026") + value.format("21:00")),
         span.format("Dienstart:", value.format("Dienstabend")),
@@ -406,7 +412,7 @@ def test_report_page_is_recognised_by_its_first_page():
 
 
 def test_tauglichkeit_must_be_a_configured_one():
-    draft, errors = _validate(tauglichkeit="1035")
+    draft, errors = _validate(tauglichkeit="1035", person=["11"])
     assert errors == {} and draft.tauglichkeit == Choice("1035", "Einweisungsfahrt")
     assert _validate()[0].tauglichkeit is None
     for bad in ("25", "53;", "x"):  # not configured (even if feueron knows it)
@@ -520,3 +526,44 @@ def test_einweisungsfahrt_not_on_a_trailer():
     draft, errors = validate_draft(lambda n: base.get(n, ""), lambda n: lists.get(n, []), options,
                                    REPORT_TOPICS[ABT], REPORT_MEMBERS[ABT], today=TODAY)
     assert draft is None and "fzg_11" in errors
+
+
+def test_modules_and_the_general_tauglichkeit_need_people():
+    """feueron keeps both on the person entries: without people they would be lost."""
+    for form in ({"modul_1": "13", "lerneinheit_1": "PRAXIS"}, {"tauglichkeit": "53"}):
+        draft, errors = _validate(**form)
+        assert draft is None and set(errors) == {"person"}
+        assert _validate(**form, person=["11"])[1] == {}
+    assert _validate()[1] == {}  # a report without people stays possible
+
+
+@pytest.mark.parametrize("raw", ["1.30", "0,20", "²", "1²", "٣٠"])
+def test_ambiguous_times_and_odd_digits_are_refused(raw):
+    assert parse_duration(raw) is None
+
+
+def test_odd_digits_in_kilometres_and_plz_are_refused():
+    _, errors = _validate(fahrzeug=["501"], km_501="²", plz="1²345")
+    assert {"km_501", "plz"} <= set(errors)
+
+
+def test_kilometre_rows_belong_to_exactly_one_vehicle():
+    rows = [("a", "1. MTW - 14-17-10 - 0/1/5"), ("b", "2. MTW -  14-17-1 - 0/1/8"), ("c", "3. LF")]
+    assert km_rows(rows, ["MTW - 14-17-1", "MTW - 14-17-10", "LF"]) == {
+        "MTW - 14-17-1": "b", "MTW - 14-17-10": "a", "LF": "c"}
+    # nobody can tell which row is meant: no km rather than wrong ones
+    assert km_rows([("a", "1. LF"), ("b", "2. LF")], ["LF"]) == {}
+    assert km_rows([("a", "1. LF"), ("b", "2. LF")], ["LF", "LF"]) == {}
+    assert km_rows([("a", "1. LF 8")], ["DLK", ""]) == {}
+
+
+def test_kilometres_read_back():
+    assert all(same_km("1200", shown) for shown in ("1200", " 1200 ", "1.200", "1200,0", "1200.00"))
+    assert same_km("0", "") and same_km("12", "012")
+    assert not any(same_km("12", shown) for shown in ("", "120", "1", "x"))
+
+
+def test_texts_shown_on_a_page():
+    page = '<p>Knoten<br>geübt &amp; mehr</p><input name="verfasser" value="Max  Mustermann"><script>geheim</script>'
+    assert shows_text(page, "Knoten\r\ngeübt & mehr") and shows_text(page, "Max Mustermann")
+    assert not shows_text(page, "geheim") and not shows_text(page, "Erika")

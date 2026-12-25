@@ -96,6 +96,9 @@ DBU_MAIN = "/ea-standard-Dbu-Main.do"
 DBU_FZG = "/ea-standard-Dbu-Fzg.do"
 DBU_MANNS = "/ea-standard-Dbu-Manns.do"
 DBU_ABSCHLUSS = "/ea-standard-Dbu-Abschluss.do"
+# UNVERIFIED: how the Fahrzeuge page shows saved km ("12", "12,0", ...) when it is opened again
+# (Manns -> "fzg" -> "manns") while the report is being edited, and that DBU_ABSCHLUSS
+# shows its texts after "ea-edit-end". The wizard lists what it does not find there as missing.
 #: Popup with every allowed Dienstart/Thema pair of one Abteilung:
 #: rows like <tr onClick="select('<dienstart>','<thema>')"> (URI-encoded).
 DBU_THEMEN = "/kombimenu.do"

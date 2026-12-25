@@ -1,5 +1,9 @@
 """The Berichte page: Dienstberichte searched in feueron and read, never changed."""
+import dataclasses
+import datetime as dt
+import html
 import re
+from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 
@@ -31,8 +35,8 @@ def test_a_search_lists_the_reports_and_links_them(client, gateway):
     assert "<small>10.12.2026 19:00 · Einsatzabteilung FF · 1. Zug · Musterdorf, OF</small>" in r.text
     # the answer opens at its hits, and the form sends there again
     assert 'id="treffer">1 Bericht' in r.text and 'action="/dienstberichte#treffer"' in r.text
-    assert ('href="/dienstberichte/4711?nr=2026-17&amp;abteilung=Einsatzabteilung+FF&amp;von=2026-01-01'
-            '&amp;status=gesperrt&amp;feuerwehr=DEF0001A&amp;suchen=1"') in r.text
+    assert ('href="/dienstberichte/4711?nr=2026-17&amp;am=2026-12-10T19%3A00&amp;abteilung=Einsatzabteilung+FF'
+            '&amp;von=2026-01-01&amp;status=gesperrt&amp;feuerwehr=DEF0001A&amp;suchen=1"') in r.text
     assert "Jugendarbeit" not in r.text
 
 
@@ -134,3 +138,70 @@ def test_a_login_leads_back_to_the_list_without_its_filters(client):
     r = client.get("/dienstberichte", params={"suchen": "1", "abteilung": "Einsatzabteilung FF"})
     assert r.status_code == 303
     assert r.headers["location"] in ("/login?weiter=%2Fdienstberichte", "/login?weiter=/dienstberichte")
+
+
+# --- review of 2026-12-25 ------------------------------------------------------------------
+
+SEARCH = {"suchen": "1", "von": "2026-01-01"}
+
+
+def test_the_page_ends_with_feuerons_session_although_the_choices_are_kept(client, gateway):
+    login(client)
+    session = gateway.sessions[-1]
+    session.cached_choices = True
+    assert client.get("/dienstberichte").status_code == 200 and session.alive_checks
+    session.mode = "expired"
+    for params in ({}, {"suchen": "1", "von": "x"}):  # no search runs
+        resp = client.get("/dienstberichte", params=params)
+        assert resp.status_code == 303 and "grund=abgelaufen" in resp.headers["location"]
+        login(client)
+        gateway.sessions[-1].cached_choices, gateway.sessions[-1].mode = True, "expired"
+
+
+@pytest.mark.parametrize("cached", [True, False])
+def test_while_a_report_is_entered_the_pages_say_so(client, gateway, cached):
+    login(client)
+    session = gateway.sessions[-1]
+    session.entering, session.cached_choices = True, cached
+    for path, params in (("/dienstberichte", SEARCH), ("/dienstberichte/4711", {"nr": "2026-17", **SEARCH}),
+                         ("/tauglichkeiten/tabelle", {}),
+                         ("/tauglichkeiten/tabelle", {"ansicht": "einweisungen", "feuerwehr": "11"})):
+        page = client.get(path, params=params)
+        assert "wird gerade eingetragen" in page.text and 'href="/dienstbericht/fortschritt"' in page.text, path
+        assert "Erneut versuchen" not in page.text and page.status_code in (200, 503), path
+
+
+def test_a_report_without_a_number_is_listed_without_a_link(client, gateway):
+    login(client)
+    first, second = gateway.sessions[-1].report_rows
+    gateway.sessions[-1].report_rows = (dataclasses.replace(first, number=""), second,
+                                        dataclasses.replace(first, id="4713", number="2026-1a"))
+    page = client.get("/dienstberichte", params=SEARCH).text
+    assert "ohne Nummer · Übungsdienst" in page and page.count("Nur in feueron zu öffnen.") == 2
+    assert "/dienstberichte/4711" not in page and "/dienstberichte/4713" not in page
+    assert "/dienstberichte/4712?nr=2026-16&amp;am=2026-12-03T18%3A30&amp;" in page
+
+
+def test_try_again_keeps_the_filters(client, gateway):
+    login(client)
+    gateway.sessions[-1].berichte_mode = "search_unavailable"
+    wanted = {"abteilung": "Jugendfeuerwehr", "von": "2026-02-01", "status": "offen", "suchen": "1"}
+    page = client.get("/dienstberichte", params=wanted).text
+    link = html.unescape(re.search(r'href="(/dienstberichte[^"]*)">Erneut versuchen', page).group(1))
+    path, _, fragment = link.partition("#")
+    assert fragment == "treffer" and dict(parse_qsl(urlsplit(path).query)) == wanted
+    gateway.sessions[-1].berichte_mode = "unavailable"  # the choices don't load either
+    page = client.get("/dienstberichte", params={**wanted, "x": "y"}).text
+    link = html.unescape(re.search(r'href="(/dienstberichte[^"]*)">Erneut versuchen', page).group(1))
+    assert dict(parse_qsl(urlsplit(link).query)) == wanted
+
+
+def test_a_report_is_opened_with_its_beginn(client, gateway):
+    login(client)
+    assert client.get("/dienstberichte/4711?nr=2026-17&am=2026-12-10T19:00").status_code == 200
+    assert client.get("/dienstberichte/4711?nr=2026-17").status_code == 200  # the list had no Beginn
+    assert gateway.sessions[-1].report_beginn == [dt.datetime(2026, 12, 10, 19, 0), None]
+    for bad in ("x", "2026-12-10", "2026-13-10T19:00"):
+        page = client.get("/dienstberichte/4711", params={"nr": "2026-17", "am": bad})
+        assert page.status_code == 404 and "aus der Liste öffnen" in page.text
+    assert len(gateway.sessions[-1].report_reads) == 2

@@ -14,10 +14,16 @@ _TAUGLICHKEIT = re.compile(r"\s*(\d{1,9})\s*:\s*(\S.*?)\s*")  # the label: not b
 
 
 def _bool(name: str, default: bool) -> bool:
-    raw = os.environ.get(name)
-    if raw is None:
+    """Empty means the default. An unknown word stops the start: "ture" must not turn the Secure
+    cookies off."""
+    raw = os.environ.get(name, "").strip().lower()
+    if not raw:
         return default
-    return raw.strip().lower() in {"1", "true", "yes", "on"}
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError(f"{name}: expected true or false, got {raw!r}")
 
 
 def _int(name: str, default: int) -> int:

@@ -3,6 +3,11 @@
 {% block content %}
 <h1 class="page-title">Übersicht</h1>
 <p class="muted">Angemeldet als <strong>{{ session.username }}</strong>.</p>
+{% if job and not job.finished %}
+<p class="alert" role="status">Dein Dienstbericht wird gerade eingetragen. <a href="/dienstbericht/fortschritt">Fortschritt ansehen</a></p>
+{% elif job and not job.seen %}
+<p class="alert alert-error" role="status">Das Ergebnis deines letzten Dienstberichts hast du noch nicht gesehen. <a href="/dienstbericht/fortschritt">Ergebnis ansehen</a></p>
+{% endif %}
 <ul class="list features">
   <li><a class="list-item" href="/personen">
     <span class="action-icon" aria-hidden="true">

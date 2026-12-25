@@ -20,6 +20,7 @@ from playwright.async_api import Error as PlaywrightError
 from ..config import Settings
 from . import selectors as S
 from .api import api_get, looks_expired
+from .dienstbericht import report_number
 from .errors import AccessDenied, FeueronUnavailable, NotFound, SessionExpired
 
 log = logging.getLogger(__name__)
@@ -137,6 +138,8 @@ class FeueronPages:
         self.settings = settings
         self.context = context
         self.page = page
+        #: the number of the report read last: feueron may reopen it instead of a new one
+        self.last_read = ""
 
     async def api(self, path: str, params: dict[str, str] | None = None) -> Any:
         return await api_get(self.context, self.settings, path, params)
@@ -217,16 +220,21 @@ class FeueronPages:
                 (folder / (name + ".sent.txt")).write_text("\n".join(lines) + "\n", encoding="utf-8")
             log.warning("step %s went wrong: page saved in %s", what, folder)
 
-    async def open_new_report(self) -> None:
-        """Bring the page to feueron's empty "new report" form."""
+    async def open_new_report(self) -> str | None:
+        """Bring the page to feueron's empty "new report" form.
+
+        feueron reopens the report used last, also one that was only read. Returns that report's
+        number ("" when it can't be read), or None when the empty form came at once."""
         await self.goto(S.DBU_START)
         path = self.path()
-        if not path.endswith(S.DBU_NEW):
-            # feueron reopens the report used last; its "Neuer Bericht" button leads on
-            name = "/" + path.rsplit("/", 1)[-1]
-            if "ea-standard-Dbu-" not in name:
-                raise AccessDenied()  # no Dienstbuch for this user
-            await self.submit(name, "ea-new", {}, S.DBU_NEW)
+        if path.endswith(S.DBU_NEW):
+            return None
+        name = "/" + path.rsplit("/", 1)[-1]
+        if "ea-standard-Dbu-" not in name:
+            raise AccessDenied()  # no Dienstbuch for this user
+        reopened = report_number(await self.content())
+        await self.submit(name, "ea-new", {}, S.DBU_NEW)  # its "Neuer Bericht" button leads on
+        return reopened
 
     async def pick(self, path: str, params: dict[str, str], fields: dict[str, str]) -> Any:
         """Run one of feueron's picker searches and return its JSON hits."""
@@ -276,9 +284,11 @@ class FeueronPages:
 
     async def grid(self, path: str, list_params: dict[str, str],
                    parse: Callable[[Any], tuple[list[Row], int]], what: str) -> list[Row]:
-        """All rows of one of the report's grids (rows have an `id`)."""
+        """All rows of one of the report's grids (rows have an `id`). StepFailed when fewer
+        arrive than feueron counts: a part of the list must not pass for all of it."""
         rows: list[Row] = []
         seen: set[str] = set()
+        total = 0
         for page in range(50):
             params = dict(list_params)
             if page:  # UNVERIFIED: feueron sent all rows at once so far
@@ -293,6 +303,8 @@ class FeueronPages:
             seen.update(e.id for e in fresh)
             if len(rows) >= total or not fresh:
                 break
+        if len(rows) < total:
+            raise StepFailed(f"{what} nicht vollständig")
         return rows
 
     async def end_editing(self) -> bool:

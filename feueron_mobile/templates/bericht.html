@@ -3,7 +3,8 @@
 {% block content %}
 <p><a href="/dienstberichte{% if back %}?{{ back }}#treffer{% endif %}" class="back">‹ Berichte</a></p>
 {% if not report %}
-<p class="alert{% if not retry %} alert-error{% endif %}" role="status">{{ notice }}</p>
+<p class="alert{% if not retry and not busy %} alert-error{% endif %}" role="status">{{ notice }}
+  {% if busy %}<a href="/dienstbericht/fortschritt">Fortschritt ansehen</a>{% endif %}</p>
 {% else %}
 <h1 class="page-title">{{ report.title }}</h1>
 <p class="muted">{{ number }}{% if report.when %} · {{ report.when }}{% endif %}</p>

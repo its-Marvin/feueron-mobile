@@ -24,6 +24,11 @@ def looks_expired(html: str) -> bool:
     return 'name="zmsLoginName"' in html or "name='zmsLoginName'" in html
 
 
+def browser_gone(context: BrowserContext) -> bool:
+    """True when the browser behind a session has died, and feueron's session with it."""
+    return context.browser is not None and not context.browser.is_connected()
+
+
 async def api_get(context: BrowserContext, settings: Settings, path: str,
                   params: dict[str, str] | None = None) -> Any:
     """GET a feueron /api endpoint with the context's session cookies."""
@@ -39,6 +44,8 @@ async def api_get(context: BrowserContext, settings: Settings, path: str,
     except PlaywrightTimeout:
         raise FeueronUnavailable("feueron did not respond in time") from None
     except PlaywrightError:
+        if browser_gone(context):
+            raise SessionExpired() from None
         raise FeueronUnavailable("request to feueron failed") from None
     # Playwright keeps response bodies (personal data) until they are disposed.
     try:

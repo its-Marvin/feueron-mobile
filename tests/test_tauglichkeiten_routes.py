@@ -263,3 +263,12 @@ def test_the_length_of_a_fuehrungszeugnis_without_bis_is_configured(client):
     assert "ist keins eingetragen, 5 Jahre ab" in r.text
     row = r.text.split("Hans Ohnefurcht")[1].split("</tr>")[0]
     assert "Führungszeugnis</strong>: gültig bis" in row  # 1200 days old: within 5 years
+
+
+def test_the_table_ends_with_feuerons_session_without_a_request_of_its_own(client, gateway):
+    login(client)
+    session = gateway.sessions[-1]
+    session.cached_choices, session.mode = True, "expired"
+    # no Ortsfeuerwehr chosen: nothing is loaded for the Einweisungen
+    resp = client.get("/tauglichkeiten/tabelle?ansicht=einweisungen", headers={"HX-Request": "true"})
+    assert resp.status_code == 401 and "grund=abgelaufen" in resp.headers["HX-Redirect"]

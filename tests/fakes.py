@@ -9,8 +9,10 @@ from dataclasses import replace
 from feueron_mobile.feueron import (
     AccessDenied,
     FeatureNotReady,
+    FeueronBusy,
     FeueronUnavailable,
     LoginFailed,
+    LoginIncomplete,
     NotFound,
     PersonSummary,
     ReportNotSaved,
@@ -164,8 +166,18 @@ class FakeSession:
         self.bericht_mode = ""  # "notfound", "denied" or "unavailable": reading one report fails
         self.report_searches: list = []  # filters searched with
         self.report_reads: list[tuple[str, str]] = []  # (id, number) read
+        self.report_beginn: list = []  # the Beginn each was asked for with
+        self.report_rows = REPORT_ROWS  # what search_reports finds
+        self.entering = False  # like the client: a report is being entered, its page is taken
+        self.cached_choices = False  # like the client: the choices come from its cache, without feueron
+        self.alive_checks = 0
+
+    def _need_page(self) -> None:
+        if self.entering:
+            raise FeueronBusy()
 
     async def check_alive(self) -> None:
+        self.alive_checks += 1
         if self.mode == "expired":
             raise SessionExpired()
         if self.mode == "unreachable":
@@ -186,7 +198,7 @@ class FakeSession:
         return found
 
     async def person_filter_options(self):
-        if self.mode == "expired":
+        if self.mode == "expired" and not self.cached_choices:
             raise SessionExpired()
         if self.filter_options_mode == "denied":
             raise AccessDenied()
@@ -246,6 +258,7 @@ class FakeSession:
         self.tauglichkeit_calls.append(feuerwehr)
         if self.mode == "expired":
             raise SessionExpired()
+        self._need_page()
         if self.tauglichkeiten_mode == "denied":
             raise AccessDenied()
         if self.tauglichkeiten_mode == "unavailable":
@@ -299,8 +312,11 @@ class FakeSession:
 
     async def feuerwehr_vehicles(self, feuerwehr: str = ""):
         self.vehicle_calls.append(feuerwehr)
+        if self.cached_choices and not feuerwehr and self.filter_options.feuerwehren:
+            raise NotFound()
         if self.mode == "expired":
             raise SessionExpired()
+        self._need_page()
         if self.vehicles_mode == "denied":
             raise AccessDenied()
         if self.vehicles_mode == "unavailable":
@@ -314,8 +330,10 @@ class FakeSession:
         return TG_VEHICLES.get(feuerwehr, ())
 
     async def report_search_options(self):
-        if self.mode == "expired":
-            raise SessionExpired()
+        if not self.cached_choices:
+            if self.mode == "expired":
+                raise SessionExpired()
+            self._need_page()
         if self.berichte_mode == "denied":
             raise AccessDenied()
         if self.berichte_mode == "unavailable":
@@ -324,15 +342,20 @@ class FakeSession:
 
     async def search_reports(self, f):
         self.report_searches.append(f)
+        self._need_page()
+        if self.berichte_mode == "search_unavailable":
+            raise FeueronUnavailable()
         if f.abteilung == "Altersabteilung, Ehrenabteilung":  # more than the app shows
             return ReportList(REPORT_ROWS, 300)
-        rows = [r for r in REPORT_ROWS if (not f.abteilung or r.abteilung == f.abteilung)
+        rows = [r for r in self.report_rows if (not f.abteilung or r.abteilung == f.abteilung)
                 and (not f.status or r.locked == (f.status == "gesperrt"))
                 and (not f.feuerwehr or r.fwk == f.feuerwehr)]
         return ReportList(tuple(rows), len(rows))
 
-    async def read_report(self, report_id, number, f):
+    async def read_report(self, report_id, number, f, beginn=None):
         self.report_reads.append((report_id, number))
+        self.report_beginn.append(beginn)
+        self._need_page()
         if self.bericht_mode == "notfound" or report_id != "4711" or number != "2026-17":
             raise NotFound()
         if self.bericht_mode == "denied":
@@ -348,6 +371,13 @@ class FakeSession:
 
     async def create_report(self, draft, progress=None):
         self.reports.append(draft)
+        self.entering = True
+        try:
+            return await self._create_report(progress)
+        finally:
+            self.entering = False
+
+    async def _create_report(self, progress):
         if progress:
             progress("Bericht wird angelegt", 0, 3)
         if self.report_delay:  # lets tests see the progress page
@@ -386,6 +416,9 @@ class FakeGateway:
         self.login_calls = 0
         self.delay = 0.0  # seconds a login takes, to test concurrent requests
         self.unavailable = False
+        self.incomplete = False  # feueron shows another page than its start page after the login
+        self.browser_runs = self.browser_starts = True
+        self.recoveries = 0
 
     async def start(self) -> None:
         self.started = True
@@ -393,12 +426,24 @@ class FakeGateway:
     async def stop(self) -> None:
         self.stopped = True
 
+    def healthy(self) -> bool:
+        return self.browser_runs
+
+    async def recover(self) -> None:
+        self.recoveries += 1
+        if self.browser_starts:
+            self.browser_runs = True
+        else:
+            raise FeueronUnavailable("browser did not start")
+
     async def login(self, username: str, password: str) -> FakeSession:
         self.login_calls += 1
         if self.delay:
             await asyncio.sleep(self.delay)
         if self.unavailable:
             raise FeueronUnavailable("feueron could not be reached")
+        if self.incomplete:
+            raise LoginIncomplete()
         if username.casefold() not in (GOOD_USER, OTHER_USER) or password != GOOD_PASS:
             raise LoginFailed("Benutzername oder Passwort falsch")
         s = FakeSession(self.next_persons, self.next_mode)

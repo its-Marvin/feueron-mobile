@@ -7,7 +7,6 @@ import datetime as dt
 import functools
 import hashlib
 import logging
-import re
 import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
@@ -17,7 +16,7 @@ from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 from fastapi import FastAPI, Form, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.gzip import GZipMiddleware
@@ -29,17 +28,19 @@ from .config import Settings
 from .feueron import (
     AccessDenied,
     FeatureNotReady,
+    FeueronBusy,
     FeueronError,
     FeueronGateway,
     FeueronUnavailable,
     LoginFailed,
+    LoginIncomplete,
     NotFound,
     PlaywrightFeueronGateway,
     ReportNotSaved,
     SessionExpired,
 )
 from .feueron.berichte import MAX_ROWS as REPORT_ROWS_MAX
-from .feueron.berichte import STATUS, default_filter
+from .feueron.berichte import REPORT_NUMBER, STATUS, default_filter, parse_beginn
 from .feueron.berichte import filter_from as report_filter_from
 from .feueron.dienstbericht import (
     EINWEISUNG_ROLE,
@@ -110,13 +111,18 @@ SENT_UNKNOWN = ("Dieser Bericht wurde schon gesendet, aber das Ergebnis ist nich
                 "feueron nachsehen, ob er angelegt wurde, bevor du ihn noch einmal sendest.")
 STALE_FORM = ("Dieses Formular war zu alt und wurde nicht gesendet. Bitte prüfe die Angaben "
               "und sende es noch einmal.")
+UNSEEN_OUTCOME = ("Dieser Bericht wurde noch nicht gesendet: Sieh dir zuerst an, was aus deinem letzten "
+                  "Bericht geworden ist. Deine Eingaben bleiben auf diesem Gerät.")
+UNREACHABLE = "feueron ist gerade nicht erreichbar."
+#: Pages that need the session's page in feueron while the job of a report has it.
+BUSY = "Dein Dienstbericht wird gerade eingetragen. Bis er fertig ist, lässt sich das hier nicht laden."
 #: Set by report.js while a draft is kept on the device (only "1"; no personal data).
 DRAFT_COOKIE = "fm_entwurf"
 # Plain (non-htmx) forms and the page they are sent from, to lead back there after a login.
 # The browser sends no Referer (Referrer-Policy: no-referrer).
 FORM_PAGES = {"/dienstbericht": "/dienstbericht/neu", "/dienstbericht/entwurf": "/dienstbericht/neu"}
-#: A report's number as feueron's list gives it ("2026-123").
-REPORT_NUMBER = re.compile(r"\d{4}-\d{1,8}")
+#: The query parameters of a search on the Berichte page.
+REPORT_FILTER_PARAMS = ("abteilung", "von", "bis", "status", "feuerwehr", "suchen")
 #: Parts of a page that are opened as a page without JavaScript: a login leads back to the page.
 TABLE_PAGES = {"/tauglichkeiten/tabelle": "/tauglichkeiten"}
 
@@ -198,6 +204,13 @@ class TgChoice:
     def sort_qs(self, key: str) -> str:
         """A header's link: sorts by it, ascending; the current one again turns the order round."""
         return self.qs(sort=key, descending=key == self.sort and not self.descending)
+
+
+def unavailable(exc: FeueronUnavailable) -> dict[str, Any]:
+    """What a page shows in place of what feueron did not give."""
+    if isinstance(exc, FeueronBusy):
+        return {"notice": BUSY, "busy": True, "retry": False}
+    return {"notice": UNREACHABLE, "busy": False, "retry": True}
 
 
 def create_app(settings: Settings | None = None, gateway: FeueronGateway | None = None) -> FastAPI:
@@ -351,9 +364,22 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
                         status_code=502, media_type="text/plain")
 
     # --- routes -----------------------------------------------------------------
+    recovering: set[asyncio.Task[None]] = set()
+
+    async def recover() -> None:
+        with contextlib.suppress(FeueronUnavailable):  # logged there; the next check tries again
+            await gateway.recover()
+
     @app.get("/healthz", include_in_schema=False)
-    async def healthz() -> dict:
-        return {"status": "ok"}
+    async def healthz() -> Response:
+        """503 while the browser is gone (nobody can log in then); starts it again meanwhile."""
+        if gateway.healthy():
+            return JSONResponse({"status": "ok"})
+        if not recovering:
+            task = asyncio.create_task(recover())
+            recovering.add(task)
+            task.add_done_callback(recovering.discard)
+        return JSONResponse({"status": "browser not running"}, status_code=503)
 
     @app.get("/manifest.webmanifest", include_in_schema=False)
     async def manifest() -> FileResponse:
@@ -377,7 +403,7 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         session = await current_session(request)
         with contextlib.suppress(FeueronUnavailable):  # the overview needs nothing from feueron
             await session.feueron.check_alive()
-        return render(request, "overview.html", session=session)
+        return render(request, "overview.html", session=session, job=session.report_job)
 
     def login_page(request: Request, error: str | None = None, status: int = 200,
                    username: str = "") -> HTMLResponse:
@@ -452,6 +478,11 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
                     log.info("login failed from %s", key)
                     return login_page(request, "Anmeldung bei feueron fehlgeschlagen. "
                                                "Benutzername oder Passwort prüfen.", 401, username)
+                except LoginIncomplete:
+                    give_back()  # feueron took the password: no failed attempt
+                    return login_page(request, "feueron hat die Anmeldung nicht abgeschlossen. Vielleicht ist "
+                                               "dein Passwort abgelaufen: Bitte melde dich einmal direkt in "
+                                               "feueron an und folge den Hinweisen dort.", 403, username)
                 except FeueronUnavailable as exc:
                     give_back()
                     # no traceback: a chained Playwright error could contain form values
@@ -469,6 +500,8 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
                 throttle.release(key, by_client)
                 user_throttle.succeeded(user, by_user)
                 session = store.create(username, feueron, reserved=True)
+                if await store.end_replaced(request.cookies.get(session_cookie)):
+                    log.info("ended the session this browser had before")
                 # the reservations hold until the evicted browser contexts are closed,
                 # so this client can't start new ones while old ones are still closing
                 if ended := await store.limit_user(session):
@@ -670,8 +703,8 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         except AccessDenied:
             ctx["notice"] = "Du darfst die Fahrzeuge in feueron nicht abrufen."
             return None
-        except FeueronUnavailable:
-            ctx["notice"], ctx["retry"] = "feueron ist gerade nicht erreichbar.", True
+        except FeueronUnavailable as exc:
+            ctx.update(unavailable(exc))
             return None
         view = einweisungen_view((v.value, v.label) for v in vehicles)
         if len(view.parts) < 2:  # only the general column
@@ -686,6 +719,9 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         if view.key == EINWEISUNGEN:
             found = await einweisungen(session, choice, options, ctx)
             if found is None:
+                if not ctx["retry"]:  # maybe nothing asked feueron: the page must end with its session
+                    with contextlib.suppress(FeueronUnavailable):
+                        await session.feueron.check_alive()
                 return ctx
             view = ctx["view"] = found  # the columns the table shows
         try:
@@ -694,8 +730,8 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
             ctx["notice"] = "In feueron gibt es keine Einsatzabteilung, die du sehen darfst."
         except AccessDenied:
             ctx["notice"] = "Du darfst die Auswertung „Tauglichkeiten Übersicht“ in feueron nicht abrufen."
-        except FeueronUnavailable:
-            ctx["notice"], ctx["retry"] = "feueron ist gerade nicht erreichbar.", True
+        except FeueronUnavailable as exc:
+            ctx.update(unavailable(exc))
         else:
             view = with_fuehrungszeugnis_years(view, settings.fuehrungszeugnis_years)
             ctx["rows"] = sort_rows(rows_for(data, view, localtime.today()), view, choice.sort,
@@ -731,15 +767,15 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         """The search form (feueron's choices) and the filter as sent ("suchen"), else the
         default; nothing is searched here."""
         ctx: dict[str, Any] = {"search": None, "filter": default_filter(localtime.today()),
-                               "errors": {}, "feuerwehren": (), "notice": None, "retry": False,
+                               "errors": {}, "feuerwehren": (), "notice": None, "retry": False, "busy": False,
                                "result": None, "statuses": [(k, v[1]) for k, v in STATUS.items()]}
         try:
             search = await session.feueron.report_search_options()
         except AccessDenied:
             ctx["notice"] = "Du darfst in feueron keine Dienstberichte suchen."
             return ctx
-        except (FeueronUnavailable, NotFound):
-            ctx["notice"], ctx["retry"] = "feueron ist gerade nicht erreichbar.", True
+        except (FeueronUnavailable, NotFound) as exc:
+            ctx.update(unavailable(exc if isinstance(exc, FeueronUnavailable) else FeueronUnavailable()))
             return ctx
         options = await filter_options(session)
         # the person filter's Feuerwehren, by the code feueron's Dienstbuch uses
@@ -755,42 +791,53 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
     async def report_list(request: Request) -> Response:
         """The Berichte page: filters, and the reports they find once the user searches."""
         session = await current_session(request)
-        ctx = await report_list_context(session, request.query_params)
-        if ctx["search"] is not None and request.query_params.get("suchen") and not ctx["errors"]:
+        params = request.query_params
+        ctx = await report_list_context(session, params)
+        if ctx["search"] is not None and params.get("suchen") and not ctx["errors"]:
             try:
                 ctx["result"] = await session.feueron.search_reports(ctx["filter"])
             except AccessDenied:
                 ctx["notice"] = "Du darfst in feueron keine Dienstberichte suchen."
-            except (FeueronUnavailable, NotFound):
-                ctx["notice"], ctx["retry"] = "feueron ist gerade nicht erreichbar.", True
+            except (FeueronUnavailable, NotFound) as exc:
+                ctx.update(unavailable(exc if isinstance(exc, FeueronUnavailable) else FeueronUnavailable()))
+        if ctx["result"] is None and not ctx["retry"]:
+            # the choices are cached: maybe nothing asked feueron, and the page must end with its session
+            with contextlib.suppress(FeueronUnavailable):
+                await session.feueron.check_alive()
+        # "Erneut versuchen" asks for the same again
+        ctx["retry_qs"] = urlencode([(k, params[k][:SHORT_FIELD_MAX]) for k in REPORT_FILTER_PARAMS
+                                     if params.get(k)]) if params.get("suchen") else ""
         status = 422 if ctx["errors"] else 200
         return render(request, "berichte.html", status, session=session, max_rows=REPORT_ROWS_MAX,
                       today=localtime.today(), **ctx)
 
     @app.get("/dienstberichte/{report_id}")
     async def report_view(request: Request, report_id: str) -> Response:
-        """One report, read from feueron's pages. Opened from the list: `nr` is its number there."""
+        """One report, read from feueron's pages. Opened from the list: `nr` and `am` are its
+        number and Beginn there, which the opened report must show."""
         session = await current_session(request)
-        number = request.query_params.get("nr", "")
-        if not report_id.isdigit() or len(report_id) > 12 or not REPORT_NUMBER.fullmatch(number):
+        number, am = request.query_params.get("nr", ""), request.query_params.get("am", "")
+        beginn = parse_beginn(am)
+        if (not report_id.isdigit() or len(report_id) > 12 or not REPORT_NUMBER.fullmatch(number)
+                or (am and beginn is None)):
             return render(request, "bericht.html", 404, session=session, report=None, back="",
                           notice="Diesen Bericht gibt es nicht. Bitte aus der Liste öffnen.")
         ctx = await report_list_context(session, request.query_params)
         back = ctx["filter"].qs() if request.query_params.get("suchen") and not ctx["errors"] else ""
         if ctx["search"] is None:
-            return render(request, "bericht.html", 503 if ctx["retry"] else 403, session=session,
-                          report=None, back=back, notice=ctx["notice"])
+            return render(request, "bericht.html", 503 if ctx["retry"] or ctx["busy"] else 403, session=session,
+                          report=None, back=back, notice=ctx["notice"], retry=ctx["retry"], busy=ctx["busy"])
         try:
-            report = await session.feueron.read_report(report_id, number, ctx["filter"])
+            report = await session.feueron.read_report(report_id, number, ctx["filter"], beginn)
         except NotFound:
             return render(request, "bericht.html", 404, session=session, report=None, back=back,
                           notice="feueron zeigt diesen Bericht nicht (mehr). Bitte neu suchen.")
         except AccessDenied:
             return render(request, "bericht.html", 403, session=session, report=None, back=back,
                           notice="Du darfst diesen Bericht in feueron nicht sehen.")
-        except FeueronUnavailable:
+        except FeueronUnavailable as exc:
             return render(request, "bericht.html", 503, session=session, report=None, back=back,
-                          notice="feueron ist gerade nicht erreichbar.", retry=True)
+                          **unavailable(exc))
         return render(request, "bericht.html", session=session, report=report, number=number,
                       back=back)
 
@@ -887,13 +934,16 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
     def report_notice(exc: Exception) -> tuple[str, int]:
         if isinstance(exc, AccessDenied):
             return "Du darfst in feueron keine Dienstberichte anlegen.", 403
-        return "feueron ist gerade nicht erreichbar.", 502
+        if isinstance(exc, FeueronBusy):
+            return BUSY, 503
+        return UNREACHABLE, 502
 
     @app.get("/dienstbericht/neu")
     async def report_form(request: Request) -> Response:
         session = await current_session(request)
         job = session.report_job
-        if job and not job.finished:  # one report at a time; and the page lock is busy for minutes
+        # one report at a time; and an outcome nobody saw comes first: parts may be missing in feueron
+        if job and not (job.finished and job.seen):
             return RedirectResponse("/dienstbericht/fortschritt", status_code=303)
         # fresh: report.js may fill in a draft this user left on the device. Unless it is the
         # draft of the report entered last (its result page may never have been opened).
@@ -1045,7 +1095,11 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         return report_page(request, session, values=values, chosen=sent.chosen,
                            restored=True, error=error, **ctx)
 
-    def already_sent(request: Request, session: AppSession, token: str) -> HTMLResponse:
+    def already_sent(request: Request, session: AppSession, token: str) -> Response:
+        """The form was sent before (double tap, reload after a lost answer, back button)."""
+        if session.report_job and session.report_job.token == token:
+            # the report entered last: its progress or outcome says what became of it
+            return RedirectResponse("/dienstbericht/fortschritt", status_code=303)
         # sent_token: the phone removes this form's draft (the report went to feueron)
         return render(request, "report_done.html", 409, session=session, result=None,
                       draft=None, sent_token=token)
@@ -1087,6 +1141,10 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
             # checked again: another form may have started a job while this one was loading.
             # From here to assigning the job there is no await.
             return RedirectResponse("/dienstbericht/fortschritt", status_code=303)
+        if session.report_job and not session.report_job.seen:
+            # its outcome would be lost with the new job; this form keeps its token
+            return report_page(request, session, 409, values=values, chosen=chosen, error=UNSEEN_OUTCOME,
+                               outcome_link=True, report_token=token, **ctx)
         if not session.use_report_token(token):
             if session.report_token_was_used(token):  # sent from another tab meanwhile
                 return already_sent(request, session, token)
@@ -1163,9 +1221,11 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
                 await session.feueron.check_alive()
             except FeueronUnavailable:
                 # the report is in feueron; only the details wait until feueron answers again
+                job.seen = not job.result.missing  # what is missing still has to be shown
                 return render(request, "report_done.html", 503, session=session,
                               result=job.result, draft=job.draft, unreachable=True,
                               sent_token=job.token)
+            job.seen = True
             return render(request, "report_done.html", session=session, result=job.result,
                           draft=job.draft, sent_token=job.token)
         # not saved, unclear or not allowed: the form again, with what was entered
@@ -1175,9 +1235,11 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
                                        form["loaded"], form["vehicles_loaded"])
         except (AccessDenied, FeueronUnavailable) as exc:
             notice, status = report_notice(exc)
+            job.seen = isinstance(exc, AccessDenied)  # else the form comes back with the next visit
             # keep the outcome of the save visible (e.g. "check feueron before sending again")
             return report_page(request, session, status, notice=notice,
                                error=job.error or job.notice or None)
+        job.seen = True
         if job.notice:
             return report_page(request, session, 403, notice=job.notice)
         values = dict(form["values"])

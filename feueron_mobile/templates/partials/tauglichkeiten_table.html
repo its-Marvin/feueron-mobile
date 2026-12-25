@@ -53,8 +53,8 @@
 </span>
 {%- endmacro %}
 {% if notice %}
-<p class="alert{% if not retry %} alert-error{% endif %}" role="status">{{ notice }}
-  {% if retry %}<a href="/tauglichkeiten{% if qs %}?{{ qs }}{% endif %}">Erneut versuchen</a>{% endif %}</p>
+<p class="alert{% if not retry and not busy %} alert-error{% endif %}" role="status">{{ notice }}
+  {% if busy %}<a href="/dienstbericht/fortschritt">Fortschritt ansehen</a>{% elif retry %}<a href="/tauglichkeiten{% if qs %}?{{ qs }}{% endif %}">Erneut versuchen</a>{% endif %}</p>
 {% elif not rows %}
 <p class="card section muted">{% if view.gruppe and gruppe_known %}In der Gruppe „{{ view.gruppe }}“ der Einsatzabteilung ist niemand eingetragen.{% elif view.gruppe %}In der Einsatzabteilung hat niemand einen Eintrag dazu.{% else %}In der Einsatzabteilung ist niemand eingetragen.{% endif %}</p>
 {% else %}

@@ -38,6 +38,10 @@ marked `UNVERIFIED`.
 - Reading Dienstberichte: the search with another Feuerwehr (`fwk`), whether the tab "abschluss" opens
   Dbu-Abschluss in the read-only view, and whether opening a report needs a search in the same session first (the app
   searches again when the Berichtsnummer does not match)
+- The page feueron shows after the login when the password has expired (address, title, fields), and whether
+  `/api` already answers there: then the app would take the login as complete
+- Dienstbericht: what the Dienstbuch shows after a failed save; how the Fahrzeuge page shows saved km; whether
+  the Abschluss page shows its texts after saving (the app lists what it doesn't find as missing)
 - Tauglichkeit für alle: that the bulk change leaves the other fields of Ausbilder entries untouched
   (the app compares the entries before and after)
 

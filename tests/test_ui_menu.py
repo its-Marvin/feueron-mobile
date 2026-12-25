@@ -100,3 +100,23 @@ def test_the_bar_fits_just_above_the_menu_width(served):
             await browser.close()
 
     asyncio.run(run())
+
+
+def test_the_menu_can_be_scrolled_on_a_low_screen(served):
+    url, _ = served
+
+    async def run():
+        async with async_playwright() as p:
+            browser = await p.chromium.launch()
+            page = await browser.new_page(viewport={"width": 600, "height": 280}, has_touch=True)
+            await _login(page, url, "/")
+            await page.tap(".menu summary")
+            panel = await page.locator(".menu-panel").bounding_box()
+            assert panel["y"] + panel["height"] <= 280
+            button = page.locator(".menu-panel .logout button")
+            await button.scroll_into_view_if_needed()
+            box = await button.bounding_box()
+            assert box["y"] + box["height"] <= 280
+            await browser.close()
+
+    asyncio.run(run())

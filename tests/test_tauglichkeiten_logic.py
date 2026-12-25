@@ -175,8 +175,12 @@ def test_only_valid_people_from_the_list():
     people = persons_from_json([[{"id": "1/2", "vorname": "A", "nachname": "B"},
                                  {"id": "5", "vorname": "", "nachname": ""}, "x",
                                  {"id": "6", "vorname": "Eva", "nachname": "Zett"},
-                                 {"id": "6", "vorname": "Eva", "nachname": "Zett"}], None])
+                                 {"id": "6", "vorname": "Eva", "nachname": "Zett"}]])
     assert [(p.id, p.name, p.key) for p in people] == [("6", "Eva Zett", "zett, eva")]
+    # a part of the people missing: two of the same name could pass for one
+    for broken in (None, {"error": "x"}, "x"):
+        with pytest.raises(ValueError):
+            persons_from_json([[{"id": "6", "vorname": "Eva", "nachname": "Zett"}], broken])
 
 
 def test_sorting_by_a_part_puts_the_least_valid_first():

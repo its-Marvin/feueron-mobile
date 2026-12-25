@@ -7,6 +7,7 @@ redirects between the pages. Skipped when Chromium for Playwright is missing.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import datetime as dt
 import html
@@ -15,6 +16,7 @@ import urllib.parse
 from http.server import ThreadingHTTPServer
 
 import pytest
+from playwright.async_api import Error as PlaywrightError
 
 from feueron_mobile.feueron.dienstbericht import (
     PERSON_TAUGLICHKEITEN,
@@ -27,7 +29,13 @@ from feueron_mobile.feueron.dienstbericht import (
     Topic,
     VehicleUse,
 )
-from feueron_mobile.feueron.errors import FeueronUnavailable, NotFound, ReportNotSaved
+from feueron_mobile.feueron.errors import (
+    FeueronBusy,
+    FeueronUnavailable,
+    NotFound,
+    ReportNotSaved,
+    SessionExpired,
+)
 
 from .test_playwright_client import FakeFeueron, _settings, _with_gateway
 
@@ -58,6 +66,13 @@ class W:
         cls.gets: list[str] = []
         cls.current_report = False
         cls.reject_save = False
+        #: another report used last (read, say): (number, its first page), or None
+        cls.used_last: tuple[str, dict] | None = None
+        cls.save_lost = False  # True: the save is answered with an error page and saves nothing
+        cls.km: dict[str, str] = {}  # vehicle id -> km as saved
+        cls.km_refused = False  # True: feueron does not keep the km
+        cls.closing: dict = {}  # the Abschluss page as saved
+        cls.closing_refused: set[str] = set()  # its fields feueron does not keep
         cls.crash_after_save = ""  # as seen live: saved, then "Interner Fehler (Servlet/JSP)":
         # "redirect" to an error page, or "same" (answered on ea-standard-new.do, as seen live)
         cls.saved: dict = {}  # the first page as saved
@@ -79,6 +94,7 @@ class W:
         cls.as_entries: list[dict] = []  # the Atemschutz page's entries
         cls.as_selected = ""
         cls.as_refuse = False  # True: saves on the Atemschutz page don't take
+        cls.pages_ignored = False  # True: with page_rows, "pagenum" is ignored (always the first rows)
         cls.page_rows = 0  # > 0: the grids send this many rows per page ("pagenum")
         cls.grid_broken = False  # True: the Personen grid answers 500
         cls.pick_missing = ""  # a picker page whose list answers 404
@@ -157,7 +173,7 @@ class FakeDienstbuch(FakeFeueron):
     def _grid(self, rows: list[dict], q: dict):
         """A grid's JSON; with W.page_rows only the requested page (assumed, UNVERIFIED live)."""
         if W.page_rows:
-            page = int(q.get("pagenum", "0"))
+            page = 0 if W.pages_ignored else int(q.get("pagenum", "0"))
             return self._json({"totalrows": len(rows),
                                "rows": rows[page * W.page_rows:(page + 1) * W.page_rows]})
         return self._json({"totalrows": len(rows), "rows": rows})
@@ -210,16 +226,22 @@ class FakeDienstbuch(FakeFeueron):
         if name == "ea-standard-Dbu-Main.do":
             # read mode: the number and the first page are plain text, as on the real page
             f = dict(W.saved, dbuThema="Atemschutz") if W.other_report else W.saved
+            number = "7"
+            if W.used_last and not W.saved:
+                number, f = W.used_last
             return self._html(_form("ea-standard-Dbu-Main.do",
                 '<span>Berichtsnummer:</span><span><div>\n 2026</div></span>&nbsp;</td>'
-                '<td> - </td><td><div>\n 7</div></td>'
+                f'<td> - </td><td><div>\n {number}</div></td>'
                 + "".join(_read_row(label, *values) for label, values in (
+                    ("Abteilung:", (f.get("dbuAbteilung"),)),
                     ("Beginn:", (f.get("eaVDat.date"), f.get("eaVDat.time"))),
                     ("Ende:", (f.get("eaBDat.date"), f.get("eaBDat.time"))),
                     ("Dienstart:", (f.get("dbuDienstart"),)),
                     ("Thema:", (f.get("dbuThema"),))))))
         if name == "ea-standard-Dbu-Fzg.do":
-            rows = "".join(f'<tr><td>{i + 1}. {VEHICLES[v]}</td><td><input name="fl[{i}].gefKm"></td></tr>'
+            # the crew follows the name, as recorded
+            rows = "".join(f'<tr><td>{i + 1}. {VEHICLES[v]} - 0/1/5</td><td>'
+                           f'<input name="fl[{i}].gefKm" value="{W.km.get(v, "")}"></td></tr>'
                            for i, v in enumerate(reversed(W.vehicles)))
             return self._html(_form("ea-standard-Dbu-Fzg.do", f"<table>{rows}</table>"))
         if name == "ea-standard-Dbu-Manns.do":
@@ -246,8 +268,9 @@ class FakeDienstbuch(FakeFeueron):
             return self._as_page()
         if name == "ea-standard-Dbu-Abschluss.do":
             return self._html(_form("ea-standard-Dbu-Abschluss.do",
-                '<textarea name="absBemerk"></textarea><textarea name="absVerlauf"></textarea>'
-                '<input name="verfasser" value="">'))
+                f'<textarea name="absBemerk">{html.escape(W.closing.get("absBemerk", ""))}</textarea>'
+                f'<textarea name="absVerlauf">{html.escape(W.closing.get("absVerlauf", ""))}</textarea>'
+                f'<input name="verfasser" value="{html.escape(W.closing.get("verfasser", ""))}">'))
         if name == "kombimenu.do":
             W.abt_filter = q.get("abteilung", "")
             return self._html("<table><tr onClick=\"select('','')\"></tr>"
@@ -314,6 +337,8 @@ class FakeDienstbuch(FakeFeueron):
                 if W.reject_save:
                     W.error = "Beginn fehlt"
                     return self._new_page()
+                if W.save_lost:
+                    return self._html("<h2>Interner Fehler (Servlet/JSP)</h2>")
                 W.current_report = True
                 W.saved = dict(form)
                 if W.crash_after_save == "same":
@@ -335,6 +360,8 @@ class FakeDienstbuch(FakeFeueron):
             if sub == "search-selection" and not W.drop_vehicles:
                 W.vehicles = form["selectionIds"].split(",")
             if sub == "manns":
+                if not W.km_refused:
+                    W.km = {v: form.get(f"fl[{i}].gefKm", "") for i, v in enumerate(reversed(W.vehicles))}
                 return self._redirect("/feueron/ea-standard-Dbu-Manns.do?fl[0].x=1")
             return self._redirect("/feueron/ea-standard-Dbu-Fzg.do")
         if name == "ea-standard-Dbu-Manns.do":
@@ -366,6 +393,8 @@ class FakeDienstbuch(FakeFeueron):
                         e["taugl"] = form["selectedMenuTauglichkeitIdListEdit"]
                         if W.bulk_clobbers:
                             e["role"] = ""
+            if sub == "fzg":
+                return self._redirect("/feueron/ea-standard-Dbu-Fzg.do")
             if sub == "abschluss":
                 return self._redirect("/feueron/ea-standard-Dbu-Abschluss.do?x=1")
             return self._manns_page()
@@ -378,6 +407,7 @@ class FakeDienstbuch(FakeFeueron):
                 a.update(min=form["einsUaMin"], taet=form["tatigkeit"])
             return self._as_page()
         if name == "ea-standard-Dbu-Abschluss.do":
+            W.closing = {k: v for k, v in form.items() if k not in W.closing_refused}
             return self._redirect("/feueron/ea-standard-Dbu-Abschluss.do")
         if name in ("simple-pv-search.do", "simple-prStamm-search.do") and sub == "do_search":
             W.pick_fwk = form.get("fwk", "")
@@ -558,6 +588,8 @@ def test_report_is_entered_page_by_page(wizard):
         ("ea-standard-Dbu-Main.do", "ea-edit-start"),
         ("ea-standard-Dbu-Main.do", "fzg"),
         ("ea-standard-Dbu-Fzg.do", "search-selection"),
+        ("ea-standard-Dbu-Fzg.do", "manns"),
+        ("ea-standard-Dbu-Manns.do", "fzg"),  # back once, to see which km feueron kept
         ("ea-standard-Dbu-Fzg.do", "manns"),
         ("ea-standard-Dbu-Manns.do", "search-selection"),
         ("ea-standard-Dbu-Manns.do", "change"),
@@ -1079,5 +1111,176 @@ def test_picker_trouble_is_feueron_unavailable(wizard, trouble):
         # feueron's pages are left again (after a dropped connection: Chrome's error page)
         assert not session._page.url.startswith(wizard)
         await session.close()
+
+    asyncio.run(_with_gateway(_settings(wizard), run))
+
+
+# --- review of 2026-12-25 ------------------------------------------------------------------
+
+def _enter(url, draft=DRAFT):
+    """The result of entering `draft`."""
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        out.append(await session.create_report(draft))
+        await session.close()
+    out: list = []
+    asyncio.run(_with_gateway(_settings(url), run))
+    return out[0]
+
+
+#: The first page of somebody else's report of the same evening: DRAFT's values.
+SAME_EVENING = {"dbuAbteilung": "Jugendfeuerwehr", "eaVDat.date": "13.12.2026", "eaVDat.time": "19:00",
+                "eaBDat.date": "14.12.2026", "eaBDat.time": "00:30", "dbuDienstart": "Übungsdienst",
+                "dbuThema": "Modulare Grundlagenausbildung"}
+
+
+@pytest.mark.parametrize("number", ["5", "?"])  # "?": the reopened report shows no number
+def test_a_failed_save_never_writes_into_the_report_read_before(wizard, number):
+    W.current_report, W.used_last, W.save_lost = True, (number, SAME_EVENING), True
+    with pytest.raises(FeueronUnavailable):  # unclear: the user is asked to check
+        _enter(wizard)
+    assert ("ea-standard-Dbu-Main.do", "ea-edit-start") not in _steps()
+    assert W.vehicles == [] and W.persons == []
+
+
+def test_a_crash_after_saving_finds_the_new_report_although_another_was_read(wizard):
+    W.current_report, W.used_last, W.crash_after_save = True, ("5", SAME_EVENING), "same"
+    result = _enter(wizard)
+    assert (result.number, result.missing) == ("2026-7", ())
+
+
+def test_the_report_read_last_is_not_taken_for_the_new_one(wizard):
+    W.crash_after_save = "same"
+
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        session._pages.last_read = "2026-7"
+        with pytest.raises(FeueronUnavailable):
+            await session.create_report(DRAFT)
+        await session.close()
+
+    asyncio.run(_with_gateway(_settings(wizard), run))
+
+
+def test_kilometres_go_to_the_vehicle_with_exactly_that_name(wizard, monkeypatch):
+    # one name is the start of the other, and feueron lists the longer one first
+    monkeypatch.setitem(VEHICLES, "501", "MD_MTW - 14-17-1")
+    monkeypatch.setitem(VEHICLES, "502", "MD_MTW - 14-17-10")
+    draft = dataclasses.replace(DRAFT, vehicles=(VehicleUse("501", VEHICLES["501"], "12"),
+                                                 VehicleUse("502", VEHICLES["502"], "34")))
+    assert _enter(wizard, draft).missing == ()
+    assert W.km == {"501": "12", "502": "34"}
+
+
+def test_kilometres_feueron_does_not_keep_are_missing(wizard):
+    W.km_refused = True
+    result = _enter(wizard)
+    assert result.missing == ("Kilometer MD_HLF - 14-44-1",) and len(W.persons) == 3  # the rest went on
+
+
+def test_kilometres_that_cannot_be_read_back_are_missing(wizard):
+    W.break_at = ("ea-standard-Dbu-Manns.do", "fzg", "500")
+    result = _enter(wizard)
+    assert result.missing == ("Kilometer MD_HLF - 14-44-1",) and len(W.persons) == 3
+
+
+def test_a_role_feueron_does_not_keep_is_missing(wizard):
+    W.refuse = {"1011"}  # Max's entry: his saves never take
+    assert _enter(wizard).missing == ("Ausbilder Max Mustermann",)
+
+
+def test_closing_texts_feueron_does_not_keep_are_missing(wizard):
+    W.closing_refused = {"absBemerk"}
+    draft = dataclasses.replace(DRAFT, vorkommnisse="Schlauch geplatzt")
+    assert _enter(wizard, draft).missing == ("Abschluss: Besondere Vorkommnisse",)
+
+
+def test_a_grid_with_rows_missing_is_not_taken_for_all(wizard):
+    W.page_rows, W.pages_ignored = 1, True  # three people, always the first one sent
+    result = _enter(wizard)
+    assert "Ausbilder Max Mustermann" in result.missing
+
+
+def test_nobody_waits_for_a_report_being_entered(wizard):
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        await session.report_options()  # kept
+        job = asyncio.create_task(session.create_report(DRAFT))
+        await asyncio.sleep(0.05)
+        assert not job.done()
+        assert (await session.report_options()).fwk == "DEF0001"  # from the cache, at once
+        with pytest.raises(FeueronBusy):
+            await asyncio.wait_for(session.report_search_options(), 1)
+        await session.check_alive()  # feueron's API needs no page
+        assert (await job).missing == ()
+        await session.report_abteilung("Jugendfeuerwehr")  # and the page is free again
+        await session.close()
+
+    asyncio.run(_with_gateway(_settings(wizard), run))
+
+
+async def _kill_browser(gw):
+    """As when the system kills Chromium for lack of memory (this test's own one only)."""
+    cdp = await gw._browser.new_browser_cdp_session()
+    with contextlib.suppress(PlaywrightError):
+        await cdp.send("Browser.crash")
+    for _ in range(100):
+        if not gw.healthy():
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("the browser still runs")
+
+
+def test_a_dead_browser_ends_its_sessions_and_is_started_again(wizard):
+    async def run(gw):
+        old, idle = await gw.login("max", "geheim"), await gw.login("max", "geheim")
+        assert gw.healthy()
+        await _kill_browser(gw)
+        with pytest.raises(SessionExpired):
+            await old.check_alive()
+        with pytest.raises(SessionExpired):
+            await idle.report_options()
+        await old.close()  # no error
+        first, second = await asyncio.gather(gw.login("max", "geheim"), gw.login("max", "geheim"))
+        assert gw.healthy()
+        await first.check_alive()
+        await second.check_alive()
+        await _kill_browser(gw)
+        await gw._pw.stop()  # Playwright's own process gone as well
+        await gw.recover()
+        assert gw.healthy()
+        await (await gw.login("max", "geheim")).check_alive()
+
+    asyncio.run(_with_gateway(_settings(wizard), run))
+
+
+def test_a_browser_that_does_not_start_is_an_outage(wizard, monkeypatch):
+    async def run(gw):
+        await _kill_browser(gw)
+
+        async def broken(pw):
+            raise PlaywrightError("no memory")
+        monkeypatch.setattr(gw, "_launch", broken)
+        with pytest.raises(FeueronUnavailable):
+            await gw.login("max", "geheim")
+        assert not gw.healthy()
+        monkeypatch.undo()
+        await gw.recover()
+        assert gw.healthy()
+
+    asyncio.run(_with_gateway(_settings(wizard), run))
+
+
+def test_a_browser_that_dies_while_entering_keeps_the_number(wizard):
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        killed: list[asyncio.Task] = []
+
+        def progress(text, done, total):
+            if text.startswith("Personen") and not killed:
+                killed.append(asyncio.ensure_future(_kill_browser(gw)))
+        result = await session.create_report(DRAFT, progress)
+        await killed[0]
+        assert result.number == "2026-7" and result.session_ended and "Abschluss" in result.missing
 
     asyncio.run(_with_gateway(_settings(wizard), run))

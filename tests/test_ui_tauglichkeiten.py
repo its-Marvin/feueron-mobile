@@ -104,7 +104,7 @@ IN_STEP = """left => { const t = document.querySelector(".tg-table");
   return t.tHead.scrollLeft === left && t.tBodies[0].scrollLeft === left; }"""
 
 
-def _phone(served, check, **options):
+def _phone(served, check, console=True, **options):
     """Runs `check(page, url)` in a browser on the Tauglichkeiten page; no script or CSP errors."""
     url, _ = served
 
@@ -114,7 +114,7 @@ def _phone(served, check, **options):
             page = await browser.new_page(**{"viewport": {"width": 390, "height": 600}, "has_touch": True, **options})
             errors: list[str] = []
             page.on("pageerror", lambda e: errors.append(str(e)))
-            page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+            page.on("console", lambda m: errors.append(m.text) if console and m.type == "error" else None)
             await _login(page, url, "/tauglichkeiten")
             await page.wait_for_selector(".tg-table")
             await check(page, url)
@@ -202,3 +202,62 @@ def test_the_help_opens_from_the_question_mark_and_follows_the_view(served):
         assert not await panel.is_visible()
 
     _phone(served, check)
+
+
+# --- review of 2026-12-25 ------------------------------------------------------------------
+
+def test_a_view_chosen_while_the_first_table_loads_wins(served):
+    async def check(page, url):
+        async def slow_first(route):
+            if "ansicht=" not in route.request.url or "uebersicht" in route.request.url:
+                await asyncio.sleep(1)
+            await route.continue_()
+        await page.route("**/tauglichkeiten/tabelle*", slow_first)
+        await page.goto(f"{url}/tauglichkeiten")
+        await page.select_option("select[name=ansicht]", "atemschutz")
+        await page.wait_for_selector("th:has-text('Strecke')")
+        await page.wait_for_timeout(1200)  # the first answer would be here by now
+        assert await page.locator("th:has-text('Strecke')").count() == 1
+
+    _phone(served, check, console=False)  # htmx logs the request it dropped
+
+
+HIDDEN_FOCUS = """() => { const e = document.activeElement;
+  if (!e || !e.closest(".tg-table tbody")) return null;
+  const r = e.getBoundingClientRect(), head = document.querySelector(".tg-table thead").getBoundingClientRect(),
+    legend = document.querySelector(".tg-legend"), names = e.closest("tr").cells[0].getBoundingClientRect(),
+    low = getComputedStyle(legend).position === "sticky" ? legend.getBoundingClientRect().top : innerHeight;
+  return {hidden: r.top < head.bottom - 1 || r.bottom > low + 1
+            || (e.closest("td") && r.left < names.right - 1) || r.right > innerWidth + 1,
+          at: [r.top, r.bottom, r.left, r.right], head: head.bottom, low, names: names.right}; }"""
+
+
+@pytest.mark.parametrize("view", ["uebersicht", "einweisungen&feuerwehr=11"])
+def test_the_keyboard_focus_is_never_behind_head_legend_or_names(served, view):
+    async def check(page, url):
+        await page.goto(f"{url}/tauglichkeiten?ansicht={view}")
+        await page.wait_for_selector(".tg-table")
+        await page.evaluate(LONG_LIST)
+        await page.evaluate(MORE_COLUMNS)
+        await page.locator(".tg-table tbody .tg").first.focus()
+        for key, times in (("Tab", 80), ("Shift+Tab", 60)):
+            for n in range(times):
+                await page.keyboard.press(key)
+                await page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+                at = await page.evaluate(HIDDEN_FOCUS)
+                assert at is None or not at["hidden"], (key, n, at)
+
+    _phone(served, check)
+
+
+def test_in_landscape_the_legend_gives_its_room_to_the_rows(served):
+    async def check(page, url):
+        await page.goto(f"{url}/tauglichkeiten?ansicht=einweisungen&feuerwehr=11")
+        await page.wait_for_selector(".tg-table")
+        await page.evaluate(LONG_LIST)
+        await page.evaluate("() => scrollBy({top: 1000, behavior: 'instant'})")
+        at = await page.evaluate(WHERE)
+        assert abs(at["head"]["top"] - at["bar"]) < 1 and at["onTop"], at  # the head stays (owner)
+        assert at["legend"]["top"] > at["height"], at
+
+    _phone(served, check, viewport={"width": 740, "height": 360})

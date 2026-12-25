@@ -230,6 +230,18 @@ Requirements from the owner: **no Java**, tests and README required. Security is
 - Dienstberichte list: every report feueron lists for the login, narrowed with filters; nothing is listed
   until the user searches. Read only.
 
+## Decisions (2026-12-25, review of 1.4.0)
+
+- Person page and Tauglichkeiten page share one rule for validity (`valid_until()`, `summarize()` in
+  `feueron/sections.py`), also for Erste Hilfe and Einweisungsfahrten (owner). An unreadable "Bis" never
+  counts as valid. "Voraussetzungen nicht erfüllt" is red; the owner's Wehr never uses it.
+- On a phone in landscape only the legend is released; the table head stays fixed (owner).
+- Berichtsnummern are unique only per Ortsfeuerwehr (owner): never identify a report by its number alone.
+- After a failed save the wizard goes on only in a report whose number it has not seen before.
+- The outcome of a report is shown before a new one can be started or sent.
+- An expired password leads to a change-password page in feueron (owner); a wrong one to the login form with
+  an error. The app sends the user to feueron and doesn't count it as a failed attempt.
+
 ## Rules that must not break
 
 - Never store, log or echo feueron credentials. Never commit `.discovery/` (personal data).
@@ -249,4 +261,4 @@ Requirements from the owner: **no Java**, tests and README required. Security is
 - Writing to feueron must not happen twice for one form: keep the one-time report token.
 - Every feature needs tests (fake gateway for routes; local fake server for Playwright logic).
 - Login limits reserve before the first `await` in the login route and give the attempt back only
-  when feueron was unreachable. Limits keyed by client use `security.client_key` (IPv6 per /64).
+  when feueron was unreachable or took the password without finishing the login (`LoginIncomplete`). Limits keyed by client use `security.client_key` (IPv6 per /64).

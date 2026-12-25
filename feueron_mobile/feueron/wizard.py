@@ -17,6 +17,7 @@ from playwright.async_api import Error as PlaywrightError
 from ..localtime import de_date, de_time
 from . import selectors as S
 from .dienstbericht import (
+    GRID_FUNKTION,
     GRID_YES,
     ROLE_PARTICIPANT,
     AsEntry,
@@ -32,10 +33,13 @@ from .dienstbericht import (
     entry_ids_by_label,
     entry_is_done,
     first_entries,
+    km_rows,
     options_from_new_form,
     parse_form,
     report_number,
+    same_km,
     shows_report,
+    shows_text,
     split_duration,
 )
 from .errors import AccessDenied, FeueronUnavailable, ReportNotSaved, SessionExpired
@@ -48,10 +52,10 @@ Progress = Callable[[str, int, int], None]
 #: One step after the first save: returns the parts it could not enter (or nothing).
 Step = Callable[[], Awaitable[list[str] | None]]
 
-# Rows of vehicles on feueron's Fahrzeuge page: [[km field name, row text], ...]
+# Rows of vehicles on feueron's Fahrzeuge page: [[km field name, row text, km], ...]
 _VEHICLE_ROWS_JS = """
 () => Array.from(document.querySelectorAll('input[name^="fl["][name$="].gefKm"]'))
-  .map(i => [i.name, (i.closest('tr') || i).innerText.replace(/\\s+/g, ' ').trim()])
+  .map(i => [i.name, (i.closest('tr') || i).innerText.replace(/\\s+/g, ' ').trim(), i.value])
 """
 
 _STEP_TITLES = {"Bearbeitung": "Bearbeitung beginnen", "Fahrzeuge": "Fahrzeuge eintragen",
@@ -134,7 +138,7 @@ class ReportWizard:
         """Eröffnung: nothing exists in feueron until "save" succeeds. Returns the number."""
         d, p = self.d, self.p
         try:
-            await p.open_new_report()
+            reopened = await p.open_new_report()
             if options_from_new_form(await p.content()) is None:
                 raise AccessDenied()
             await p.submit(S.DBU_NEW, "dbuAbteilung", {"dbuAbteilung": d.abteilung}, S.DBU_NEW)
@@ -165,7 +169,14 @@ class ReportWizard:
                         and options_from_new_form(await p.content()) is not None):
                     raise
                 await p.goto(S.DBU_START)
-                if not (p.path().endswith(S.DBU_MAIN) and shows_report(await p.content(), d)):
+                # It may also be another one with the same times and Thema, reopened because
+                # nothing was saved: only a report not seen before is this one. Numbers repeat
+                # per Ortsfeuerwehr; then the user is asked to check once too often.
+                page = await p.content()
+                number = report_number(page)
+                known = {"", p.last_read, *([reopened] if reopened is not None else [])}
+                if (not (p.path().endswith(S.DBU_MAIN) and shows_report(page, d))
+                        or number in known or reopened == ""):
                     await p.debug_dump("reopen")
                     raise StepFailed(exc.reason, uncertain=True) from None
                 log.warning("feueron showed an error page after saving; report found again")
@@ -211,25 +222,37 @@ class ReportWizard:
     async def _step_edit_start(self) -> None:
         await self.p.submit(S.DBU_MAIN, "ea-edit-start", {}, S.DBU_MAIN)
 
-    async def _step_vehicles(self) -> None:
+    async def _step_vehicles(self) -> list[str]:
+        """Returns the vehicles whose kilometres feueron did not take ("Kilometer MTW")."""
         d, p = self.d, self.p
+        wanted = [v for v in d.vehicles if v.km]
+        fields: dict[str, str] = {}  # vehicle -> its km field
         await p.submit(S.DBU_MAIN, "fzg", {}, S.DBU_FZG)
-        km_fields: dict[str, str] = {}
         if d.vehicles:
             await p.submit(S.DBU_FZG, "search-selection",
                            {"selectionIds": ",".join(v.id for v in d.vehicles)}, S.DBU_FZG)
             rows = await p.page.evaluate(_VEHICLE_ROWS_JS)
             if len(rows) < len(d.vehicles):
                 raise StepFailed("Fahrzeuge wurden nicht übernommen")
-            for v in d.vehicles:
-                if not v.km:
-                    continue
-                for name, text in rows:
-                    if v.label and v.label in text and name not in km_fields:
-                        km_fields[name] = v.km
-                        break
+            fields = km_rows([(name, text) for name, text, _ in rows], [v.label for v in d.vehicles])
+        sent = {fields[label]: v.km for v in wanted if (label := " ".join(v.label.split())) in fields}
         # the vehicles' times default to the report's times
-        await p.submit(S.DBU_FZG, "manns", km_fields, S.DBU_MANNS)
+        await p.submit(S.DBU_FZG, "manns", sent, S.DBU_MANNS)
+        kept: set[str] = set()  # the vehicles whose km feueron shows when the page is opened again
+        if sent:
+            try:
+                await p.submit(S.DBU_MANNS, "fzg", {}, S.DBU_FZG)
+                rows = await p.page.evaluate(_VEHICLE_ROWS_JS)
+                now = km_rows([(name, text) for name, text, _ in rows], [v.label for v in d.vehicles])
+                shown = {name: value for name, _, value in rows}
+                kept = {v.id for v in wanted if (label := " ".join(v.label.split())) in fields
+                        and same_km(v.km, shown.get(now.get(label, ""), ""))}
+                await p.submit(S.DBU_FZG, "manns", {}, S.DBU_MANNS)
+            except (StepFailed, PlaywrightError):  # not read back: the other pages can still go on
+                await p.goto(S.DBU_MANNS)
+                if not p.path().endswith(S.DBU_MANNS):
+                    raise StepFailed() from None
+        return [f"Kilometer {v.label}" for v in wanted if v.id not in kept]
 
     async def _add_persons(self) -> None:
         await self.p.submit(S.DBU_MANNS, "search-selection", {
@@ -450,8 +473,11 @@ class ReportWizard:
         await p.submit(S.DBU_AS, "manns", {}, S.DBU_MANNS)  # Abschluss starts there
         return problems
 
-    async def _step_staff(self, st: Staff) -> None:
-        """Mark one person entry as Ausbilder or Betreuer, with Vor-/Nachbereitungszeit."""
+    async def _step_staff(self, st: Staff) -> list[str]:
+        """Mark one person entry as Ausbilder or Betreuer, with Vor-/Nachbereitungszeit.
+
+        Saving stays on the same page, so feueron's list decides whether it took. Returns the
+        person's title when role or time are not there."""
         p = self.p
         ids = entry_ids_by_label(await p.content()).get(st.member.entry_label, [])
         if len(ids) != 1:  # not found, or two people with the same name
@@ -461,13 +487,26 @@ class ReportWizard:
                        S.DBU_MANNS)
         fields = {"dauerVorNachbereitung": st.vorbereitung} if st.vorbereitung else {}
         await p.submit(S.DBU_MANNS, "save", fields, S.DBU_MANNS)
+        try:
+            entry = next((e for e in await self._entries() if e.id == ids[0]), None)
+        except StepFailed:  # can't be checked: say so, and go on
+            entry = None
+        if (entry is None or not entry.funktion.startswith(GRID_FUNKTION[st.role])
+                or (st.vorbereitung and entry.vorbereitung != st.vorbereitung)):
+            return [st.title]
+        return []
 
-    async def _step_finish(self) -> None:
+    async def _step_finish(self) -> list[str]:
+        """The last page. Returns its texts that feueron does not show after saving."""
         d = self.d
         await self.p.submit(S.DBU_MANNS, "abschluss", {}, S.DBU_ABSCHLUSS)
         await self.p.submit(S.DBU_ABSCHLUSS, "ea-edit-end", {
             "absVerlauf": d.kurzbericht, "absBemerk": d.vorkommnisse, "verfasser": d.verfasser,
         }, S.DBU_ABSCHLUSS)
+        page = await self.p.content()
+        return [f"Abschluss: {title}" for title, text in (
+            ("Kurzbericht", d.kurzbericht), ("Besondere Vorkommnisse", d.vorkommnisse),
+            ("Verfasser", d.verfasser)) if text.strip() and not shows_text(page, text)]
 
 
 def _not_done(plans: list[_EntryPlan], slot: ModuleSlot,

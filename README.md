@@ -71,7 +71,9 @@ Sie funktioniert auf dem Smartphone genauso wie auf Tablet und Desktop.
   Übersicht“, die feueron in einem Rutsch liefert.
 - **Nur das Aktuelle**: beendete oder abgelaufene Einträge sind eingeklappt („frühere Einträge anzeigen“).
   Tauglichkeiten zeigen je Art den aktuellen Stand: rot abgelaufen, orange fällig in 90 Tagen, grün gültig;
-  Einweisungsfahrten je Fahrzeug, das Führungszeugnis ohne „Bis“ drei Jahre.
+  Einweisungsfahrten je Fahrzeug und unbefristet, von Erste Hilfe der neueste Eintrag, das Führungszeugnis
+  ohne „Bis“ drei Jahre, also wie auf der Seite Tauglichkeiten. Ein Eintrag, dessen Voraussetzungen in feueron
+  nicht erfüllt sind, ist rot, ein unlesbares „Bis“ gilt nie als gültig.
   Abgelaufene bleiben dort zwei Jahre sichtbar, danach stehen sie nur noch im Verlauf.
 - **Dienstbericht anlegen**: ein Formular statt fünf feueron-Seiten, für Einsatzabteilung, Jugendfeuerwehr,
   Kinderfeuerwehr und Alters-/Ehrenabteilung. Datum und Uhrzeit, Dienstart – Thema in einer Liste (nur die
@@ -101,6 +103,8 @@ Sie funktioniert auf dem Smartphone genauso wie auf Tablet und Desktop.
   Die App füllt feueron im Hintergrund Seite für Seite aus – bei vielen Personen und Modulen dauert das
   einige Minuten; eine Fortschrittsanzeige läuft so lange – und zeigt danach die Berichtsnummer. Klappt ein
   Teil nicht, steht dort, was in feueron noch zu ergänzen ist. Doppelt absenden legt keinen zweiten Bericht an.
+  Wer die Seite vorher verlässt, sieht das Ergebnis beim nächsten Öffnen; erst danach geht ein neuer Bericht.
+  Solange die App einträgt, lassen sich „Berichte“ und „Tauglichkeiten“ nicht laden.
   Läuft die Sitzung ab, während du den Bericht ausfüllst, geht nichts verloren: das Gerät hebt die Eingaben
   auf, und nach der erneuten Anmeldung **mit demselben Benutzer** stehen sie wieder im Formular („Verwerfen“
   beginnt neu). Nach dem Absenden, beim Abmelden und nach 12 Stunden werden sie gelöscht.
@@ -147,6 +151,8 @@ Die App lauscht dann auf `127.0.0.1:8000` und muss **hinter einem HTTPS-Reverse-
 (z. B. Caddy, nginx, Traefik), denn Cookies werden nur über HTTPS gesendet. Aktualisieren:
 `docker compose pull && docker compose up -d`. Mit `FEUERON_MOBILE_VERSION` in `.env` lässt sich
 eine bestimmte Version festhalten. Es werden keine Daten gespeichert; ein Neustart meldet alle ab.
+Neue Einstellungen einer Version wirken erst mit deren `docker-compose.yml`: vor dem Aktualisieren die
+Datei aus [`docker/`](docker/) neu holen (eigene Änderungen daran übernehmen).
 
 **Öffentlich erreichbar betreiben** – bitte beachten:
 
@@ -228,6 +234,7 @@ FEUERON_ORGANISATION="Musterstadt, FF" .venv/bin/python -m feueron_mobile
 | `FM_BROWSER_TIMEOUT_MS` | `20000` | Zeitlimit für einzelne Aktionen in feueron |
 | `FM_TAUGLICHKEITEN` | – | Tauglichkeiten, die ein Dienstbericht allen Personen geben kann: `Nummer:Bezeichnung`, getrennt durch `;`, z. B. `53:Unterweisung UVV Feuerwehren;48:Unterweisung Atemschutz`. Die Nummer ist die von feueron (Liste „Erlangte Tauglichkeit“ auf der Personen-Seite eines Berichts), die Bezeichnung zeigt das Formular. Ein Fehler in der Liste verhindert den Start |
 | `FM_FUEHRUNGSZEUGNIS_JAHRE` | `3` | Wie lange ein Führungszeugnis ohne „Bis“ gilt, in Jahren ab „Von“ (1 bis 50; Tauglichkeiten-Seite und Personenansicht). Ein eingetragenes „Bis“ gilt immer |
+| `FM_HEADLESS` | `true` | Nur für die Entwicklung: `false` zeigt den Browser, der mit feueron spricht |
 | `FM_DEBUG_DIR` | – | Nur für die Entwicklung: Ordner, in dem feueron-Seiten gespeichert werden, auf denen ein Schritt schiefging. Sie enthalten personenbezogene Daten: nicht im Betrieb setzen, danach löschen |
 
 Vorlagen: [docker/.env.example](docker/.env.example) für Docker, [.env.example](.env.example) ohne Docker.

@@ -11,14 +11,22 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from typing import Any
 
 from .. import localtime
 from ..localtime import de_date
 
-#: feueron's name of a Führungszeugnis (the person page and the Tauglichkeiten page)
+# What the person page and the Tauglichkeiten page both count by a rule of their own (owner):
+#: feueron's name of a Führungszeugnis: without "Bis" valid some years after "Von"
 FUEHRUNGSZEUGNIS = "Führungszeugnis"
+#: Erste Hilfe under any of feueron's four names: the latest entry counts (2026-12-23)
+ERSTE_HILFE = "Erste Hilfe"
+ERSTE_HILFE_NAMES = ("Ausbildung in Erster Hilfe", "Erste Hilfe", "Erstausbildung Erste Hilfe",
+                     "Fortbildung Erste Hilfe")
+#: an Einweisungsfahrt never expires
+EINWEISUNGSFAHRT = "Einweisungsfahrt"
 
 # --- configuration --------------------------------------------------------------
 
@@ -43,6 +51,13 @@ class SectionDef:
     summary_by: dict[str, str] = field(default_factory=dict)
     #: in that list, kinds that without "Bis" are valid this many years after "Von": title -> years
     summary_default_years: dict[str, int] = field(default_factory=dict)
+    #: in that list, names shown as one kind of which the latest entry counts: kind -> the names
+    summary_latest: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    #: in that list, kinds that never expire, whatever their "Bis"
+    summary_never_expires: tuple[str, ...] = ()
+    #: the key that says whether an entry's requirements are met; an entry with another value
+    #: than the one in `hide_values` never counts as valid
+    status_key: str = ""
 
     @property
     def anchor(self) -> str:
@@ -89,8 +104,9 @@ SECTIONS: tuple[SectionDef, ...] = (
                 "info2": "Info 2", "infoAtemschutz": "Info Atemschutz",
                 "extendedOrganisationName": "Organisation", "voraussetzungenStatus": "Voraussetzungen"},
                hide_values={"voraussetzungenStatus": "ERFUELLT"}, summarize=True,
-               # as on the Tauglichkeiten page (owner, 2026-12-23)
-               summary_by={"Einweisungsfahrt": "Auflagen"},
+               # as on the Tauglichkeiten page (owner, 2026-12-23 and 2026-12-25)
+               summary_by={EINWEISUNGSFAHRT: "Auflagen"}, summary_never_expires=(EINWEISUNGSFAHRT,),
+               summary_latest={ERSTE_HILFE: ERSTE_HILFE_NAMES}, status_key="voraussetzungenStatus",
                summary_default_years={FUEHRUNGSZEUGNIS: 3}),  # see `with_fuehrungszeugnis_years`
     SectionDef("fahrerlaubnisse", "Fahrerlaubnisse", G_ED,
                {"bezeichnung": "Klasse", "ausstellungsbehoerde": "Ausstellungsbehörde",
@@ -186,6 +202,8 @@ class Entry:
     start: dt.date | None = None
     end: dt.date | None = None
     upcoming: bool = False  # starts after today
+    unreadable: bool = False  # a "Von" or "Bis" is set but can't be read: never counts as valid
+    unmet: bool = False  # "Voraussetzungen nicht erfüllt": never counts as valid
 
 
 SOON_DAYS = 90
@@ -196,7 +214,7 @@ EXPIRED_VISIBLE_YEARS = 2  # expired validities stay in the summary this long, t
 class Validity:
     title: str
     until: dt.date | None  # None: no end date (unbefristet)
-    state: str  # "ok" | "soon" | "expired"
+    state: str  # "ok" | "soon" | "expired" | "unmet" (requirements not met)
 
 
 @dataclass(frozen=True)
@@ -241,6 +259,11 @@ def entry_from_json(item: dict, defn: SectionDef, today: dt.date) -> Entry | Non
     start = next((d for k in _FROM_KEYS if (d := parse_date(_get(item, pre + k)))), None)
     end = next((d for k in _TO_KEYS if (d := parse_date(_get(item, pre + k)))), None)
     used.update(pre + k for k in _FROM_KEYS + _TO_KEYS)
+    # Only an empty "Bis" is unbefristet. A date that can't be read is shown as feueron sent it.
+    unread = [(label, str(raw)) for label, keys in (("Von", _FROM_KEYS), ("Bis", _TO_KEYS)) for k in keys
+              if (raw := _get(item, pre + k)) not in (None, "") and parse_date(raw) is None]
+    status = _get(item, defn.status_key) if defn.status_key else None
+    unmet = status not in (None, "") and status != defn.hide_values.get(defn.status_key)
     single = None
     if not start and not end:
         single_key = next((k for k in [*defn.labels.keys(), *_DATE_KEYS]
@@ -259,10 +282,12 @@ def entry_from_json(item: dict, defn: SectionDef, today: dt.date) -> Entry | Non
         when = de_date(single) if single else ""
     upcoming = start is not None and start > today
     active = not upcoming and (end is None or end >= today)
+    if defn.summarize and (unread or unmet):
+        active = False
 
     # nested objects whose fields are configured individually are not shown as a whole
     parents = {k.split(".")[0] for k in [*defn.labels, pre.rstrip(".")] if "." in k or k == pre.rstrip(".")}
-    facts: list[tuple[str, str]] = []
+    facts: list[tuple[str, str]] = [(f"{label} (nicht lesbar)", text[:100]) for label, text in unread]
     keys = [*defn.labels.keys(), *[k for k in item if k not in defn.labels and k not in parents]]
     for key in keys:
         if key in used or key.split(".")[0] in _HIDDEN:
@@ -281,7 +306,7 @@ def entry_from_json(item: dict, defn: SectionDef, today: dt.date) -> Entry | Non
         title = facts.pop(0)[1]
     return Entry(title=title, when=when, facts=tuple(facts), active=active,
                  sort_date=start or single or end or dt.date.min, start=start, end=end,
-                 upcoming=upcoming)
+                 upcoming=upcoming, unreadable=bool(unread), unmet=unmet)
 
 
 def years_before(d: dt.date, years: int) -> dt.date:
@@ -298,43 +323,61 @@ def years_after(d: dt.date, years: int) -> dt.date:
         return d.replace(year=d.year + years, day=28)
 
 
-def summarize(entries: list[Entry], today: dt.date, by: dict[str, str] | None = None,
-              default_years: dict[str, int] | None = None) -> tuple[Validity, ...]:
-    """Latest validity per title; expired and soon-expiring first.
+def valid_until(dates: Iterable[tuple[dt.date | None, dt.date | None]], today: dt.date, *,
+                latest: bool = False, never_expires: bool = False, default_years: int = 0) -> dt.date | None:
+    """Until when a kind of Tauglichkeit is valid, from its entries' "Von" and "Bis". The one rule
+    of the person page and the Tauglichkeiten page. dt.date.max: unbefristet; None: no entry counts.
 
-    An active entry without an end date is valid indefinitely and wins over dated ones.
+    The entry valid longest counts, or with `latest` the one with the latest "Von". One that starts
+    after today doesn't count yet. `never_expires`: valid once there is an entry. `default_years`:
+    without "Bis" valid that long after "Von", and never without either."""
+    found = [(start, end) for start, end in dates
+             if not (start and start > today) and (start or end or not default_years)]
+    if not found:
+        return None
+    if never_expires:
+        return dt.date.max
+    if latest:
+        found = [max(found, key=lambda d: (d[0] or dt.date.min, d[1] or dt.date.max))]
+    return max(end or (years_after(start, default_years) if default_years and start else dt.date.max)
+               for start, end in found)
+
+
+def validity_state(until: dt.date, today: dt.date) -> str:
+    if until < today:
+        return "expired"
+    return "soon" if until != dt.date.max and (until - today).days <= SOON_DAYS else "ok"
+
+
+def summarize(entries: list[Entry], today: dt.date, defn: SectionDef) -> tuple[Validity, ...]:
+    """What is valid per kind, by the rules of `defn` (see SectionDef.summary_*); expired and
+    soon-expiring first.
+
     Kinds that expired more than EXPIRED_VISIBLE_YEARS ago are left out (still in the history).
-    `by`: titles counted per value of a fact ("Einweisungsfahrt – <vehicle>"); `default_years`:
-    titles that, without an end date, are valid that long after their start (none without a start)."""
-    latest: dict[str, dt.date] = {}
+    An entry with an unreadable date never counts. One whose requirements are not met doesn't
+    either, and shows as such until a later entry counts."""
+    kind_of = {name: kind for kind, names in defn.summary_latest.items() for name in names}
+    kinds: dict[tuple[str, str], list[Entry]] = {}  # (kind, detail) -> its entries
     for e in entries:
-        if e.upcoming:  # not valid yet: must not hide an expired one of the same kind
-            continue
-        until = e.end if e.end else (dt.date.max if e.active else None)
-        years = (default_years or {}).get(e.title, 0)
-        if years and not e.end:  # without "Bis" counted from "Von"; never valid without either
-            if e.start is None:
-                continue
-            until = years_after(e.start, years)
-        title = e.title
-        if by and e.title in by:
-            detail = next((v for label, v in e.facts if label == by[e.title]), "")
-            title = f"{e.title} – {detail}" if detail else e.title
-        if until and (title not in latest or until > latest[title]):
-            latest[title] = until
+        kind = kind_of.get(e.title, e.title)
+        by = defn.summary_by.get(kind, "")
+        detail = next((v for label, v in e.facts if by and label == by), "")
+        kinds.setdefault((kind, detail), []).append(e)
     cutoff = years_before(today, EXPIRED_VISIBLE_YEARS)
     out = []
-    for title, until in latest.items():
-        if until < cutoff:
-            continue
-        if until < today:
-            state = "expired"
-        elif (until - today).days <= SOON_DAYS:
-            state = "soon"
-        else:
-            state = "ok"
-        out.append(Validity(title, None if until == dt.date.max else until, state))
-    order = {"expired": 0, "soon": 1, "ok": 2}
+    for (kind, detail), found in kinds.items():
+        title = f"{kind} – {detail}" if detail else kind
+        counting = [e for e in found if not e.unreadable and not e.unmet]
+        until = valid_until(((e.start, e.end) for e in counting), today, latest=kind in defn.summary_latest,
+                            never_expires=kind in defn.summary_never_expires,
+                            default_years=defn.summary_default_years.get(kind, 0))
+        if until is not None and until >= cutoff:
+            out.append(Validity(title, None if until == dt.date.max else until, validity_state(until, today)))
+        newest = max((e.start or dt.date.min for e in counting if not e.upcoming), default=dt.date.min)
+        if any(e.unmet and not e.upcoming and (e.start or dt.date.max) >= newest
+               and (e.end is None or e.end >= cutoff) for e in found):
+            out.append(Validity(title, None, "unmet"))
+    order = {"unmet": 0, "expired": 1, "soon": 2, "ok": 3}
     return tuple(sorted(out, key=lambda v: (order[v.state], v.until or dt.date.max, v.title)))
 
 
@@ -351,6 +394,5 @@ def section_from_json(defn: SectionDef, data: Any, today: dt.date | None = None)
     items = data if isinstance(data, list) else []
     entries = [e for e in (entry_from_json(i, defn, today) for i in items) if e]
     entries.sort(key=lambda e: (not e.active, -e.sort_date.toordinal()))  # current first
-    summary = (summarize(entries, today, defn.summary_by, defn.summary_default_years)
-               if defn.summarize else ())
+    summary = summarize(entries, today, defn) if defn.summarize else ()
     return Section(defn, tuple(entries), summary)

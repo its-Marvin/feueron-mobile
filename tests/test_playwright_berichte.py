@@ -42,6 +42,7 @@ class B:
         cls.abschluss_missing = False
         cls.page = ""  # the report page feueron's tabs led to (a plain GET shows it empty)
         cls.no_fzg_tab = False
+        cls.no_vehicle_table = False  # True: the Fahrzeuge page without its table
 
 
 class FakeBerichte(FakeDienstbuch):
@@ -96,7 +97,8 @@ class FakeBerichte(FakeDienstbuch):
     def _read_page(self, name: str):
         if name != "ea-standard-Dbu-Main.do" and B.page != name:  # a plain GET: empty, as seen in feueron
             return self._html(_form(name, '<table id=fahrzeuge><tr><td>Fahrzeug</td></tr></table>'))
-        nr, _, _ = REPORTS[B.opened]
+        nr, when, _ = REPORTS[B.opened]
+        beginn = dt.datetime.fromisoformat(when)
         if B.wrong_number:
             nr = "2026-99"
         year, number = nr.split("-")
@@ -105,10 +107,14 @@ class FakeBerichte(FakeDienstbuch):
                 '<div class="editDiv"><span class="labelSpan">Berichtsnummer:</span><span class="requiredSpan"> </span>'
                 f'<span class="editSpan"><div>{year}</div></span></div>-<div class="editDiv">'
                 f'<span class="editSpan"><div>{number}</div></span></div>'
+                '<div class="editDiv"><span class="labelSpan">Beginn:</span>'
+                f'<span class="editSpan"> {beginn:%d.%m.%Y}</span><span class="editSpan"> {beginn:%H:%M}</span></div>'
                 '<table><tr><td><div class="editDiv"><span class="labelSpan">Dienstart:</span>'
                 '<span class="editSpan">Übungsdienst</span></div></td></tr></table>'
                 '<div class="editDiv"><span class="labelSpan">Thema:</span>'
                 f'<span class="editSpan">Thema {B.opened}</span></div>'))
+        if name == "ea-standard-Dbu-Fzg.do" and B.no_vehicle_table:
+            return self._html(_form("ea-standard-Dbu-Fzg.do", "<p>Neues Layout</p>"))
         if name == "ea-standard-Dbu-Fzg.do":
             return self._html(_form("ea-standard-Dbu-Fzg.do",
                 '<table id=fahrzeuge><tr><td class="recordListHeaderCell">Fahrzeug</td><td>Bes.</td></tr>'
@@ -309,6 +315,44 @@ def test_without_the_search_module_or_with_a_broken_list(berichte, caplog):
         B.no_search_module, B.list_broken = False, True
         with pytest.raises(FeueronUnavailable):
             await session.search_reports(FILTER)
+        await session.close()
+
+    asyncio.run(_with_gateway(_settings(berichte), run))
+
+
+def test_a_report_with_the_number_but_another_beginn_is_not_shown(berichte):
+    """Each Ortsfeuerwehr counts its own reports: the number alone does not say which one it is."""
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        view = await session.read_report("4711", "2026-17", FILTER, dt.datetime(2026, 12, 10, 19, 0))
+        assert view.field("Beginn") == "10.12.2026 19:00"
+        assert session._pages.last_read == "2026-17"  # feueron may reopen it for a new report
+        with pytest.raises(NotFound):
+            await session.read_report("4711", "2026-17", FILTER, dt.datetime(2026, 12, 11, 19, 0))
+        await session.close()
+
+    asyncio.run(_with_gateway(_settings(berichte), run))
+
+
+def test_vehicles_that_cannot_be_read_are_not_shown_as_none(berichte):
+    B.no_vehicle_table = True
+
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        view = await session.read_report("4711", "2026-17", FILTER)
+        assert view.missing == ("Fahrzeuge",) and len(view.persons) == 2
+        await session.close()
+
+    asyncio.run(_with_gateway(_settings(berichte), run))
+
+
+def test_people_missing_from_the_grid_are_not_left_out_silently(berichte):
+    W.page_rows, W.pages_ignored = 1, True  # one of two sent, whatever page is asked for
+
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        view = await session.read_report("4711", "2026-17", FILTER)
+        assert view.missing == ("Personen",) and view.persons == ()
         await session.close()
 
     asyncio.run(_with_gateway(_settings(berichte), run))

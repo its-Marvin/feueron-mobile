@@ -28,7 +28,12 @@ from .dienstbericht.parsing import parse_form
 MAX_ROWS = 200
 #: The longest a search may span (from - to); feueron's own preset is the current year.
 MAX_DAYS = 3 * 366
-_TEXT_MAX = 2000
+#: The longest text shown (the app's own fields take 4000); a longer one says that it was cut.
+_TEXT_MAX = 5000
+_CELL_MAX = 300
+_CUT = " … (gekürzt, vollständig in feueron)"
+#: A report's number as feueron's list gives it ("2026-123").
+REPORT_NUMBER = re.compile(r"[0-9]{4}-[0-9]{1,8}")
 _SPACES = re.compile(r"\s+")
 
 #: The status choice: the app's value -> feueron's eaClosed value (and the label shown).
@@ -37,6 +42,12 @@ STATUS = {"": ("", "Alle"), "offen": ("0", "nicht gesperrt"), "gesperrt": ("1", 
 
 def _text(value: Any, limit: int = 300) -> str:
     return _SPACES.sub(" ", str(value)).strip()[:limit] if value not in (None, "") else ""
+
+
+def _shown(value: str, limit: int) -> str:
+    """A text to show: too long, it is cut and says so."""
+    text = _text(value, limit + 1)
+    return text[:limit].rstrip() + _CUT if len(text) > limit else text
 
 
 def _label(value: Any) -> str:
@@ -155,6 +166,15 @@ class ReportRow:
     def title(self) -> str:
         return " – ".join(t for t in (self.dienstart, self.thema) if t) or "Dienstbericht"
 
+    @property
+    def link(self) -> str:
+        """The query string that opens it: number and Beginn, which the opened report must show
+        (each Ortsfeuerwehr has numbers of its own). "" without a number: it can't be checked."""
+        if not REPORT_NUMBER.fullmatch(self.number):
+            return ""
+        beginn = [("am", self.beginn.strftime("%Y-%m-%dT%H:%M"))] if self.beginn else []
+        return urlencode([("nr", self.number), *beginn])
+
 
 @dataclass(frozen=True)
 class ReportList:
@@ -170,6 +190,14 @@ def _datetime(value: Any) -> dt.datetime | None:
         except ValueError:
             continue
     return None
+
+
+def parse_beginn(value: str) -> dt.datetime | None:
+    """The Beginn from a list link ("2026-12-10T19:00"); None: not one of ours."""
+    try:
+        return dt.datetime.strptime(value, "%Y-%m-%dT%H:%M")
+    except ValueError:
+        return None
 
 
 def rows_from_json(data: Any) -> tuple[list[ReportRow], int]:
@@ -209,6 +237,7 @@ class _FieldParser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.pairs: list[tuple[str, str]] = []
         self.table_rows: list[list[str]] = []
+        self.table_found = False
         self._f_table_id = table_id
         self._f_label: list[str] | None = None  # collecting a label
         self._f_value: list[str] | None = None  # collecting a value
@@ -248,6 +277,7 @@ class _FieldParser(HTMLParser):
                 self._f_in_table += 1
             elif self._f_table_id and a.get("id") == self._f_table_id:
                 self._f_in_table = 1
+                self.table_found = True
         if self._f_in_table == 1:
             if tag == "tr":
                 self._f_row = []
@@ -270,7 +300,7 @@ class _FieldParser(HTMLParser):
                 self._close_value()
         if self._f_in_table == 1:
             if tag == "td" and self._f_row is not None and self._f_cell is not None:
-                self._f_row.append(_text("".join(self._f_cell)))
+                self._f_row.append(_shown("".join(self._f_cell), _CELL_MAX))
                 self._f_cell = None
             elif tag == "tr" and self._f_row is not None:
                 self.table_rows.append(self._f_row)
@@ -285,8 +315,10 @@ class _FieldParser(HTMLParser):
             if self._f_radios:  # only the chosen option (the hidden input before them)
                 value = next((_text(" ".join(r[1:])) for r in self._f_radios if r[0] == self._f_hidden), "")
             else:
-                lines = [_text(line, _TEXT_MAX) for line in "".join(self._f_value).split("\n")]
+                lines = [_SPACES.sub(" ", line).strip() for line in "".join(self._f_value).split("\n")]
                 value = "\n".join(line for line in lines if line)
+                if len(value) > _TEXT_MAX:
+                    value = value[:_TEXT_MAX].rstrip() + _CUT
             if value:
                 self._f_parts.append(value)
         self._f_value, self._f_radios = None, []
@@ -333,11 +365,14 @@ class Table:
     rows: tuple[tuple[str, ...], ...] = ()
 
 
-def vehicles_from_page(page_html: str) -> Table:
-    """The report's vehicles (table "fahrzeuge"): columns with a heading, rows with a vehicle."""
+def vehicles_from_page(page_html: str) -> Table | None:
+    """The report's vehicles (table "fahrzeuge"): columns with a heading, rows with a vehicle.
+    None without that table: feueron shows it with its head for a report without vehicles too."""
     parser = _FieldParser("fahrzeuge")
     parser.feed(page_html)
     parser.close()
+    if not parser.table_found:
+        return None
     if not parser.table_rows:
         return Table()
     head, *rows = parser.table_rows

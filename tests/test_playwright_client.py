@@ -15,7 +15,7 @@ import pytest
 from playwright.async_api import Error as PlaywrightError
 
 from feueron_mobile.config import Settings
-from feueron_mobile.feueron import LoginFailed, PlaywrightFeueronGateway, SessionExpired
+from feueron_mobile.feueron import LoginFailed, LoginIncomplete, PlaywrightFeueronGateway, SessionExpired
 from feueron_mobile.feueron.errors import AccessDenied, FeueronUnavailable, NotFound
 from feueron_mobile.feueron.persons import PersonFilter
 
@@ -53,6 +53,8 @@ class FakeFeueron(BaseHTTPRequestHandler):
     ausweise_fails = True  # one section of person 1 fails (feueron error)
     polling = False  # the start page polls in the background, like feueron's own pages
     forward = ""  # "script"/"meta": a login is answered on login.do, which moves on by itself
+    #: a login ends on another page: "login" (on login.do), "page" (elsewhere, no session yet)
+    password_page = ""
     status_of: dict[str, int] = {}  # API path -> an error status to answer it with
     reports: list[dict] = []  # bodies of POST /api/person-reports (with the CSRF header seen)
     report_answer: tuple[int, str, bytes] | None = None  # (status, content type, body) instead of the CSV
@@ -167,6 +169,8 @@ class FakeFeueron(BaseHTTPRequestHandler):
             else:  # like real feueron: HTTP 200 "Timeout" page, no redirect
                 self._html('<html><head><title>Timeout</title></head>'
                            '<body><a href="/feueron/login.do">Login</a></body></html>')
+        elif path == "/feueron/passwort.do":
+            self._html("<html><head><title>FeuerON</title></head><body>Neues Passwort</body></html>")
         elif path == "/feueron/logout.do":
             FakeFeueron.logged_in = False
             self._login_page()
@@ -197,6 +201,14 @@ class FakeFeueron(BaseHTTPRequestHandler):
         FakeFeueron.posts.append(form)
         if form.get("zmsLoginName") == "max" and form.get("zmsLoginPassword") == "geheim" \
                 and form.get("selectedOrganisationIndex") == "1":
+            if FakeFeueron.password_page:  # made up: feueron's own page was not recorded yet
+                page = "<html><head><title>FeuerON</title></head><body><input type=password name=neu></body></html>"
+                if FakeFeueron.password_page == "login":
+                    return self._html(page)
+                self.send_response(302)
+                self.send_header("Location", "/feueron/passwort.do")
+                self.end_headers()
+                return None
             FakeFeueron.logged_in = True
             if FakeFeueron.forward == "script":
                 return self._html("<html><body><script>setTimeout(() => "
@@ -742,6 +754,36 @@ def test_ausbildungsfortschritt_an_ended_session_wins_over_a_refusal(fake_server
         session._api = api
         with pytest.raises(SessionExpired):
             await session.get_person_modules("2")
+        await session.close()
+
+    asyncio.run(_with_gateway(_settings(fake_server), run))
+
+
+@pytest.mark.parametrize("where", ["login", "page"])
+def test_a_login_that_ends_on_another_page_is_no_wrong_password(fake_server, monkeypatch, caplog, where):
+    FakeFeueron.logged_in = False
+    monkeypatch.setattr(FakeFeueron, "password_page", where)
+
+    async def run(gw):
+        with pytest.raises(LoginIncomplete):
+            await gw.login("max", "geheim")
+        with pytest.raises(LoginFailed):  # the form again: a wrong password
+            await gw.login("max", "falsch")
+
+    asyncio.run(_with_gateway(_settings(fake_server), run))
+    assert "geheim" not in caplog.text
+    assert ("login.do" if where == "login" else "passwort.do") in caplog.text
+
+
+@pytest.mark.parametrize("answer", [b"Pos.;Name;Bezeichnung;Von;Bis\r\n1;\"M\"x;" + b"a" * 200_000, b"\x00\r\n;"])
+def test_a_garbled_tauglichkeiten_report_is_an_outage(fake_server, monkeypatch, answer):
+    FakeFeueron.logged_in = False
+    monkeypatch.setattr(FakeFeueron, "report_answer", (201, "text/csv", answer))
+
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        with pytest.raises(FeueronUnavailable):
+            await session.tauglichkeiten()
         await session.close()
 
     asyncio.run(_with_gateway(_settings(fake_server), run))

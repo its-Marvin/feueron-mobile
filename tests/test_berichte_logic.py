@@ -75,7 +75,9 @@ def test_vehicles_of_a_report():
     t = vehicles_from_page(FZG)
     assert t.head == ("Fahrzeug", "Bes.", "Ausrücken (3)", "Gef.km", "Kstpfl.")
     assert t.rows == (("MD_HLF - 14-44-1", "1/8", "10.12.2026 19:00", "12", ""),)
-    assert vehicles_from_page("<table id='other'><tr><td>x</td></tr></table>").rows == ()
+    # feueron shows the table with its head without vehicles too: no table is not "no vehicles"
+    assert vehicles_from_page("<table id='other'><tr><td>x</td></tr></table>") is None
+    assert vehicles_from_page("<table id='fahrzeuge'><tr><td>Fahrzeug</td></tr></table>").rows == ()
 
 
 LIST = {"totalrows": 3, "rows": [
@@ -167,3 +169,13 @@ def test_a_reports_time_span_and_its_peoples_tauglichkeiten():
         {"id": 1, "person": "Mustermann, Max", "funktion": "Teilnehmer", "erlangteTauglichkeit": "Einweisungsfahrt"},
         {"id": 2, "person": "Musterfrau, Erika", "funktion": "Teilnehmer"}]})  # none: the key is left out
     assert [p.tauglichkeit for p in rows] == ["Einweisungsfahrt", ""] and total == 2
+
+
+def test_long_texts_say_that_they_were_cut():
+    def fields(text):
+        return dict(fields_from_page(f'<span class="labelSpan">Bemerkung:</span><span class="editSpan">{text}</span>'))
+    assert fields("x" * 4000)["Bemerkung"] == "x" * 4000  # as long as the app's own form allows
+    cut = fields("x" * 5001)["Bemerkung"]
+    assert cut.startswith("x" * 5000) and cut.endswith("(gekürzt, vollständig in feueron)")
+    row = f"<table id='fahrzeuge'><tr><td>Fahrzeug</td></tr><tr><td>{'y' * 400}</td></tr></table>"
+    assert "gekürzt" in vehicles_from_page(row).rows[0][0]

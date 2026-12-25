@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
 from playwright.async_api import async_playwright
 
 from .fakes import GOOD_PASS, GOOD_USER
@@ -316,6 +317,66 @@ def test_einweisungsfahrt_offers_vehicles_of_a_feuerwehr_loaded_later(served):
             assert [await o.text_content() for o in await options.all()] == [
                 "– Fahrzeug wählen –", "NH_LF - 14-42-1"]
             assert errors == []
+            await browser.close()
+
+    asyncio.run(run())
+
+
+# --- review of 2026-12-25 ------------------------------------------------------------------
+
+@pytest.mark.parametrize("field", ["vn_11", "km_501", "verfasser", "personen-filter"])
+def test_enter_in_a_field_does_not_send_a_half_filled_report(served, field):
+    url, gateway = served
+
+    async def run():
+        async with async_playwright() as p:
+            browser, page, errors = await _open_form(p, url)
+            await _fill_valid(page)
+            await page.check("input[name=person][value='11']")
+            await page.select_option("select[name=rolle_11]", "A")
+            await page.check("input[name=fahrzeug][value='501']")
+            sent = []
+            page.on("request", lambda r: sent.append(r.url) if r.method == "POST" else None)
+            box = page.locator("#personen-filter" if field == "personen-filter" else f"[name={field}]")
+            await box.fill("1")
+            await box.press("Enter")
+            await page.wait_for_timeout(200)
+            assert sent == [] and page.url.endswith("/dienstbericht/neu")
+            area = page.locator("textarea[name=kurzbericht]")  # a new line, as ever
+            await area.fill("a")
+            await area.press("Enter")
+            assert await area.input_value() == "a\n"
+            await page.click("#bericht button[type=submit]")  # the button sends it
+            await page.wait_for_url("**/dienstbericht/fortschritt")
+            assert len(sent) == 1 and errors == []
+            await browser.close()
+
+    asyncio.run(run())
+    assert len(gateway.sessions[-1].reports) == 1
+
+
+def test_typing_while_the_report_is_sent_keeps_the_drafts_mark(served):
+    url, _ = served
+
+    async def run():
+        async with async_playwright() as p:
+            browser, page, errors = await _open_form(p, url)
+            await _fill_valid(page)
+            await page.wait_for_timeout(600)
+
+            async def slow(route):  # the answer never arrives
+                await asyncio.sleep(1.5)
+                await route.abort("aborted")  # the form stays, instead of the browser's error page
+            await page.route("**/dienstbericht", slow)
+            await page.click("#bericht button[type=submit]", no_wait_after=True)
+            # locators would wait for the answer; the keyboard types right away
+            await page.evaluate("document.querySelector('textarea[name=kurzbericht]').focus()")
+            await page.keyboard.type("noch etwas")
+            assert await page.evaluate("document.querySelector('textarea[name=kurzbericht]').value"
+                                       ".endsWith('noch etwas')")
+            await page.wait_for_timeout(700)  # longer than the draft waits before it saves
+            [draft] = await page.evaluate(DRAFT)
+            assert draft["pending"] is True and errors == []
             await browser.close()
 
     asyncio.run(run())

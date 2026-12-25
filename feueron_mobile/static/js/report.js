@@ -254,11 +254,14 @@
     markDrafts(store);
   }
 
+  // While the form is being sent its draft is marked; saving it again would take the mark off.
+  function sending(form) { return form.getAttribute("aria-busy") === "true"; }
+
   function saveSoon(e) {
     var form = draftForm();
-    if (!form || (e && e.target && e.target.form !== form)) return;
+    if (!form || sending(form) || (e && e.target && e.target.form !== form)) return;
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(function () { saveDraft(false); }, 400);
+    saveTimer = setTimeout(function () { if (!sending(form)) saveDraft(false); }, 400);
   }
 
   // The loading page cannot restore anything (storage blocked, no account): the empty form,
@@ -363,9 +366,10 @@
   document.addEventListener("input", function (e) {
     if (e.target && e.target.id === "personen-filter") filterPeople();
   });
-  // The filter is inside the report form: Enter there must not send the report.
+  // Enter in a field (or "send" on a phone's keyboard) must not send a half-filled report:
+  // only its button does.
   document.addEventListener("keydown", function (e) {
-    if (e.key === "Enter" && e.target && e.target.id === "personen-filter") e.preventDefault();
+    if (e.key === "Enter" && e.target && e.target.tagName === "INPUT" && e.target.closest("#bericht")) e.preventDefault();
   });
   document.addEventListener("change", function (e) {
     if (e.target && e.target.name === "person") countPeople();

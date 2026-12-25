@@ -9,7 +9,8 @@
 {% if error %}<p class="alert alert-error" role="alert">{{ error }}</p>{% endif %}
 <p class="alert alert-error" role="alert">{{ notice }}</p>
 {% else %}
-{% if error %}<p class="alert alert-error" role="alert">{{ error }}</p>
+{% if error %}<p class="alert alert-error" role="alert">{{ error }}
+  {% if outcome_link %}<a href="/dienstbericht/fortschritt">Ergebnis ansehen</a>{% endif %}</p>
 {% elif errors %}<p class="alert alert-error" role="alert">Bitte die markierten Angaben prüfen.</p>{% endif %}
 
 {% if sent_token %}<div data-draft-sent="{{ sent_token }}" hidden></div>{% endif %}{# entered last: its draft goes #}

@@ -307,15 +307,54 @@ def _shows_value(blocks: list[str], label: str, value: str) -> bool:
 
 
 def shows_report(page_html: str, draft: ReportDraft) -> bool:
-    """True when feueron's report page (read mode) shows this draft's times, Dienstart and Thema.
+    """True when feueron's report page (read mode) shows this draft's Abteilung, times,
+    Dienstart and Thema.
 
     Used to find the report again after feueron crashed on the page that follows its save.
     Every value must match completely: a report whose Thema only starts the same is another one."""
     blocks = _text_blocks(page_html)
     return all(_shows_value(blocks, label, value) for label, value in (
+        ("Abteilung:", draft.abteilung),
         ("Beginn:", f"{de_date(draft.beginn)} {de_time(draft.beginn)}"),
         ("Ende:", f"{de_date(draft.ende)} {de_time(draft.ende)}"),
         ("Dienstart:", draft.topic.dienstart), ("Thema:", draft.topic.thema)))
+
+
+def shows_text(page_html: str, text: str) -> bool:
+    """True when a page of the report shows this text: as text (read mode, a textarea) or in one
+    of its inputs. Only whitespace may differ."""
+    wanted = " ".join(text.split())
+    shown = [_page_text(page_html), *(" ".join(v.split()) for v in parse_form(page_html).inputs_by_name.values())]
+    return any(wanted in part for part in shown)
+
+
+def km_rows(rows: Iterable[tuple[str, str]], labels: Iterable[str]) -> dict[str, str]:
+    """Which row of feueron's Fahrzeuge page is which vehicle: label -> the row's km field.
+
+    `rows`: (km field, row text such as "2. MD_HLF - 14-44-1 - 0/1/5"). A name can be the start of
+    another one ("... 14-17-1", "... 14-17-10"), so the name must end there, and the longest names
+    take their rows first. A vehicle without exactly one row of its own is left out."""
+    free = [(name, " ".join(text.split())) for name, text in rows]
+    out: dict[str, str] = {}
+    names = Counter(" ".join(label.split()) for label in labels)
+    for label in sorted(names, key=len, reverse=True):
+        if not label:
+            continue
+        pattern = re.compile(rf"(?<!\w){re.escape(label)}(?!\w)")
+        mine = [row for row in free if pattern.search(row[1])]
+        if len(mine) == names[label]:  # as many rows as vehicles of that name: theirs
+            free = [row for row in free if row not in mine]
+        if len(mine) == names[label] == 1:
+            out[label] = mine[0][0]
+    return out
+
+
+def same_km(sent: str, shown: str) -> bool:
+    """Whether feueron shows the kilometres sent. How it writes them back was not recorded, so
+    "12,0" for 12 and "1.200" for 1200 count too; an empty field is 0."""
+    text = shown.strip()
+    readings = (text, re.sub(r"[.,]0+$", "", text), text.replace(".", ""))
+    return any((r.lstrip("0") or "0") == (sent.lstrip("0") or "0") for r in readings)
 
 
 def report_number(page_html: str) -> str:
