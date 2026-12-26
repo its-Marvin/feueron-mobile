@@ -7,6 +7,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import signal
+import subprocess
 import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,7 +17,8 @@ import pytest
 from playwright.async_api import Error as PlaywrightError
 
 from feueron_mobile.config import Settings
-from feueron_mobile.feueron import LoginFailed, PlaywrightFeueronGateway, SessionExpired
+from feueron_mobile.feueron import LoginFailed, LoginIncomplete, PlaywrightFeueronGateway, SessionExpired
+from feueron_mobile.feueron.client import _login_incomplete
 from feueron_mobile.feueron.errors import AccessDenied, FeueronUnavailable, NotFound
 from feueron_mobile.feueron.persons import PersonFilter
 
@@ -53,6 +56,8 @@ class FakeFeueron(BaseHTTPRequestHandler):
     ausweise_fails = True  # one section of person 1 fails (feueron error)
     polling = False  # the start page polls in the background, like feueron's own pages
     forward = ""  # "script"/"meta": a login is answered on login.do, which moves on by itself
+    #: a login ends on another page: "login" (on login.do), "page" (elsewhere, no session yet)
+    password_page = ""
     status_of: dict[str, int] = {}  # API path -> an error status to answer it with
     reports: list[dict] = []  # bodies of POST /api/person-reports (with the CSRF header seen)
     report_answer: tuple[int, str, bytes] | None = None  # (status, content type, body) instead of the CSV
@@ -113,7 +118,11 @@ class FakeFeueron(BaseHTTPRequestHandler):
             return self._json({"children": [{"organisationId": "10", "bezeichnung": "Musterdorf",
                                              "selectable": True, "children": [
                 {"organisationId": "11", "bezeichnung": "Musterdorf-Nord, OF", "selectable": True,
-                 "children": []}]}]})
+                 "legacyFwk": "DEF0001A", "children": []},
+                {"organisationId": "12", "bezeichnung": "Musterdorf-Süd, OF", "selectable": True,
+                 "legacyFwk": "DEF0009", "children": []},
+                {"organisationId": "13", "bezeichnung": "Ohne Code", "selectable": True,
+                 "legacyFwk": "DEF 0001*", "children": []}]}]})
         if path == "/feueron/api/personen/1/stammdaten":
             return self._json(STAMMDATEN)
         if path == "/feueron/api/personen/1/abzeichen":
@@ -163,6 +172,8 @@ class FakeFeueron(BaseHTTPRequestHandler):
             else:  # like real feueron: HTTP 200 "Timeout" page, no redirect
                 self._html('<html><head><title>Timeout</title></head>'
                            '<body><a href="/feueron/login.do">Login</a></body></html>')
+        elif path == "/feueron/passwort.do":
+            self._html("<html><head><title>FeuerON</title></head><body>Neues Passwort</body></html>")
         elif path == "/feueron/logout.do":
             FakeFeueron.logged_in = False
             self._login_page()
@@ -193,6 +204,14 @@ class FakeFeueron(BaseHTTPRequestHandler):
         FakeFeueron.posts.append(form)
         if form.get("zmsLoginName") == "max" and form.get("zmsLoginPassword") == "geheim" \
                 and form.get("selectedOrganisationIndex") == "1":
+            if FakeFeueron.password_page:  # made up: feueron's own page was not recorded yet
+                page = "<html><head><title>FeuerON</title></head><body><input type=password name=neu></body></html>"
+                if FakeFeueron.password_page == "login":
+                    return self._html(page)
+                self.send_response(302)
+                self.send_header("Location", "/feueron/passwort.do")
+                self.end_headers()
+                return None
             FakeFeueron.logged_in = True
             if FakeFeueron.forward == "script":
                 return self._html("<html><body><script>setTimeout(() => "
@@ -290,7 +309,10 @@ def test_person_filters_via_api(fake_server):
         session = await gw.login("max", "geheim")
         options = await session.person_filter_options()
         assert options.abteilungen == ("Einsatzabteilung",) and options.gruppen == ("Atemschutz",)
-        assert options.feuerwehren == (("11", "Musterdorf-Nord, OF"),)
+        assert options.feuerwehren == (("11", "Musterdorf-Nord, OF"), ("12", "Musterdorf-Süd, OF"),
+                                       ("13", "Ohne Code"))
+        # their codes for feueron's old pages; one that isn't a plain code is left out
+        assert options.fwks == (("11", "DEF0001A"), ("12", "DEF0009"))
         calls = len(FakeFeueron.api_calls)
         assert await session.person_filter_options() == options  # kept for a while
         assert len(FakeFeueron.api_calls) == calls
@@ -321,7 +343,7 @@ def test_a_choice_list_that_fails_hides_only_its_own_filter(fake_server, status)
         session = await gw.login("max", "geheim")
         options = await session.person_filter_options()
         assert options.gruppen == () and options.abteilungen == ("Einsatzabteilung",)
-        assert options.feuerwehren == (("11", "Musterdorf-Nord, OF"),)
+        assert options.feuerwehren[0] == ("11", "Musterdorf-Nord, OF")
         await session.close()
 
     try:
@@ -736,5 +758,92 @@ def test_ausbildungsfortschritt_an_ended_session_wins_over_a_refusal(fake_server
         with pytest.raises(SessionExpired):
             await session.get_person_modules("2")
         await session.close()
+
+    asyncio.run(_with_gateway(_settings(fake_server), run))
+
+
+@pytest.mark.parametrize("where", ["login", "page"])
+def test_a_login_that_ends_on_another_page_is_no_wrong_password(fake_server, monkeypatch, caplog, where):
+    FakeFeueron.logged_in = False
+    monkeypatch.setattr(FakeFeueron, "password_page", where)
+
+    async def run(gw):
+        with pytest.raises(LoginIncomplete):
+            await gw.login("max", "geheim")
+        with pytest.raises(LoginFailed):  # the form again: a wrong password
+            await gw.login("max", "falsch")
+
+    asyncio.run(_with_gateway(_settings(fake_server), run))
+    assert "geheim" not in caplog.text
+    assert ("login.do" if where == "login" else "passwort.do") in caplog.text
+
+
+@pytest.mark.parametrize("answer", [b"Pos.;Name;Bezeichnung;Von;Bis\r\n1;\"M\"x;" + b"a" * 200_000, b"\x00\r\n;"])
+def test_a_garbled_tauglichkeiten_report_is_an_outage(fake_server, monkeypatch, answer):
+    FakeFeueron.logged_in = False
+    monkeypatch.setattr(FakeFeueron, "report_answer", (201, "text/csv", answer))
+
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        with pytest.raises(FeueronUnavailable):
+            await session.tauglichkeiten()
+        await session.close()
+
+    asyncio.run(_with_gateway(_settings(fake_server), run))
+
+
+def test_feuerons_session_id_in_an_address_never_reaches_the_log(caplog):
+    page = type("Page", (), {"url": "https://feueron.test/feueron/passwort.do;jsessionid=AB/C1?x=1"})()
+    assert isinstance(_login_incomplete(page), LoginIncomplete)
+    assert "passwort.do" in caplog.text and "jsessionid" not in caplog.text and "C1" not in caplog.text
+
+
+def _helper_pids():
+    """This test process's own Playwright helper (a node process)."""
+    out = subprocess.run(["pgrep", "-P", str(os.getpid()), "-f", "playwright/driver"],
+                         capture_output=True, text=True, check=False).stdout
+    return [int(pid) for pid in out.split()]
+
+
+def test_a_dead_playwright_helper_is_noticed_and_replaced(fake_server):
+    """Chromium still counts as connected then (is_connected() stays true)."""
+    async def run(gw):
+        old, idle = await gw.login("max", "geheim"), await gw.login("max", "geheim")
+        [helper] = _helper_pids()
+        os.kill(helper, signal.SIGKILL)
+        await asyncio.sleep(0.3)
+        with pytest.raises(SessionExpired):
+            await old.check_alive()
+        with pytest.raises(SessionExpired):
+            await idle.report_options()
+        await old.close()  # no error, no waiting
+        first, second = await asyncio.gather(gw.login("max", "geheim"), gw.login("max", "geheim"))
+        assert gw.healthy()
+        await first.check_alive()
+        await second.check_alive()
+        assert len(_helper_pids()) == 1  # the two logins started one browser
+
+    asyncio.run(_with_gateway(_settings(fake_server), run))
+
+
+def test_a_browser_that_opens_no_context_is_not_healthy(fake_server, monkeypatch):
+    async def run(gw):
+        working = gw._browser
+
+        async def broken(pw):
+            return Broken()
+        gw._browser = Broken()
+        monkeypatch.setattr(gw, "_launch", broken)
+        with pytest.raises(FeueronUnavailable):
+            await gw.login("max", "geheim")
+        assert not gw.healthy()  # /healthz says so and starts another one
+        gw._browser = working
+
+    class Broken:
+        def is_connected(self):
+            return True
+
+        async def new_context(self, **_):
+            raise PlaywrightError("closed")
 
     asyncio.run(_with_gateway(_settings(fake_server), run))

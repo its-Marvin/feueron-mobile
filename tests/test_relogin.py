@@ -212,8 +212,7 @@ def test_sent_report_clears_the_draft(client):
     assert "Dienstbericht angelegt" in page.text and "data-draft-clear" not in page.text
     # only the draft of this form goes: newer drafts and other accounts' drafts stay
     assert f'data-draft-sent="{data["report_token"]}"' in page.text
-    assert send(client, data).status_code == 409  # "Bereits gesendet" names it too
-    assert f'data-draft-sent="{data["report_token"]}"' in client.post("/dienstbericht", data=data).text
+    assert f'data-draft-sent="{data["report_token"]}"' in send(client, data).text  # and again
 
 
 def test_progress_page_keeps_the_sent_draft_until_the_outcome_is_known(client, gateway):

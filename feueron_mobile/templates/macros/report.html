@@ -36,7 +36,20 @@
            aria-label="Vor-/Nachbereitungszeit oder Zeit unter Atemschutz von {{ m.name }}"
            title="Vor-/Nachbereitungszeit (h:mm); bei AGT Übung und AGT Strecke die Zeit unter Atemschutz">
   </div>
-  {{ err(errors, "rolle_" ~ m.id) }}{{ err(errors, "vn_" ~ m.id) }}
+  {% if roles|selectattr("value", "equalto", EINWEISUNG_ROLE)|list %}
+  {# the vehicle of an Einweisungsfahrt, one of the report's: shown with that role (CSS);
+     report.js keeps the list to the ticked vehicles #}
+  {% set wanted = values.get("fzg_" ~ m.id, "") %}
+  <label class="einweisung">Fahrzeug der Einweisungsfahrt
+    <select name="fzg_{{ m.id }}" data-einweisung-fahrzeug {% if errors.get("fzg_" ~ m.id) %}aria-invalid="true" aria-describedby="err-fzg_{{ m.id }}"{% endif %}>
+      <option value="">– Fahrzeug wählen –</option>
+      {% for v in (form_vehicles or []) if einweisung_vehicle(v.label) %}
+      <option value="{{ v.value }}" {% if wanted == v.value %}selected{% endif %}>{{ v.label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  {% endif %}
+  {{ err(errors, "rolle_" ~ m.id) }}{{ err(errors, "vn_" ~ m.id) }}{{ err(errors, "fzg_" ~ m.id) }}
 </li>
 {% endmacro %}
 
@@ -93,7 +106,7 @@
 {% macro vehicle_row(v, values, chosen, errors) %}
 <li>
   <label class="check">
-    <input type="checkbox" name="fahrzeug" value="{{ v.value }}" {% if v.value in chosen.get("fahrzeug", ()) %}checked{% endif %}>
+    <input type="checkbox" name="fahrzeug" value="{{ v.value }}" {% if v.value in chosen.get("fahrzeug", ()) %}checked{% endif %}{% if einweisung_vehicle(v.label) %} data-einweisung{% endif %}>
     <span>{{ v.label }}</span>
   </label>
   <label class="km">km
@@ -153,7 +166,8 @@
   <p class="hint">Haken für alle, die dabei waren. Bei Ausbildern{% if with_carers %} und Betreuern{% endif %} die Rolle ändern und die Vor-/Nachbereitungszeit (h:mm) eintragen.{% if with_carers %} Mindestens ein Ausbilder ist nötig.{% endif %}</p>
   {% if has_person_tauglichkeiten(abteilung) %}
   <p class="hint">AGT Übung, G26.3, AGT Strecke und Einweisungsfahrt: die Person ist Teilnehmer und erhält diese
-    Tauglichkeit. Bei AGT Übung und AGT Strecke die Zeit unter Atemschutz eintragen (Minuten oder h:mm).
+    Tauglichkeit. Bei AGT Übung und AGT Strecke die Zeit unter Atemschutz eintragen (Minuten oder h:mm),
+    bei der Einweisungsfahrt das Fahrzeug (eines der oben angehakten).
     Wer eine davon erhält, kann keine „Tauglichkeit für alle“ bekommen.</p>
   {% endif %}
   <div class="people-tools" hidden>{# report.js shows it: without script it can't filter #}

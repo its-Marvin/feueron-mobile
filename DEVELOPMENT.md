@@ -27,13 +27,14 @@ browser ──HTTPS──► FastAPI (Jinja + htmx) ──► SessionStore ─�
 | `feueron_mobile/components.py` | Open-source components for `/komponenten`: names, licenses, links; versions read at startup |
 | `feueron_mobile/sessions.py` | In-memory sessions: opaque id → feueron context, CSRF token, timestamps |
 | `feueron_mobile/security.py` | Security headers middleware, login throttling, token helpers |
-| `feueron_mobile/feueron/client.py` | `PlaywrightFeueronGateway` (one Chromium, the login) and `PlaywrightFeueronSession` (one context per user: person data, report choices with their cache, the page lock) |
-| `feueron_mobile/feueron/api.py` | `api_get()`: feueron's JSON API with the context's cookies; maps statuses and HTML answers to `SessionExpired`/`AccessDenied`/`NotFound`/`FeueronUnavailable` |
+| `feueron_mobile/feueron/client.py` | `PlaywrightFeueronGateway` (one Chromium, started again when it died; the login) and `PlaywrightFeueronSession` (one context per user: person data, report choices with their cache, the page lock) |
+| `feueron_mobile/feueron/api.py` | `api_get()`: feueron's JSON API with the context's cookies; maps statuses and HTML answers to `SessionExpired`/`AccessDenied`/`NotFound`/`FeueronUnavailable`; a dead browser is `SessionExpired` |
 | `feueron_mobile/feueron/pages.py` | `FeueronPages`: drives feueron's old form pages in the hidden page (`submit()`, `goto()`, pickers, report grids); `StepFailed`/`StepSkipped` |
 | `feueron_mobile/feueron/wizard.py` | `ReportWizard`: enters one report through all of feueron's report pages, with progress and the list of missing parts |
 | `feueron_mobile/feueron/selectors.py` | **All** feueron URLs, CSS selectors and API paths. Update this file when feueron changes |
 | `feueron_mobile/feueron/persons.py` | Pure logic: umlaut-tolerant search variants, result filtering, JSON → dataclasses |
 | `feueron_mobile/feueron/tauglichkeiten.py` | Pure logic for the Tauglichkeiten page: feueron's report CSV → entries, the views and their columns (`VIEWS`, feueron's names per column), state per person and column |
+| `feueron_mobile/feueron/berichte.py` | Pure logic for reading Dienstberichte: the search filter (`filter_from`, `search_fields`), feueron's result grid → `ReportRow`s, a report's read pages (label/value pairs, the vehicle table, the people grid) → `ReportView` |
 | `feueron_mobile/feueron/ausbildung.py` | Pure logic for the Ausbildungsfortschritt: who is still in training (`in_training`), a person's Ausbildungsmodule → stages with open and done modules; the QS1/QS2 catalogue comes from `ausbildungsmodule.json` |
 | `feueron_mobile/feueron/sections.py` | Generic list sections of the person page (`SECTIONS`): title/date/facts extraction, current vs. past, validity summary |
 | `feueron_mobile/feueron/dienstbericht/` | Pure logic for reports: `models.py` (the report, its parts, rules per Abteilung), `validation.py` (the form against feueron's choices), `parsing.py` (feueron's wizard pages, pickers, grids and Dienstart/Thema menu). The package re-exports all of it |
@@ -54,7 +55,7 @@ The routes only talk to the `FeueronGateway`/`FeueronSession` protocols, so test
 | GET | `/personen/{id}` | Person detail: master data, one feueron request (id must be digits) |
 | GET | `/personen/{id}/ausbildungsfortschritt?q=` | htmx: the Ausbildungsfortschritt in place of its button (one slow feueron request, `/api/personen/{id}/ausbildungsmodule`); errors stay in the card. Without htmx: the whole person page with it |
 | GET | `/personen/{id}/abschnitte?q=` | htmx: partial with the person's list sections (a feueron request each) and their links in the jump bar (`hx-swap-oob`); errors stay on the page (200, "Erneut laden" only when feueron was unreachable). Without htmx (the page's `<noscript>` link): the whole person page with the sections in it |
-| GET | `/tauglichkeiten?ansicht=&feuerwehr=` | The Tauglichkeiten page (view and Ortsfeuerwehr dropdowns); the table follows through htmx |
+| GET | `/tauglichkeiten?ansicht=&feuerwehr=` | The Tauglichkeiten page (views `uebersicht`, `atemschutz`, `einweisungen`; Ortsfeuerwehr dropdown); the table follows through htmx. `einweisungen` has one column per vehicle of the chosen Feuerwehr (`feuerwehr_vehicles`, sort key `fzg-<id>`) |
 | GET | `/tauglichkeiten/tabelle?ansicht=&feuerwehr=` | htmx: the table (feueron's report, people of the Einsatzabteilung); the answer replaces the address (`HX-Replace-Url`). Without htmx (the `<noscript>` link and the form's button): the whole page with it |
 | GET | `/dienstbericht/neu` | Report form; choices come from feueron (cached 10 min per session). With the draft marker cookie (`fm_entwurf=1`, set by `report.js`) a small loading page instead, which sends the draft to `/dienstbericht/entwurf`; `?ohne_entwurf=1` skips it |
 | GET | `/dienstbericht/abteilung?abteilung=` | htmx partial: Dienstart/Thema and people of one Abteilung (people via `hx-swap-oob`) |
@@ -65,7 +66,9 @@ The routes only talk to the `FeueronGateway`/`FeueronSession` protocols, so test
 | POST | `/dienstbericht/entwurf` | Session CSRF token; the form again, filled in with a draft kept on the device (sent by `report.js` after a new login). Sends nothing to feueron |
 | GET | a POST-only address (`/dienstbericht`, `/dienstbericht/entwurf`, `/logout`) | Opened as a page (reload, old tab): 303 to the form's page (`FORM_PAGES`) or `/`, which leads through the login when needed. Other wrong methods: plain 405 |
 | GET | `/dienstbericht/fortschritt` | Progress while the report is entered (htmx polls it every 2 s, `HX-Redirect` when done); afterwards the outcome, or the form again with the error |
-| GET | `/healthz` | Liveness |
+| GET | `/dienstberichte?abteilung=&von=&bis=&status=&feuerwehr=&suchen=1` | Search Dienstberichte (read only). Nothing is searched without `suchen`; only values the form offers are taken, `von` is required, at most three years; invalid filters → 422 with the messages. One feueron search (all rows in one answer), newest 200 shown |
+| GET | `/dienstberichte/{id}?nr=&am=&<filters>` | One report, read only: fields, Fahrzeuge, Personen, Abschluss (parts that could not be read are named). `id` digits, `nr` `YYYY-N`, `am` the Beginn from the list; the opened report must show both (numbers are unique only per Ortsfeuerwehr), otherwise 404 |
+| GET | `/healthz` | 200 while Chromium runs, else 503; then it also starts Chromium again in the background |
 
 ## Security model
 
@@ -147,6 +150,27 @@ The routes only talk to the `FeueronGateway`/`FeueronSession` protocols, so test
   instead of 13. A cached copy is shown only after `check_alive()`, so the app session still ends with
   feueron's. Errors and partly failed sections are not kept. The cached data is personal data: it lives
   only in the session's memory and goes with it.
+- **While a report is entered** the job holds the session's page for minutes. Pages that need it (Berichte, the
+  Tauglichkeiten table) get `FeueronBusy` at once and say so instead of waiting for the lock.
+- **Outcome of a report**: `ReportJob.seen` is set once the user has seen the finished result. Until then
+  `/dienstbericht/neu` leads to it, the overview points to it, and another form gets a 409 and keeps its token.
+  The same form sent again (its token is the last job's) leads to that job's progress or outcome.
+  When feueron's session ends first, any page shows an unseen result once (`last_outcome()`) and the app session
+  ends; while the report is still being entered, the request leads to the progress page instead of stopping it.
+- **Drafts of two reports**: when a report was not saved, the progress page shows its form again
+  (`data-draft-of`: the token it was sent with). Another report's draft on the device is put aside
+  (`<key>.danach`) and comes back once the first one is sent or discarded (`report.js`).
+- **Chromium or Playwright's helper process dies** (all sessions share them): their sessions end
+  (`SessionExpired`), the next login or `/healthz` starts them again (`gateway.recover()`, one attempt at a time).
+  With a dead helper `is_connected()` stays true: `browser_gone()` therefore asks the context, and a browser that
+  opens no context is dropped. `/healthz` notices a dead helper only after such a login.
+- **Only a session's page crashes**: that request is an outage, the next one gets a new page in the same context
+  (`_working_page()`); feueron's session goes on.
+- **A login that feueron doesn't finish** (expired password: feueron shows a change-password page) raises
+  `LoginIncomplete`: a message of its own, and no failed attempt, since feueron took the password. The page itself
+  is not recorded yet; anything that is neither the login form nor a session counts.
+- **Failed htmx requests** (`static/js/errors.js`): the message and "Erneut versuchen" in place of the old
+  content; in the report form only the dropdown goes back to its last value.
 - **Static files** are linked with their content hash (`static_url`, `?v=`), so a phone never keeps running an outdated `report.js` or stylesheet from its cache. Asked for with the current hash they are cached for a year (`immutable`); otherwise `no-cache`. Only static files are gzip-compressed: pages carry the CSRF token next to text a user controls, and compressing them would allow BREACH-style guessing of the token.
 - **Misc**: OpenAPI and docs endpoints are disabled and the server header is suppressed. API responses are disposed right after parsing, so Playwright doesn't keep personal data in memory for the session's lifetime.
 - **Container**: runs as non-root `pwuser`; the compose file makes the filesystem read-only (except a `/tmp` tmpfs, which is also `HOME` for Chromium), drops all Linux capabilities and sets `no-new-privileges`. The base image is pinned by digest.
@@ -335,7 +359,14 @@ An HTTP error answer counts as an unclear outcome (`StepFailed(uncertain=True)`)
 check feueron before sending again. A refused `save` shows the new-report form again; any other page counts as
 unclear too. Seen live: feueron saved and answered with "Interner Fehler (Servlet/JSP)" (same URL, no form). The app then opens the
 Dienstbuch again (`DBU_START` shows the report used last) and goes on only when that page shows the draft's
-Beginn, Ende, Dienstart and Thema, each compared in full (`shows_report`). `FM_DEBUG_DIR` (development only) keeps a copy of
+Abteilung, Beginn, Ende, Dienstart and Thema, each compared in full (`shows_report`), and a Berichtsnummer not
+seen before: neither the report read last (`FeueronPages.last_read`) nor the one feueron had reopened before the
+new form (`open_new_report()`). Otherwise the outcome is unclear and nothing is written.
+What feueron keeps is read back: the km (the Fahrzeuge page opened again), role and Vor-/Nachbereitungszeit of
+Ausbilder and Betreuer (the Personen grid), and the texts of the Abschluss page after saving. What doesn't show
+is listed as missing ("Kilometer <Fahrzeug>", the person, "Abschluss: Kurzbericht"). How feueron shows km and
+the Abschluss page after saving is not recorded yet, so a false "missing" is possible.
+`FM_HEADLESS=false` (development only) shows the hidden browser. `FM_DEBUG_DIR` (development only) keeps a copy of
 every page where a step went wrong. After `save`, browser errors and the end of feueron's session also return
 the report number with the missing parts; if feueron's session ended, the app session ends too, after the
 result was shown. The form token stays valid through validation errors and is checked before validation.
@@ -383,6 +414,12 @@ feueron (attended sessions, owner's account) and what is only assumed (`UNVERIFI
   ("Qualifikationsstufe Einsatzfähigkeit", `QS1`) (2026-12-21)
 - The pickers' Feuerwehr chooser (`fwkedit.do`) and searching an Ortsfeuerwehr with a Samtgemeinde login
   (2026-12-22)
+- The Dienstbericht search (`ea-standard-search`, tab Dienstbuch, its fields and the grid JSON with all rows
+  at once), opening a report (`?action=select&id=`) and reading Dbu-Main, Dbu-Fzg and Dbu-Manns, reached
+  with feueron's tabs (the page's form with submitName `fzg`/`manns`, as its read-only view does; a plain
+  GET of those pages showed them empty); the
+  person entry's field "Auflagen Stichwort" of a Tauglichkeit (text, at most 80 characters), and that the
+  organisation tree's `legacyFwk` is the pickers' Feuerwehr code (2026-12-23)
 
 ## Adding a feueron feature
 

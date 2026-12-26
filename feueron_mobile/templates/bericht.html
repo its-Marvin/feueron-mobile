@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}{{ report.title if report else "Bericht" }} – feueron mobil{% endblock %}
+{% macro facts(rows) %}
+{% for label, value in rows %}{% set wide = value|length > 60 or "\n" in value %}
+    <dt{% if wide %} class="wide"{% endif %}>{{ label }}</dt><dd class="pre-line{% if wide %} wide{% endif %}">{{ value }}</dd>{% endfor %}
+{% endmacro %}
+{% block content %}
+<p><a href="/dienstberichte{% if back %}?{{ back }}#treffer{% endif %}" class="back">‹ Berichte</a></p>
+{% if not report %}
+<p class="alert{% if not retry and not busy %} alert-error{% endif %}" role="status">{{ notice }}
+  {% if busy %}<a href="/dienstbericht/fortschritt">Fortschritt ansehen</a>{% endif %}</p>
+{% else %}
+<h1 class="page-title">{{ report.title }}</h1>
+<p class="muted">{{ number }}{% if report.when %} · {{ report.when }}{% endif %}</p>
+{% if report.missing %}
+<p class="alert" role="status">Nicht lesbar: {{ report.missing|join(", ") }}. Bitte in feueron nachsehen.</p>
+{% endif %}
+<section class="card section">
+  <h2>Bericht</h2>
+  <dl class="facts">
+    {{ facts(report.fields) }}
+  </dl>
+</section>
+{% if "Fahrzeuge" not in report.missing %}
+<section class="card section">
+  <h2>Fahrzeuge <span class="count">{{ report.vehicles.rows|length }}</span></h2>
+  {% if not report.vehicles.rows %}<p class="muted">Keine Fahrzeuge eingetragen.</p>{% else %}
+  <ul class="plain-list">
+    {% for row in report.vehicles.rows %}
+    <li><strong>{{ row[0] }}</strong>
+      {% set details = [] %}
+      {% for head in report.vehicles.head[1:] %}{% if row[loop.index] %}{% set _ = details.append(head ~ ": " ~ row[loop.index]) %}{% endif %}{% endfor %}
+      {% if details %}<small class="muted block">{{ details|join(" · ") }}</small>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+{% endif %}
+{% if "Personen" not in report.missing %}
+<section class="card section">
+  <h2>Personen <span class="count">{{ report.persons|length }}</span></h2>
+  {% if not report.persons %}<p class="muted">Keine Personen eingetragen.</p>{% else %}
+  <ul class="plain-list">
+    {% for p in report.persons %}
+    <li><strong>{{ p.name }}</strong>{% if p.funktion %} · {{ p.funktion }}{% endif %}{% if p.unter_as %} · unter Atemschutz{% endif %}{% if p.tauglichkeit %}
+      <small class="block">Tauglichkeit: {{ p.tauglichkeit }}</small>{% endif %}
+      {% if p.zeiten and not p.zeiten.startswith("wie Bericht") %}<small class="muted block">{{ p.zeiten }}</small>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+{% endif %}
+{% if report.closing %}
+<section class="card section">
+  <h2>Abschluss</h2>
+  <dl class="facts">
+    {{ facts(report.closing) }}
+  </dl>
+</section>
+{% endif %}
+<p class="hint">Nur zum Lesen. Ändern in feueron.</p>
+{% endif %}
+{% endblock %}

@@ -42,3 +42,19 @@ def test_update_tools_and_lock_are_hash_pinned_and_wheels_only():
     tools = (ROOT / ".github" / "pip-tools.txt").read_text()
     assert re.search(r"^pip-tools==", tools, re.MULTILINE)
     assert re.search(r"^setuptools==", tools, re.MULTILINE)  # build backend: --no-build-isolation
+
+
+def test_every_setting_is_documented_and_reaches_the_container():
+    names = set(re.findall(r'"((?:FM|FEUERON)_[A-Z_]+)"', (ROOT / "feueron_mobile" / "config.py").read_text()))
+    assert "FM_FUEHRUNGSZEUGNIS_JAHRE" in names and len(names) > 15
+    read = {f: (ROOT / f).read_text() for f in ("README.md", ".env.example", "docker/docker-compose.yml",
+                                                "docker/.env.example")}
+    in_image = {"FM_HOST", "FM_PORT"}  # set in the Dockerfile
+    development = {"FM_DEBUG_DIR", "FM_HEADLESS"}  # never for a container
+
+    def missing(file, wanted):
+        return {n for n in wanted if not re.search(rf"{n}\b", read[file])}
+    assert not missing("README.md", names)
+    assert not missing(".env.example", names)
+    assert not missing("docker/docker-compose.yml", names - in_image - development)
+    assert not missing("docker/.env.example", names - in_image - development - {"FEUERON_BASE_URL"})

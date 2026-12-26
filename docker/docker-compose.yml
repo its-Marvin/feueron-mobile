@@ -27,6 +27,7 @@ services:
       FM_LOGIN_WINDOW_SECONDS: ${FM_LOGIN_WINDOW_SECONDS:-900}
       FM_BROWSER_TIMEOUT_MS: ${FM_BROWSER_TIMEOUT_MS:-20000}
       FM_TAUGLICHKEITEN: ${FM_TAUGLICHKEITEN:-}
+      FM_FUEHRUNGSZEUGNIS_JAHRE: ${FM_FUEHRUNGSZEUGNIS_JAHRE:-3}
     # reaps the Chromium child processes
     init: true
     # time to log every session out of feueron before the container is killed (default 10 s)

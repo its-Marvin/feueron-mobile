@@ -167,12 +167,41 @@
     countPeople();
   }
 
+  // --- Einweisungsfahrt: the vehicle is one of those ticked in the report ----------
+  // The server lists the vehicles it knew; vehicles of a Feuerwehr loaded later only show up
+  // here. Only vehicles marked data-einweisung (no private cars, trailers or buildings) are offered.
+  function tickedVehicles() {
+    var out = [];
+    Array.prototype.forEach.call(
+      document.querySelectorAll("input[name='fahrzeug'][data-einweisung]:checked"), function (box) {
+        var label = box.closest("label");
+        var text = label ? label.textContent.replace(/\s+/g, " ").trim() : box.value;
+        if (!out.some(function (v) { return v.value === box.value; })) out.push({ value: box.value, text: text });
+      });
+    return out;
+  }
+
+  function syncEinweisung() {
+    var vehicles = tickedVehicles();
+    Array.prototype.forEach.call(document.querySelectorAll("select[data-einweisung-fahrzeug]"), function (sel) {
+      var current = sel.value;
+      while (sel.options.length > 1) sel.remove(1);
+      vehicles.forEach(function (v) {
+        var option = new Option(v.text, v.value);
+        option.selected = v.value === current;
+        sel.add(option);
+      });
+    });
+  }
+
   // --- Draft: the unsent form, kept on this device for one account ---------------
   // Stored per owner (an anonymous marker of the account the page was made for). After
   // a new login the fresh form asks the server to fill it in again (/dienstbericht/entwurf).
   var DRAFT = "feueron-mobil.entwurf.";
   var DRAFT_MS = 12 * 3600 * 1000;
   var NOT_KEPT = { csrf_token: true, report_token: true };
+  // A second draft: put aside while the form of a report that was not saved is on the screen.
+  var ASIDE = ".danach";
   var saveTimer = null;
 
   function draftForm() { return document.getElementById("bericht"); }
@@ -196,6 +225,26 @@
       if (k && k.indexOf(DRAFT) === 0) keys.push(k);
     }
     return keys;
+  }
+
+  // The outcome page of a report that was not saved shows its form again (data-draft-of: the
+  // token it was sent with). The draft kept here may be another report's, promised to stay:
+  // it is put aside, and comes back once this report is sent or discarded.
+  function putAside(store, key, of) {
+    var d = readDraft(store, key);
+    if (!d || !d.entries.length || d.token === of || d.of === of) return;
+    try { store.setItem(key + ASIDE, JSON.stringify(d)); } catch (e) { /* storage full */ }
+  }
+
+  function bringBack(store) {
+    draftKeys(store).forEach(function (k) {
+      var key = k.slice(0, -ASIDE.length);
+      if (k.slice(-ASIDE.length) !== ASIDE || store.getItem(key) !== null) return;
+      try {
+        store.setItem(key, store.getItem(k));
+        store.removeItem(k);
+      } catch (e) { /* storage full: it stays where it is */ }
+    });
   }
 
   // sending: the form is on its way to feueron. Its draft is marked (pending) before the
@@ -222,16 +271,20 @@
     var token = form.elements.namedItem("report_token");
     try {
       store.setItem(key, JSON.stringify({ saved: Date.now(), entries: entries,
-                                          token: token ? token.value : "", pending: sending === true }));
+                                          token: token ? token.value : "", pending: sending === true,
+                                          of: form.getAttribute("data-draft-of") || "" }));
     } catch (e) { /* storage full or blocked: the form still works */ }
     markDrafts(store);
   }
 
+  // While the form is being sent its draft is marked; saving it again would take the mark off.
+  function sending(form) { return form.getAttribute("aria-busy") === "true"; }
+
   function saveSoon(e) {
     var form = draftForm();
-    if (!form || (e && e.target && e.target.form !== form)) return;
+    if (!form || sending(form) || (e && e.target && e.target.form !== form)) return;
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(function () { saveDraft(false); }, 400);
+    saveTimer = setTimeout(function () { if (!sending(form)) saveDraft(false); }, 400);
   }
 
   // The loading page cannot restore anything (storage blocked, no account): the empty form,
@@ -276,6 +329,7 @@
         }
       });
     }
+    bringBack(store);
     markDrafts(store);
     var form = draftForm(), key = draftKey(form);
     var loading = !!form && form.hasAttribute("data-draft-loading");
@@ -290,6 +344,7 @@
       clearTimeout(saveTimer);
       saveDraft(true);
     });
+    if (form.hasAttribute("data-draft-of")) putAside(store, key, form.getAttribute("data-draft-of"));
     if (form.getAttribute("data-draft") !== "fresh") saveDraft(false);  // shown with values: keep them
     var draft = form.getAttribute("data-draft") === "fresh" ? readDraft(store, key) : null;
     if (!draft || !draft.entries.length) return;
@@ -336,17 +391,22 @@
   document.addEventListener("input", function (e) {
     if (e.target && e.target.id === "personen-filter") filterPeople();
   });
-  // The filter is inside the report form: Enter there must not send the report.
+  // Enter in a field (or "send" on a phone's keyboard) must not send a half-filled report:
+  // only its button does.
   document.addEventListener("keydown", function (e) {
-    if (e.key === "Enter" && e.target && e.target.id === "personen-filter") e.preventDefault();
+    if (e.key === "Enter" && e.target && e.target.tagName === "INPUT" && e.target.closest("#bericht")) e.preventDefault();
   });
   document.addEventListener("change", function (e) {
     if (e.target && e.target.name === "person") countPeople();
+    var name = (e.target && e.target.name) || "";
+    if (name === "fahrzeug") syncEinweisung();
   });
   document.addEventListener("DOMContentLoaded", setupPeople);
   document.addEventListener("DOMContentLoaded", function () { markErrors(true); });
   document.addEventListener("htmx:afterSettle", function () { markErrors(false); announceProgress(); });
   document.addEventListener("htmx:afterSettle", setupPeople);
+  document.addEventListener("DOMContentLoaded", syncEinweisung);
+  document.addEventListener("htmx:afterSettle", syncEinweisung);
   document.addEventListener("input", saveSoon);
   document.addEventListener("change", saveSoon);
   document.addEventListener("htmx:afterSettle", function () { if (draftForm()) saveSoon(); });

@@ -2,6 +2,8 @@
 import re
 import time
 
+import pytest
+
 from .conftest import csrf_from, login
 from .fakes import REPORT_TOPICS
 
@@ -118,9 +120,17 @@ def test_form_is_only_entered_once(client, gateway):
     login(client)
     _, data = _form(client)
     assert send(client, data).status_code == 200
-    again = send(client, data)
-    assert again.status_code == 409 and "schon abgeschickt" in again.text
-    assert len(gateway.sessions[0].reports) == 1
+    # sent again (a lost answer, the back button): what became of it, not only "schon abgeschickt"
+    again = client.post("/dienstbericht", data=data)
+    assert (again.status_code, again.headers["location"]) == (303, "/dienstbericht/fortschritt")
+    assert "Bericht <strong>2026-42</strong>" in send(client, data).text
+    _, newer = _form(client)
+    assert send(client, newer).status_code == 200
+    # an older form than the last one: its outcome is not kept any more
+    old = send(client, data)
+    assert old.status_code == 409 and "schon abgeschickt" in old.text
+    assert f'data-draft-sent="{data["report_token"]}"' in old.text
+    assert len(gateway.sessions[0].reports) == 2
 
 
 def test_invalid_input_keeps_the_form(client, gateway):
@@ -271,8 +281,9 @@ def test_used_token_is_rejected_before_validation(client, gateway):
     _, data = _form(client)
     assert send(client, data).status_code == 200
     data["thema"] = "Gibt||es nicht"  # an old form, sent again with other input
-    resp = send(client, data)
-    assert resp.status_code == 409 and 'name="report_token"' not in resp.text
+    resp = client.post("/dienstbericht", data=data)
+    assert resp.status_code == 303 and resp.headers["location"] == "/dienstbericht/fortschritt"
+    assert len(gateway.sessions[0].reports) == 1
 
 
 def test_too_old_form_comes_back_instead_of_already_sent(client, gateway):
@@ -551,3 +562,150 @@ def test_unclear_outcome_marks_the_form_but_a_refused_one_does_not(client, gatew
     _, data = _form(client)
     resp = send(client, data)
     assert resp.status_code == 502 and MARK not in resp.text
+
+
+# --- review of 2026-12-25: the outcome of a report is seen before anything else -------------
+
+def _finished(client, gateway, outcome):
+    """A report that ended while its user was elsewhere; returns the form's data."""
+    login(client)
+    _, data = _form(client)
+    gateway.sessions[0].report_outcome = outcome
+    assert client.post("/dienstbericht", data=data).status_code == 303
+    for _ in range(300):
+        if "Ergebnis ansehen" in client.get("/").text:
+            return data
+        time.sleep(0.01)
+    raise AssertionError("no notice on the overview")
+
+
+@pytest.mark.parametrize(("outcome", "shown"), [
+    ("missing", "Bitte in feueron ergänzen"), ("ok", "2026-42"), ("not_saved", "nicht gespeichert"),
+    ("unavailable", "bevor du ihn noch einmal sendest")])
+def test_an_outcome_nobody_saw_comes_before_a_new_form(client, gateway, outcome, shown):
+    _finished(client, gateway, outcome)
+    page = client.get("/dienstbericht/neu")
+    assert (page.status_code, page.headers["location"]) == (303, "/dienstbericht/fortschritt")
+    assert shown in client.get("/dienstbericht/fortschritt").text
+    assert "Ergebnis ansehen" not in client.get("/").text  # seen now
+    assert client.get("/dienstbericht/neu").status_code == 200
+
+
+def test_missing_parts_wait_until_feueron_answers_again(client, gateway):
+    _finished(client, gateway, "missing")
+    gateway.sessions[0].mode = "unreachable"
+    assert "sobald feueron wieder antwortet" in client.get("/dienstbericht/fortschritt").text
+    gateway.sessions[0].mode = "ok"
+    assert client.get("/dienstbericht/neu").status_code == 303  # the parts were not shown yet
+    assert "<li>Abschluss</li>" in client.get("/dienstbericht/fortschritt").text
+    assert client.get("/dienstbericht/neu").status_code == 200
+
+
+def test_a_refused_report_comes_back_once_feueron_answers_again(client, gateway):
+    _finished(client, gateway, "not_saved")
+    gateway.sessions[0].options_unavailable = True
+    assert "nicht gespeichert" in client.get("/dienstbericht/fortschritt").text
+    gateway.sessions[0].options_unavailable = False
+    assert client.get("/dienstbericht/neu").status_code == 303
+    assert 'name="report_token"' in client.get("/dienstbericht/fortschritt").text
+
+
+def test_another_form_does_not_replace_an_unseen_outcome(client, gateway):
+    login(client)
+    _, other = _form(client)  # open in a second tab
+    _, data = _form(client)
+    gateway.sessions[0].report_outcome = "missing"
+    client.post("/dienstbericht", data=data)
+    for _ in range(300):
+        if "Ergebnis ansehen" in client.get("/").text:
+            break
+        time.sleep(0.01)
+    other["kurzbericht"] = "Zweiter Bericht"
+    resp = client.post("/dienstbericht", data=other)
+    assert resp.status_code == 409 and "Zweiter Bericht" in resp.text
+    assert "noch nicht gesendet" in resp.text and 'href="/dienstbericht/fortschritt">Ergebnis ansehen' in resp.text
+    assert len(gateway.sessions[0].reports) == 1
+    assert "<li>Personen</li>" in client.get("/dienstbericht/fortschritt").text
+    gateway.sessions[0].report_outcome = "ok"
+    assert "2026-42" in send(client, other).text  # the same form, its token still good
+    assert len(gateway.sessions[0].reports) == 2
+
+
+@pytest.mark.parametrize(("outcome", "shown"), [("not_saved", "nicht gespeichert"), ("missing", "<li>Personen</li>"),
+                                                ("unavailable", "bevor du ihn noch einmal sendest")])
+def test_a_form_sent_again_after_a_lost_answer_shows_what_became_of_it(client, gateway, outcome, shown):
+    data = _finished(client, gateway, outcome)
+    page = send(client, data)  # the browser sends the same form again
+    assert shown in page.text and "schon abgeschickt" not in page.text
+    assert ("data-draft-sent" in page.text) == (outcome == "missing")  # else the draft stays
+    assert len(gateway.sessions[0].reports) == 1
+
+
+def test_a_module_without_people_is_refused(client, gateway):
+    login(client)
+    _, data = _form(client)
+    resp = send(client, dict(data, modul_1="13", lerneinheit_1="PRAXIS"))
+    assert resp.status_code == 422 and "bei den Personen eingetragen" in resp.text
+    assert gateway.sessions[0].reports == []
+
+
+def test_the_overview_leads_to_a_report_being_entered(client, gateway):
+    login(client)
+    _, data = _form(client)
+    gateway.sessions[0].report_delay = True
+    client.post("/dienstbericht", data=data)
+    assert "Fortschritt ansehen" in client.get("/").text
+    client.portal.call(gateway.sessions[0].report_release.set)
+
+
+# --- second review (2026-12-26): the outcome survives the end of feueron's session ----------
+
+@pytest.mark.parametrize("path", ["/", "/personen/2", "/dienstbericht/fortschritt"])
+def test_an_unseen_outcome_is_shown_when_feuerons_session_has_ended(client, gateway, path):
+    data = _finished(client, gateway, "missing")
+    gateway.sessions[0].mode = "expired"
+    page = client.get(path)
+    assert page.status_code == 200
+    assert "2026-42" in page.text and "<li>Personen</li>" in page.text and "Neu anmelden" in page.text
+    assert f'data-draft-sent="{data["report_token"]}"' in page.text
+    assert gateway.sessions[0].closed  # the app session is over all the same
+    assert client.get("/").headers["location"].startswith("/login")
+
+
+def test_htmx_leads_to_the_unseen_outcome_as_a_whole_page(client, gateway):
+    _finished(client, gateway, "missing")
+    gateway.sessions[0].mode = "expired"
+    resp = client.get("/personen/suche?q=muster", headers={"HX-Request": "true"})
+    assert resp.headers["HX-Redirect"] == "/dienstbericht/fortschritt" and "2026-42" not in resp.text
+    assert "<li>Personen</li>" in client.get("/dienstbericht/fortschritt").text
+    assert gateway.sessions[0].closed
+
+
+@pytest.mark.parametrize("outcome", ["ok", "not_saved"])
+def test_an_outcome_seen_before_or_without_a_report_leads_to_the_login(client, gateway, outcome):
+    _finished(client, gateway, outcome)
+    if outcome == "ok":
+        assert "2026-42" in client.get("/dienstbericht/fortschritt").text  # seen
+    gateway.sessions[0].mode = "expired"
+    assert client.get("/").headers["location"].startswith("/login?grund=abgelaufen")
+    assert gateway.sessions[0].closed
+
+
+@pytest.mark.parametrize("headers", [{}, {"HX-Request": "true"}])
+def test_a_running_report_is_not_stopped_when_feuerons_session_has_ended(client, gateway, headers):
+    login(client)
+    _, data = _form(client)
+    session = gateway.sessions[0]
+    session.report_delay, session.report_outcome = True, "ended"
+    assert client.post("/dienstbericht", data=data).status_code == 303
+    session.mode = "expired"
+    resp = client.get("/personen/suche?q=muster", headers=headers)
+    assert resp.headers["HX-Redirect" if headers else "location"] == "/dienstbericht/fortschritt"
+    assert not session.closed and not session.report_cancelled
+    client.portal.call(session.report_release.set)
+    for _ in range(300):
+        page = client.get("/dienstbericht/fortschritt")
+        if "Bericht wird eingetragen" not in page.text:
+            break
+        time.sleep(0.01)
+    assert "2026-42" in page.text and "<li>Abschluss</li>" in page.text and session.closed

@@ -71,6 +71,9 @@ class TauglichkeitKind:
     #: Tätigkeit of the person's entry on the report's Atemschutz page, with the time under
     #: breathing apparatus; "" = no Atemschutz entry (no time)
     atemschutz: str = ""
+    #: the person picks one of the report's vehicles, written into the Tauglichkeit's
+    #: "Auflagen Stichwort" (owner, 2026-12-23)
+    vehicle: bool = False
 
 
 #: As the owner chose them (2026-12-15).
@@ -78,8 +81,10 @@ PERSON_TAUGLICHKEITEN = (
     TauglichkeitKind("AGT_UEBUNG", "AGT Übung", "25", AS_UEBUNG),  # Einsatzübung unter Atemschutz
     TauglichkeitKind("G26_3", "G26.3", "1761"),  # Eignungsuntersuchung von Atemschutzgeräteträgern
     TauglichkeitKind("AGT_STRECKE", "AGT Strecke", "42", AS_BELASTUNG),  # jährliche Belastungsübung
-    TauglichkeitKind("EINWEISUNGSFAHRT", "Einweisungsfahrt", "1035"),
+    TauglichkeitKind("EINWEISUNGSFAHRT", "Einweisungsfahrt", "1035", vehicle=True),
 )
+#: The Rolle value of the one with a vehicle.
+EINWEISUNG_ROLE = next(k.code for k in PERSON_TAUGLICHKEITEN if k.vehicle)
 
 
 @dataclass(frozen=True)
@@ -234,10 +239,12 @@ class PersonTauglichkeit:
     member: Member
     kind: TauglichkeitKind
     minutes: str = ""  # time under breathing apparatus, only with kind.atemschutz
+    vehicle: str = ""  # the vehicle's name, only with kind.vehicle
 
     @property
     def title(self) -> str:
-        return f"{self.kind.label} {self.member.name}"
+        on = f" ({self.vehicle})" if self.vehicle else ""
+        return f"{self.kind.label} {self.member.name}{on}"
 
 
 @dataclass(frozen=True)

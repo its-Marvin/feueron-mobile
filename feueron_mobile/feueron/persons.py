@@ -156,6 +156,12 @@ class FilterOptions:
     feuerwehren: tuple[tuple[str, str], ...] = ()  # (organisation id, label), below the login's
     dienststellungen: tuple[str, ...] = ()
     gruppen: tuple[str, ...] = ()
+    #: (organisation id, feueron's old unit code "fwk"), for the Feuerwehren that have one
+    fwks: tuple[tuple[str, str], ...] = ()
+
+    def fwk_of(self, feuerwehr: str) -> str:
+        """The unit code of one of the Feuerwehren (the old pages search by it), or ""."""
+        return next((code for oid, code in self.fwks if oid == feuerwehr), "")
 
     def validate(self, f: PersonFilter) -> PersonFilter:
         """Only values feueron offers: anything else is dropped (it would only find nobody)."""
@@ -178,6 +184,27 @@ def _names(items: Any, key: str | None = None) -> tuple[str, ...]:
         if value and len(value) <= FILTER_VALUE_MAX:
             out[value] = None
     return tuple(sorted(out, key=fold))
+
+
+_FWK = re.compile(r"^[A-Za-z0-9]{1,30}$")
+
+
+def _fwks(tree: Any) -> tuple[tuple[str, str], ...]:
+    """(organisation id, legacyFwk) of every organisation of the tree that has a plain code."""
+    out: list[tuple[str, str]] = []
+
+    def walk(node: dict) -> None:
+        for child in node.get("children") or []:
+            if not isinstance(child, dict):
+                continue
+            oid, code = _s(str(child.get("organisationId", ""))), _s(child.get("legacyFwk"))
+            if oid.isdigit() and len(oid) <= 12 and _FWK.match(code):
+                out.append((oid, code))
+            walk(child)
+
+    if isinstance(tree, dict):
+        walk(tree)
+    return tuple(out)
 
 
 def _feuerwehren(tree: Any, root_id: str) -> tuple[tuple[str, str], ...]:
@@ -208,6 +235,7 @@ def filter_options_from_json(abteilungen: Any, dienststellungen: Any, gruppen: A
         feuerwehren=_feuerwehren(tree, root_id),
         dienststellungen=_names(dienststellungen),
         gruppen=_names(gruppen),
+        fwks=_fwks(tree),
     )
 
 

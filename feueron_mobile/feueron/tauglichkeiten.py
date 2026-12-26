@@ -5,7 +5,8 @@ entry, history included, with the person's name ("Nachname, Vorname") but no per
 
     Pos.;Name;Bezeichnung;Von;Bis;Ort;Auflagen Stichwort
 
-"Pos." only numbers the rows. The rows are matched to the people of feueron's person list by
+"Pos." only numbers the rows. An Einweisungsfahrt names its vehicle in "Auflagen Stichwort"
+(owner, 2026-12-23): the Dienstbericht writes it there. The rows are matched to the people of feueron's person list by
 name; a name two people share can't be matched and is shown as unknown for both.
 """
 from __future__ import annotations
@@ -13,11 +14,14 @@ from __future__ import annotations
 import csv
 import datetime as dt
 import io
+import itertools
 import re
-from dataclasses import dataclass, field
+from collections.abc import Iterable
+from dataclasses import dataclass, field, replace
 
 from .persons import fold
-from .sections import SOON_DAYS
+from .sections import EINWEISUNGSFAHRT, ERSTE_HILFE_NAMES, valid_until, validity_state
+from .sections import FUEHRUNGSZEUGNIS as FUEHRUNGSZEUGNIS_NAME
 
 #: Only these Abteilungen are listed (owner): matched by name prefix ("Einsatzabteilung FF").
 TAUGLICHKEIT_ABTEILUNGEN = ("Einsatzabteilung",)
@@ -42,6 +46,16 @@ class Part:
     title: str  # full, for the legend and tooltips
     names: tuple[str, ...] = ()  # feueron's Bezeichnung, exact; the one valid longest counts
     parts: tuple[Part, ...] = ()
+    #: the entry with the latest "Von" counts, not the one valid longest
+    latest: bool = False
+    #: without a "Bis", valid this many years after "Von" (0: an empty "Bis" is unbefristet)
+    default_years: int = 0
+    #: valid once there is an entry, whatever its "Bis"
+    never_expires: bool = False
+    #: only entries with this "Auflagen Stichwort" (folded, see `name_key`); "" = any
+    auflagen: str = ""
+    #: the tooltip lists the entries found (their "Auflagen Stichwort" and "Von")
+    details: bool = False
 
 
 @dataclass(frozen=True)
@@ -73,12 +87,72 @@ AS_UEBUNG = Part("uebung", "Übung", "Übung oder Einsatz unter Atemschutz",
                   "Einsatz unter Atemschutz"))
 ATEMSCHUTZ = Part("atemschutz", "Atem\u00adschutz", "Atemschutz (alle vier Teile)",
                   parts=(AS_G26, AS_UNTERWEISUNG, AS_STRECKE, AS_UEBUNG))
+# Erste Hilfe under any of feueron's four names, the latest entry counts (owner, 2026-12-23).
+ERSTE_HILFE = Part("erste-hilfe", "Erste Hilfe", "Erste Hilfe", ERSTE_HILFE_NAMES, latest=True)
+#: A Führungszeugnis counts until its "Bis"; without one 3 years after "Von" (owner, 2026-12-23).
+#: The length is configured (FM_FUEHRUNGSZEUGNIS_JAHRE, see `with_fuehrungszeugnis_years`).
+FUEHRUNGSZEUGNIS_YEARS = 3
+FUEHRUNGSZEUGNIS = Part("fuehrungszeugnis", "Führungs\u00adzeugnis", "Führungszeugnis",
+                        (FUEHRUNGSZEUGNIS_NAME,), default_years=FUEHRUNGSZEUGNIS_YEARS)
+#: The Einweisungen view's first column: any Einweisungsfahrt, whatever its "Auflagen Stichwort"
+#: says, even nothing or a name that is no vehicle of the list (owner, 2026-12-23).
+EINWEISUNG_ALLE = Part("fzg-alle", "Allgemein", "Einweisungsfahrt (jedes Fahrzeug)", (EINWEISUNGSFAHRT,),
+                       never_expires=True, details=True)
+#: Vehicles whose name contains one of these get no column (owner): private cars, trailers,
+#: buildings ("haus").
+EINWEISUNG_EXCLUDED = ("privat", "anhänger", "haus")
+#: feueron's "Auflagen Stichwort" holds at most this many characters (maxlength, 2026-12-23).
+AUFLAGEN_MAX = 80
+#: The view of the Einweisungsfahrten: its parts are the vehicles, see `einweisungen_view`.
+EINWEISUNGEN = "einweisungen"
 
 VIEWS = (
-    View("uebersicht", "Übersicht", (UVV, SONDERRECHTE, MOTORSAEGE, ATEMSCHUTZ)),
+    View("uebersicht", "Übersicht", (UVV, SONDERRECHTE, MOTORSAEGE, ATEMSCHUTZ, ERSTE_HILFE,
+                                     FUEHRUNGSZEUGNIS)),
     View("atemschutz", "Atemschutz", ATEMSCHUTZ.parts, gruppe=ATEMSCHUTZ_GRUPPE),
+    View(EINWEISUNGEN, "Einweisungen", ()),
 )
 VIEW_BY_KEY = {v.key: v for v in VIEWS}
+_VEHICLE_KEY = re.compile(r"^fzg-(?:\d{1,12}|alle)$")
+
+
+def with_fuehrungszeugnis_years(view: View, years: int) -> View:
+    """The view with the configured length of a Führungszeugnis without "Bis"."""
+    if years == FUEHRUNGSZEUGNIS_YEARS or FUEHRUNGSZEUGNIS not in view.parts:
+        return view
+    parts = tuple(replace(p, default_years=years) if p is FUEHRUNGSZEUGNIS else p for p in view.parts)
+    return replace(view, parts=parts)
+
+
+def vehicle_auflagen(label: str) -> str:
+    """What an Einweisungsfahrt carries in "Auflagen Stichwort" for a vehicle: its name, as
+    feueron's vehicle list shows it, cut to the field's length."""
+    return _SPACES.sub(" ", label).strip()[:AUFLAGEN_MAX].strip()
+
+
+def einweisung_vehicle(label: str) -> bool:
+    """Whether a vehicle gets an Einweisungsfahrt (column and choice): see EINWEISUNG_EXCLUDED."""
+    folded = label.casefold()
+    return not any(word in folded for word in EINWEISUNG_EXCLUDED)
+
+
+def is_vehicle_key(key: str) -> bool:
+    return bool(_VEHICLE_KEY.match(key))
+
+
+def einweisungen_view(vehicles: Iterable[tuple[str, str]]) -> View:
+    """The Einweisungen view: the general column, then one per vehicle (id, name), in the given
+    order. Only the general column: feueron gave no vehicle to show."""
+    parts: list[Part] = [EINWEISUNG_ALLE]
+    seen: set[str] = set()
+    for vid, label in vehicles:
+        name = vehicle_auflagen(label)
+        if not vid.isdigit() or len(vid) > 12 or not name or vid in seen or not einweisung_vehicle(name):
+            continue
+        seen.add(vid)
+        parts.append(Part(f"fzg-{vid}", name, f"Einweisungsfahrt {name}", (EINWEISUNGSFAHRT,),
+                          never_expires=True, auflagen=name_key(name), details=True))
+    return View(EINWEISUNGEN, VIEW_BY_KEY[EINWEISUNGEN].title, tuple(parts))
 
 
 @dataclass(frozen=True)
@@ -86,6 +160,7 @@ class Entry:
     title: str
     start: dt.date | None
     end: dt.date | None  # None: no end date (unbefristet)
+    auflagen: str = ""  # "Auflagen Stichwort" (an Einweisungsfahrt's vehicle)
 
 
 @dataclass(frozen=True)
@@ -110,6 +185,7 @@ class Status:
     state: str  # "ok" | "soon" | "expired" | "none" | "unknown"
     until: dt.date | None = None  # None with "ok": unbefristet
     parts: tuple[tuple[Part, Status], ...] = ()  # a combination's parts
+    entries: tuple[Entry, ...] = ()  # with `Part.details`: the entries found, newest first
 
     @property
     def partial(self) -> bool:
@@ -154,19 +230,21 @@ def _decode(data: bytes) -> str:
 
 def entries_from_csv(data: bytes) -> tuple[dict[str, tuple[Entry, ...]], dict[str, str]]:
     """The report's rows by folded person name. ValueError when it is not the expected report."""
-    reader = csv.reader(io.StringIO(_decode(data)), delimiter=";")
-    header = [h.strip() for h in next(reader, [])]
+    try:  # a stray quote or line break: csv.Error is no ValueError
+        rows = list(itertools.islice(csv.reader(io.StringIO(_decode(data)), delimiter=";"), MAX_ROWS + 1))
+    except csv.Error:
+        raise ValueError("unreadable report") from None
+    header = [h.strip() for h in rows[0]] if rows else []
     try:
         i_name, i_title, i_from, i_to = (header.index(h) for h in ("Name", "Bezeichnung", "Von", "Bis"))
     except ValueError:
         raise ValueError("unexpected report columns") from None
+    i_auflagen = header.index("Auflagen Stichwort") if "Auflagen Stichwort" in header else -1
     width = max(i_name, i_title, i_from, i_to) + 1
     found: dict[str, list[Entry]] = {}
     names: dict[str, str] = {}
     dated = unreadable = 0  # date fields with a value; of these, ones that aren't dd.mm.yyyy
-    for n, row in enumerate(reader):
-        if n >= MAX_ROWS:
-            break
+    for row in rows[1:]:
         if len(row) < width:
             continue
         name, title = _SPACES.sub(" ", row[i_name]).strip(), _SPACES.sub(" ", row[i_title]).strip()
@@ -183,7 +261,8 @@ def entries_from_csv(data: bytes) -> tuple[dict[str, tuple[Entry, ...]], dict[st
             continue
         key = name_key(name)
         names.setdefault(key, name)
-        found.setdefault(key, []).append(Entry(title, start, end))
+        auflagen = row[i_auflagen] if 0 <= i_auflagen < len(row) else ""
+        found.setdefault(key, []).append(Entry(title, start, end, _SPACES.sub(" ", auflagen).strip()))
     if unreadable and unreadable * 2 >= dated:  # mostly unreadable: feueron changed the format
         raise ValueError("unexpected date format")
     return {k: tuple(v) for k, v in found.items()}, names
@@ -202,21 +281,17 @@ def person_from_json(item: object) -> Person | None:
 
 
 def persons_from_json(lists: list[object]) -> tuple[Person, ...]:
+    """The people of feueron's lists. ValueError when an answer is no list: with people missing,
+    two of the same name could be taken for one."""
     seen: dict[str, Person] = {}
     for items in lists:
-        for item in items if isinstance(items, list) else []:
+        if not isinstance(items, list):
+            raise ValueError("unexpected person list")
+        for item in items:
             p = person_from_json(item)
             if p and p.id not in seen:
                 seen[p.id] = p
     return tuple(sorted(seen.values(), key=lambda p: (p.key, p.id)))
-
-
-def _state(until: dt.date | None, today: dt.date) -> str:
-    if until is None:
-        return "ok"
-    if until < today:
-        return "expired"
-    return "soon" if (until - today).days <= SOON_DAYS else "ok"
 
 
 def status_of(part: Part, entries: tuple[Entry, ...], today: dt.date) -> Status:
@@ -226,20 +301,17 @@ def status_of(part: Part, entries: tuple[Entry, ...], today: dt.date) -> Status:
         worst = min((s.state for _, s in subs), key=order.index)
         ends = [s.until for _, s in subs if s.state != "none" and s.until is not None]
         return Status(worst, min(ends) if ends and worst != "none" else None, subs)
-    best: dt.date | None = None
-    open_ended = False
-    for e in entries:
-        if e.title not in part.names or (e.start and e.start > today):
-            continue  # another kind, or not valid yet
-        if e.end is None:
-            open_ended = True
-        elif best is None or e.end > best:
-            best = e.end
-    if open_ended:
-        return Status("ok")
-    if best is None:
+    found = [e for e in entries
+             if e.title in part.names and not (e.start and e.start > today)  # not valid yet
+             and (not part.auflagen or name_key(e.auflagen) == part.auflagen)]
+    until = valid_until(((e.start, e.end) for e in found), today, latest=part.latest,
+                        never_expires=part.never_expires, default_years=part.default_years)
+    if until is None:
         return Status("none")
-    return Status(_state(best, today), best)
+    shown = tuple(sorted(found, key=lambda e: e.start or dt.date.min, reverse=True)) if part.details else ()
+    if until == dt.date.max:  # unbefristet
+        return Status("ok", entries=shown)
+    return Status(validity_state(until, today), until, entries=shown)
 
 
 def _unknown(part: Part) -> Status:

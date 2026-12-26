@@ -1,6 +1,8 @@
 """The Tauglichkeiten page: Übersicht and Atemschutz of the Einsatzabteilung."""
 import pytest
 
+from feueron_mobile.config import Settings
+
 from .conftest import login
 
 HX = {"HX-Request": "true"}
@@ -30,9 +32,10 @@ def test_the_overview_table(client, gateway):
     assert "4 Personen" in r.text
     assert 'title="Sonder- und Wegerechte">' in r.text and '>Sonder­rechte</a>' in r.text
     assert '<a href="/personen/1">Max Mustermann</a>' in r.text
-    assert "<th scope=\"row\">Fritz Extern</th>" in r.text  # only in the report: no link
+    assert '<th scope="row" role="rowheader">Fritz Extern</th>' in r.text  # only in the report: no link
     row = r.text.split("Max Mustermann")[1].split("</tr>")[0]
-    assert [s.split('"')[0] for s in row.split('class="tg tg-')[1:]] == ["ok", "soon", "expired", "ok"]
+    assert [s.split('"')[0] for s in row.split('class="tg tg-')[1:]] == [
+        "ok", "soon", "expired", "ok", "none", "none"]
     assert "läuft ab am" in row and "abgelaufen am" in row and "gültig bis" in row
     assert "Belastungsübung (Strecke): gültig bis" in row  # Atemschutz lists its parts
     assert gateway.sessions[-1].tauglichkeit_calls == [""]
@@ -163,3 +166,109 @@ def test_an_ended_session_ends_the_app_session(client, gateway):
 def test_without_login(client):
     r = client.get("/tauglichkeiten", follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"] == "/login?weiter=%2Ftauglichkeiten"
+
+
+# --- Einweisungen: one column per vehicle ----------------------------------------------------
+
+def test_einweisungen_have_one_column_per_vehicle_of_the_ortsfeuerwehr(client, gateway):
+    login(client)
+    r = client.get("/tauglichkeiten/tabelle", params={"ansicht": "einweisungen", "feuerwehr": "11"},
+                   headers=HX)
+    assert r.headers["HX-Replace-Url"] == "/tauglichkeiten?ansicht=einweisungen&feuerwehr=11"
+    assert ">MD_HLF - 14-44-1</a>" in r.text and ">MD_MTW - 14-17-1</a>" in r.text
+    assert ">Privatfahrzeug<" not in r.text and "Anhänger Verkehrssicherung" not in r.text
+    assert "Feuerwehrhaus" not in r.text
+    assert "tg-vertical" in r.text and "Eine Einweisungsfahrt gilt unbefristet" in r.text
+    row = r.text.split("Hans Ohnefurcht")[1].split("</tr>")[0]
+    assert [s.split('"')[0] for s in row.split('class="tg tg-')[1:]] == ["ok", "ok", "none"]
+    assert "Einweisungsfahrt MD_HLF - 14-44-1</strong>: unbefristet" in row
+    # Allgemein: any Einweisungsfahrt, its tooltip lists what is entered, newest first
+    assert ">Allgemein</a>" in r.text
+    general = row.split("Einweisungsfahrt (jedes Fahrzeug)</strong>")[1].split('role="tooltip"')[0]
+    assert general.index("ohne Fahrzeug, seit") < general.index("MD_HLF - 14-44-1, seit")
+    erika = r.text.split("Erika Musterfrau")[1].split("</tr>")[0]
+    assert [s.split('"')[0] for s in erika.split('class="tg tg-')[1:]] == ["ok", "none", "none"]
+    assert "Altes LF 8, seit" in erika
+    s = gateway.sessions[-1]
+    assert s.vehicle_calls == ["11"] and s.tauglichkeit_calls == ["11"]
+
+
+def test_einweisungen_sort_by_a_vehicle(client):
+    login(client)
+    r = client.get("/tauglichkeiten/tabelle", headers=HX,
+                   params={"ansicht": "einweisungen", "feuerwehr": "11", "sort": "fzg-501", "richtung": "ab"})
+    assert r.headers["HX-Replace-Url"] == "/tauglichkeiten?ansicht=einweisungen&feuerwehr=11&sort=fzg-501&richtung=ab"
+    names = [n for n in ("Hans Ohnefurcht", "Max Mustermann") if n in r.text]
+    assert r.text.index("Hans Ohnefurcht") < r.text.index("Max Mustermann") and len(names) == 2
+    assert 'aria-sort="descending"' in r.text
+    # a sort key of another view, or no vehicle key at all, sorts by name
+    r = client.get("/tauglichkeiten/tabelle", headers=HX,
+                   params={"ansicht": "einweisungen", "feuerwehr": "11", "sort": "uvv"})
+    assert r.headers["HX-Replace-Url"] == "/tauglichkeiten?ansicht=einweisungen&feuerwehr=11"
+
+
+def test_einweisungen_of_a_samtgemeinde_need_an_ortsfeuerwehr(client, gateway):
+    login(client)
+    r = client.get("/tauglichkeiten/tabelle", params={"ansicht": "einweisungen"}, headers=HX)
+    assert "Wähle eine Ortsfeuerwehr" in r.text and "<table" not in r.text
+    s = gateway.sessions[-1]
+    assert s.vehicle_calls == [] and s.tauglichkeit_calls == []  # nothing loaded for it
+
+
+def test_einweisungen_of_a_login_without_ortsfeuerwehren_use_its_own_vehicles(client, gateway):
+    from feueron_mobile.feueron.persons import FilterOptions
+    login(client)
+    gateway.sessions[-1].filter_options = FilterOptions(abteilungen=("Einsatzabteilung",))
+    r = client.get("/tauglichkeiten/tabelle", params={"ansicht": "einweisungen"}, headers=HX)
+    assert ">MD_HLF - 14-44-1</a>" in r.text and "Hans Ohnefurcht" in r.text
+    assert gateway.sessions[-1].vehicle_calls == [""]
+
+
+@pytest.mark.parametrize(("mode", "text", "retry"), [
+    ("notfound", "keine Fahrzeugliste", False),
+    ("denied", "Fahrzeuge in feueron nicht abrufen", False),
+    ("unavailable", "nicht erreichbar", True),
+])
+def test_einweisungen_when_the_vehicles_dont_load(client, gateway, mode, text, retry):
+    login(client)
+    gateway.sessions[-1].vehicles_mode = mode
+    r = client.get("/tauglichkeiten/tabelle", params={"ansicht": "einweisungen", "feuerwehr": "11"},
+                   headers=HX)
+    assert text in r.text and "<table" not in r.text
+    assert ("Erneut versuchen" in r.text) == retry
+    assert gateway.sessions[-1].tauglichkeit_calls == []
+
+
+def test_einweisungen_of_a_feuerwehr_without_vehicles(client):
+    login(client)
+    r = client.get("/tauglichkeiten/tabelle", params={"ansicht": "einweisungen", "feuerwehr": "12"},
+                   headers=HX)
+    assert "keine Fahrzeuge" in r.text and "<table" not in r.text
+
+
+def test_the_overview_has_erste_hilfe_and_fuehrungszeugnis(client):
+    login(client)
+    r = client.get("/tauglichkeiten/tabelle", headers=HX)
+    assert ">Erste Hilfe</a>" in r.text and ">Führungs­zeugnis</a>" in r.text
+    assert "ist keins eingetragen, 3 Jahre ab" in r.text
+    row = r.text.split("Hans Ohnefurcht")[1].split("</tr>")[0]
+    assert "Führungszeugnis</strong>: abgelaufen am" in row
+
+
+@pytest.mark.parametrize("settings", [Settings(feueron_organisation="Musterstadt, FF", max_sessions=3,
+                                               fuehrungszeugnis_years=5)])
+def test_the_length_of_a_fuehrungszeugnis_without_bis_is_configured(client):
+    login(client)
+    r = client.get("/tauglichkeiten/tabelle", headers=HX)
+    assert "ist keins eingetragen, 5 Jahre ab" in r.text
+    row = r.text.split("Hans Ohnefurcht")[1].split("</tr>")[0]
+    assert "Führungszeugnis</strong>: gültig bis" in row  # 1200 days old: within 5 years
+
+
+def test_the_table_ends_with_feuerons_session_without_a_request_of_its_own(client, gateway):
+    login(client)
+    session = gateway.sessions[-1]
+    session.cached_choices, session.mode = True, "expired"
+    # no Ortsfeuerwehr chosen: nothing is loaded for the Einweisungen
+    resp = client.get("/tauglichkeiten/tabelle?ansicht=einweisungen", headers={"HX-Request": "true"})
+    assert resp.status_code == 401 and "grund=abgelaufen" in resp.headers["HX-Redirect"]

@@ -1,5 +1,7 @@
 import datetime as dt
 
+import pytest
+
 from feueron_mobile.feueron.sections import (
     SECTIONS,
     SectionDef,
@@ -107,14 +109,14 @@ def test_tauglichkeiten_summary_and_noise_suppression():
     ]
     sec = section_from_json(TAUGLICHKEITEN, data, TODAY)
     assert [(v.title, v.state) for v in sec.summary] == [
-        ("G26.3 - Atemschutz", "expired"), ("Unterweisung Atemschutz", "soon"), ("Belastungsübung", "ok")]
+        ("Belastungsübung", "unmet"), ("G26.3 - Atemschutz", "expired"), ("Unterweisung Atemschutz", "soon")]
     unterweisung = next(e for e in sec.entries if e.title == "Unterweisung Atemschutz")
     assert unterweisung.facts == (("Dauer", "1 h 30 min"),)  # Tätigkeit == title is dropped
     g26 = next(e for e in sec.entries if e.title.startswith("G26") and e.active is False and e.end.year == 2026)
     assert ("Voraussetzungen", "Erfuellt") not in g26.facts
     bel = next(e for e in sec.entries if e.title == "Belastungsübung")
     assert ("Voraussetzungen", "Nicht erfuellt") in bel.facts
-    assert len(sec.current) == 2 and len(sec.past) == 2
+    assert len(sec.current) == 1 and len(sec.past) == 3  # "nicht erfüllt" is not valid
 
 
 def test_format_minutes():
@@ -178,3 +180,87 @@ def test_future_start_is_upcoming_not_current():
     assert len(sec.current) == 1 and len(sec.past) == 1  # end-only record counts as current
     rank = section_from_json(DIENSTGRADE, [{"id": "1", "bezeichnung": "HFM", "von": "2027-03-01"}], TODAY)
     assert rank.current == () and rank.past == () and len(rank.upcoming) == 1
+
+
+def test_summary_counts_einweisungsfahrten_per_vehicle_and_the_fuehrungszeugnis_by_bis():
+    data = [
+        {"bezeichnung": "Einweisungsfahrt", "von": "2024-01-01", "bis": None, "auflagen": "MD_HLF - 14-44-1"},
+        {"bezeichnung": "Einweisungsfahrt", "von": "2025-01-01", "bis": None, "auflagen": "MD_MTW - 14-17-1"},
+        {"bezeichnung": "Einweisungsfahrt", "von": "2025-02-01", "bis": None},  # no vehicle named
+        {"bezeichnung": "Führungszeugnis", "von": "2022-06-01", "bis": None},  # no Bis: 3 years
+        {"bezeichnung": "Führungszeugnis", "bis": "2023-01-01"},  # Bis counts, even without Von
+        {"bezeichnung": "Führungszeugnis"},  # neither: never valid
+    ]
+    sec = section_from_json(TAUGLICHKEITEN, data, TODAY)
+    summary = {v.title: (v.state, v.until) for v in sec.summary}
+    assert summary == {
+        "Einweisungsfahrt – MD_HLF - 14-44-1": ("ok", None),
+        "Einweisungsfahrt – MD_MTW - 14-17-1": ("ok", None),
+        "Einweisungsfahrt": ("ok", None),
+        "Führungszeugnis": ("expired", dt.date(2025, 6, 1)),
+    }
+    assert len(sec.entries) == 6  # the history keeps every entry
+    data[3] = {"bezeichnung": "Führungszeugnis", "von": "2022-06-01", "bis": "2030-01-01"}
+    summary = {v.title: v.until for v in section_from_json(TAUGLICHKEITEN, data, TODAY).summary}
+    assert summary["Führungszeugnis"] == dt.date(2030, 1, 1)  # a Bis is taken as it is
+
+
+def test_the_length_of_a_fuehrungszeugnis_without_bis_is_configured():
+    from feueron_mobile.feueron.sections import SECTIONS, with_fuehrungszeugnis_years
+    data = [{"bezeichnung": "Führungszeugnis", "von": "2022-06-01", "bis": None}]
+    five = with_fuehrungszeugnis_years(TAUGLICHKEITEN, 5)
+    assert five.summary_default_years == {"Führungszeugnis": 5}
+    assert TAUGLICHKEITEN.summary_default_years == {"Führungszeugnis": 3}  # unchanged
+    summary = {v.title: (v.state, v.until) for v in section_from_json(five, data, TODAY).summary}
+    assert summary == {"Führungszeugnis": ("ok", dt.date(2027, 6, 1))}
+    other = next(d for d in SECTIONS if d is not TAUGLICHKEITEN)
+    assert with_fuehrungszeugnis_years(other, 5) is other
+
+
+@pytest.mark.parametrize("bis", ["31.12.2020", "2020-13-45", "abgelaufen", 20201231, "0000-00-00"])
+def test_an_unreadable_date_never_counts_as_valid(bis):
+    sec = section_from_json(TAUGLICHKEITEN, [
+        {"id": "1", "bezeichnung": "G26.3 - Atemschutz", "von": "2023-05-01", "bis": bis}], TODAY)
+    assert sec.summary == () and sec.current == ()  # not "unbefristet"
+    [entry] = sec.entries
+    assert ("Bis (nicht lesbar)", str(bis)) in entry.facts  # but nothing is hidden
+    sec = section_from_json(TAUGLICHKEITEN, [
+        {"id": "1", "bezeichnung": "G25", "von": "bald", "bis": "2030-01-01"}], TODAY)
+    assert sec.summary == ()
+
+
+def test_requirements_not_met_until_a_later_entry_counts():
+    failed = {"id": "1", "bezeichnung": "Belastungsübung", "von": "2026-11-01", "bis": "2027-11-01",
+              "voraussetzungenStatus": "NICHT_ERFUELLT"}
+
+    def summary(*data):
+        return [(v.title, v.state) for v in section_from_json(TAUGLICHKEITEN, list(data), TODAY).summary]
+    before = {"id": "2", "bezeichnung": "Belastungsübung", "von": "2026-01-01", "bis": "2027-06-01"}
+    after = {"id": "3", "bezeichnung": "Belastungsübung", "von": "2026-12-01", "bis": "2027-12-01"}
+    assert summary(failed) == [("Belastungsübung", "unmet")]
+    assert summary(failed, before) == [("Belastungsübung", "unmet"), ("Belastungsübung", "ok")]
+    assert summary(failed, after) == [("Belastungsübung", "ok")]
+    assert summary(dict(failed, bis="2024-01-01")) == []  # long ago
+
+
+@pytest.mark.parametrize(("entries", "state"), [
+    # Erste Hilfe: the newest entry under any of the four names, not the one valid longest
+    ([("Erste Hilfe", "2010-01-01", ""), ("Fortbildung Erste Hilfe", "2023-01-01", "2025-01-01")], "expired"),
+    ([("Erste Hilfe", "2010-01-01", "2012-01-01"), ("Ausbildung in Erster Hilfe", "2026-01-01", "")], "ok"),
+    # an Einweisungsfahrt never expires, whatever its "Bis"
+    ([("Einweisungsfahrt", "2020-01-01", "2021-01-01")], "ok"),
+    ([("Führungszeugnis", "2022-06-01", "")], "expired"),
+    ([("Führungszeugnis", "2025-01-01", "")], "ok"),
+])
+def test_person_page_and_tauglichkeiten_page_agree(entries, state):
+    from feueron_mobile.feueron import tauglichkeiten as tg
+    data = [{"id": str(i), "bezeichnung": name, "von": von, "bis": bis or None}
+            for i, (name, von, bis) in enumerate(entries)]
+    [shown] = section_from_json(TAUGLICHKEITEN, data, TODAY).summary
+    parts = {p.title: p for p in (tg.ERSTE_HILFE, tg.FUEHRUNGSZEUGNIS, tg.EINWEISUNG_ALLE)}
+    title = "Erste Hilfe" if "Hilfe" in entries[0][0] else entries[0][0]
+    part = parts.get(title) or tg.EINWEISUNG_ALLE
+    day = dt.date.fromisoformat
+    rows = [tg.Entry(name, day(von), day(bis) if bis else None) for name, von, bis in entries]
+    assert shown.title == title and shown.state == state
+    assert (tg.status_of(part, rows, TODAY).state, tg.status_of(part, rows, TODAY).until) == (state, shown.until)

@@ -18,6 +18,15 @@ class FeueronUnavailable(FeueronError):
     """feueron did not answer in time or returned something unexpected."""
 
 
+class FeueronBusy(FeueronUnavailable):
+    """A report is being entered from this session: its page in feueron is taken for minutes."""
+
+
+class LoginIncomplete(FeueronError):
+    """feueron took the credentials but did not finish the login: it shows a page of its own
+    first (owner, 2026-12-25: with an expired password one to change it)."""
+
+
 class NotFound(FeueronError):
     """The requested record does not exist (or is not visible to this user)."""
 

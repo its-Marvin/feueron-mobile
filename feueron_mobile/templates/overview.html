@@ -3,6 +3,11 @@
 {% block content %}
 <h1 class="page-title">Übersicht</h1>
 <p class="muted">Angemeldet als <strong>{{ session.username }}</strong>.</p>
+{% if job and not job.finished %}
+<p class="alert" role="status">Dein Dienstbericht wird gerade eingetragen. <a href="/dienstbericht/fortschritt">Fortschritt ansehen</a></p>
+{% elif job and not job.seen %}
+<p class="alert alert-error" role="status">Das Ergebnis deines letzten Dienstberichts hast du noch nicht gesehen. <a href="/dienstbericht/fortschritt">Ergebnis ansehen</a></p>
+{% endif %}
 <ul class="list features">
   <li><a class="list-item" href="/personen">
     <span class="action-icon" aria-hidden="true">
@@ -20,7 +25,7 @@
     </span>
     <span class="list-text">
       <strong>Tauglichkeiten</strong>
-      <small>Wer in der Einsatzabteilung was darf: UVV, Sonderrechte, Motorsäge, Atemschutz</small>
+      <small>Wer in der Einsatzabteilung was darf: UVV, Atemschutz, Erste Hilfe, Einweisungen …</small>
     </span>
     <span class="chevron" aria-hidden="true">›</span>
   </a></li>
@@ -31,6 +36,16 @@
     <span class="list-text">
       <strong>Dienstbericht</strong>
       <small>Neuen Dienstbericht anlegen, mit Personen, Ausbildung und Tauglichkeiten</small>
+    </span>
+    <span class="chevron" aria-hidden="true">›</span>
+  </a></li>
+  <li><a class="list-item" href="/dienstberichte">
+    <span class="action-icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M4 4h16v3H4zm0 6.5h16v3H4zM4 17h16v3H4z"/></svg>
+    </span>
+    <span class="list-text">
+      <strong>Berichte</strong>
+      <small>Dienstberichte suchen und lesen</small>
     </span>
     <span class="chevron" aria-hidden="true">›</span>
   </a></li>

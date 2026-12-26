@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "macros/report.html" import err, topic_field, persons_section, training_section, vehicle_row, fire_vehicle_panels %}
+{% from "macros/report.html" import err, topic_field, persons_section, training_section, vehicle_row, fire_vehicle_panels with context %}
 {% block scripts %}<script src="{{ static_url('js/report.js') }}" defer></script>{% endblock %}
 {% block title %}Dienstbericht – feueron mobil{% endblock %}
 {% block content %}
@@ -9,7 +9,8 @@
 {% if error %}<p class="alert alert-error" role="alert">{{ error }}</p>{% endif %}
 <p class="alert alert-error" role="alert">{{ notice }}</p>
 {% else %}
-{% if error %}<p class="alert alert-error" role="alert">{{ error }}</p>
+{% if error %}<p class="alert alert-error" role="alert">{{ error }}
+  {% if outcome_link %}<a href="/dienstbericht/fortschritt">Ergebnis ansehen</a>{% endif %}</p>
 {% elif errors %}<p class="alert alert-error" role="alert">Bitte die markierten Angaben prüfen.</p>{% endif %}
 
 {% if sent_token %}<div data-draft-sent="{{ sent_token }}" hidden></div>{% endif %}{# entered last: its draft goes #}
@@ -20,7 +21,8 @@
 </div>
 {% endif %}
 <form method="post" action="/dienstbericht" class="report stack" id="bericht" data-busy="Wird gesendet …"
-      data-draft-owner="{{ draft_owner }}" data-draft="{{ 'restored' if restored else ('fresh' if fresh else '') }}">
+      data-draft-owner="{{ draft_owner }}" data-draft="{{ 'restored' if restored else ('fresh' if fresh else '') }}"
+      {%- if draft_of %} data-draft-of="{{ draft_of }}"{% endif %}>
   <input type="hidden" name="csrf_token" value="{{ session.csrf_token }}">
   <input type="hidden" name="report_token" value="{{ report_token }}">
   {% if values.get("entwurf_gesendet") == "1" %}<input type="hidden" name="entwurf_gesendet" value="1">{% endif %}{# maybe in feueron already #}

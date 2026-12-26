@@ -152,8 +152,9 @@ Requirements from the owner: **no Java**, tests and README required. Security is
 
 ## Decisions (2026-12-18, top bar)
 
-- The top bar links Personen, Tauglichkeiten, Dienstbericht. Below 44rem they and Abmelden go behind a menu
+- The top bar links Personen, Tauglichkeiten, Dienstbericht (and since v1.4.0 Berichte). Below 52rem they and Abmelden go behind a menu
   button (a `<details>`, works without JS; `static/js/menu.js` only closes it on a tap outside or Esc).
+- The username is shown in the Abmelden button (wide) and above it in the menu (owner, 2026-12-25).
 
 ## Decisions (2026-12-21, dependency updates)
 
@@ -203,11 +204,52 @@ Requirements from the owner: **no Java**, tests and README required. Security is
   with more than 20 units below it is known, and logins above a Samtgemeinde are out of scope; feueron takes
   an Ortsfeuerwehr's vehicles on a Samtgemeinde report, as its people.
 
+## Decisions (2026-12-23, roadmap)
+
+- Dropped from the roadmap (owner): person reports (no use on mobile) and the Dienstbericht roles
+  Fahrzeugführer and Maschinist (not used in Dienstberichte).
+
+## Decisions (2026-12-23, v1.4.0)
+
+- Version 1.4.0: Einweisungsfahrten per vehicle (Dienstbericht and person page), a list of Dienstberichte
+  to read, and more columns on the Tauglichkeiten page (owner).
+- Dienstbericht: a person with the role Einweisungsfahrt picks one of the vehicles ticked in the report.
+- Tauglichkeiten page: the Übersicht also gets Erste-Hilfe and Führungszeugnis; a third view "Einweisungen"
+  has one column per vehicle, leaving out vehicles whose name contains "privat", "Anhänger" or "haus"
+  (the last added by the owner, 2026-12-25). The same vehicles are not offered for an Einweisungsfahrt in the Dienstbericht.
+- The table head stays visible on long lists in every view (owner, 2026-12-25): it sticks
+  below the top bar while the whole page scrolls. The table must never scroll up and down in a box of its own.
+  The legend is always in view, at the bottom of the screen or right below a short table. The help text is
+  behind a question mark in the filter card.
+- An Einweisungsfahrt never expires. A Führungszeugnis counts until its "Bis"; without one, 3 years after
+  "Von" (corrected by the owner the same day; the length is configurable, `FM_FUEHRUNGSZEUGNIS_JAHRE`,
+  default 3). The Einweisungen view's first column "Allgemein" is green for
+  any Einweisungsfahrt, with or without a known vehicle; its tooltip lists the entries (Auflagen, Von).
+- A login that may read Dienstberichte but no Einsatzberichte can use the list too: it never gets feueron's
+  general search, only the Dienstbuch's (checked by the owner, 2026-12-25).
+- Dienstberichte list: every report feueron lists for the login, narrowed with filters; nothing is listed
+  until the user searches. Read only.
+
+## Decisions (2026-12-25, review of 1.4.0)
+
+- Person page and Tauglichkeiten page share one rule for validity (`valid_until()`, `summarize()` in
+  `feueron/sections.py`), also for Erste Hilfe and Einweisungsfahrten (owner). An unreadable "Bis" never
+  counts as valid. "Voraussetzungen nicht erfüllt" is red; the owner's Wehr never uses it.
+- On a phone in landscape only the legend is released; the table head stays fixed (owner).
+- Berichtsnummern are unique only per Ortsfeuerwehr (owner): never identify a report by its number alone.
+- After a failed save the wizard goes on only in a report whose number it has not seen before.
+- The outcome of a report is shown before a new one can be started or sent.
+- A draft on the device is never overwritten by another report's form that comes back: it is put aside
+  (review of 2026-12-26).
+- An expired password leads to a change-password page in feueron (owner); a wrong one to the login form with
+  an error. The app sends the user to feueron and doesn't count it as a failed attempt.
+
 ## Rules that must not break
 
 - Never store, log or echo feueron credentials. Never commit `.discovery/` (personal data).
 - One Playwright `BrowserContext` per app session; drive a session's page only while holding its `_lock`.
-- App session must end when the feueron session ends (`SessionExpired` → destroy + redirect). feueron
+- App session must end when the feueron session ends (`SessionExpired` → destroy + redirect). A report's outcome
+  its user has not seen is shown on the way, and a report still being entered is not stopped by it. feueron
   signals expiry with HTTP 200 + `<title>Timeout</title>` on the requested URL, not with a redirect.
 - Keep the CSP strict: no inline scripts or styles, no `unsafe-*`. New JS goes into `static/js/`.
 - All feueron URLs, selectors and API paths live in `feueron/selectors.py`.
@@ -222,4 +264,4 @@ Requirements from the owner: **no Java**, tests and README required. Security is
 - Writing to feueron must not happen twice for one form: keep the one-time report token.
 - Every feature needs tests (fake gateway for routes; local fake server for Playwright logic).
 - Login limits reserve before the first `await` in the login route and give the attempt back only
-  when feueron was unreachable. Limits keyed by client use `security.client_key` (IPv6 per /64).
+  when feueron was unreachable or took the password without finishing the login (`LoginIncomplete`). Limits keyed by client use `security.client_key` (IPv6 per /64).

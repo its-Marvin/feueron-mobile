@@ -20,6 +20,16 @@ def test_wrong_tauglichkeiten_stop_the_start(raw):
         parse_tauglichkeiten(raw)
 
 
+def test_secure_cookies_are_only_turned_off_by_a_clear_no(monkeypatch):
+    for raw, secure in (("", True), ("  ", True), ("true", True), ("ON", True), ("false", False), ("0", False)):
+        monkeypatch.setenv("FM_COOKIE_SECURE", raw)
+        assert Settings.from_env().cookie_secure is secure, raw
+    for typo in ("ture", "ja", "nein", "2"):
+        monkeypatch.setenv("FM_COOKIE_SECURE", typo)
+        with pytest.raises(ValueError, match="FM_COOKIE_SECURE"):
+            Settings.from_env()
+
+
 def test_tauglichkeiten_come_from_the_environment(monkeypatch):
     monkeypatch.setenv("FM_TAUGLICHKEITEN", "48:Unterweisung Atemschutz")
     assert Settings.from_env().tauglichkeiten == (("48", "Unterweisung Atemschutz"),)
@@ -67,3 +77,19 @@ def test_plain_http_only_to_this_machine():
     from feueron_mobile.config import Settings
     assert Settings(feueron_base_url="http://127.0.0.1:8080/feueron").feueron_base_url
     assert Settings(feueron_base_url="http://localhost/feueron").feueron_base_url
+
+
+def test_the_length_of_a_fuehrungszeugnis_comes_from_the_environment(monkeypatch):
+    assert Settings.from_env().fuehrungszeugnis_years == 3  # the default
+    monkeypatch.setenv("FM_FUEHRUNGSZEUGNIS_JAHRE", " 5 ")
+    assert Settings.from_env().fuehrungszeugnis_years == 5
+    monkeypatch.setenv("FM_FUEHRUNGSZEUGNIS_JAHRE", "")
+    assert Settings.from_env().fuehrungszeugnis_years == 3
+
+
+@pytest.mark.parametrize(("raw", "message"), [("0", "must be at least 1"), ("51", "at most 50"),
+                                              ("drei", "expected a whole number")])
+def test_a_wrong_length_of_a_fuehrungszeugnis_stops_the_start(monkeypatch, raw, message):
+    monkeypatch.setenv("FM_FUEHRUNGSZEUGNIS_JAHRE", raw)
+    with pytest.raises(ValueError, match=f"FM_FUEHRUNGSZEUGNIS_JAHRE: {message}"):
+        Settings.from_env()

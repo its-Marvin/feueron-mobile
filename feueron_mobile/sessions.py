@@ -56,6 +56,7 @@ class ReportJob:
     notice: str = ""  # not allowed: the form comes back with this notice
     expired: bool = False  # feueron's session ended before the report was saved
     uncertain: bool = False  # it may be in feueron although the step failed: check before sending again
+    seen: bool = False  # the user has seen the outcome (until then the app leads to it)
     token: str = ""  # the form's one-time report token (its draft on the phone is removed by it)
     task: asyncio.Task[None] | None = field(default=None, repr=False)
 
@@ -204,6 +205,18 @@ class SessionStore:
             else:
                 await self.destroy(old.id)
         return len(excess)
+
+    async def end_replaced(self, sid: str | None) -> bool:
+        """End the session of the browser that has just logged in again: its cookie goes, so
+        nobody could use or end it any more. One entering a report ends once that is done."""
+        old = self._sessions.get(sid) if sid else None
+        if old is None or old.ending:
+            return False
+        if old.busy:
+            self._end_after_job(old)
+        else:
+            await self.destroy(old.id)
+        return True
 
     def _end_after_job(self, session: AppSession) -> None:
         session.ending = True  # unusable from now on; it keeps its slot until closed

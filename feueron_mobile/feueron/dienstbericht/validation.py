@@ -7,6 +7,7 @@ import unicodedata
 from collections.abc import Callable, Iterable
 
 from ... import localtime
+from ..tauglichkeiten import einweisung_vehicle, vehicle_auflagen
 from .models import (
     KM_MAX,
     MODULE_MINUTES,
@@ -54,6 +55,11 @@ def clean_text(raw: str | None, limit: int, multiline: bool = False) -> str:
     return text[:limit]
 
 
+def _digits(text: str) -> bool:
+    """Only 0-9: isdigit() alone also takes "²", which int() refuses, and digits of other scripts."""
+    return text.isascii() and text.isdigit()
+
+
 def _parse_date(raw: str) -> dt.date | None:
     try:
         return dt.date.fromisoformat(raw.strip())
@@ -69,16 +75,17 @@ def _parse_time(raw: str) -> dt.time | None:
 def parse_duration(raw: str) -> str | None:
     """Vor-/Nachbereitungszeit as feueron takes it ("hh:mm"); "" when empty, None when invalid.
 
-    Accepts "1:30", "01:30", "1,5"/"1.5" (hours) and plain minutes ("90").
+    Accepts "1:30", "01:30", "1,5"/"1.5" (hours) and plain minutes ("90"). "1.30" is refused:
+    meant as 1:30 or as 1.3 hours, nobody can tell.
     """
     text = raw.strip()
     if not text:
         return ""
     if m := re.fullmatch(r"(\d{1,2}):([0-5]\d)", text):
         minutes = int(m.group(1)) * 60 + int(m.group(2))
-    elif m := re.fullmatch(r"(\d{1,2})[,.](\d{1,2})", text):
+    elif m := re.fullmatch(r"(\d{1,2})[,.](\d)", text):
         minutes = round(float(f"{m.group(1)}.{m.group(2)}") * 60)
-    elif text.isdigit() and len(text) <= 4:
+    elif _digits(text) and len(text) <= 4:
         minutes = int(text)
     else:
         return None
@@ -149,7 +156,7 @@ def validate_draft(
     if place_id and place_id not in {c.value for c in options.places}:
         errors["ort_id"] = "Ungültiger Ort."
     plz = get("plz").strip()
-    if plz and not (plz.isdigit() and len(plz) <= PLZ_MAX):
+    if plz and not (_digits(plz) and len(plz) <= PLZ_MAX):
         errors["plz"] = "Die PLZ besteht nur aus Ziffern."
 
     chosen_modules: list[tuple[str, str]] = []  # (modul, lerneinheit)
@@ -185,7 +192,7 @@ def validate_draft(
             errors["fahrzeug"] = "Ungültiges Fahrzeug."
             continue
         km = get(f"km_{vid}").strip()
-        if km and not (km.isdigit() and len(km) <= KM_MAX):
+        if km and not (_digits(km) and len(km) <= KM_MAX):
             errors[f"km_{vid}"] = "Kilometer als ganze Zahl angeben."
         vehicles.append(VehicleUse(vid, vehicle_by_id[vid].label, km.lstrip("0") or ("0" if km else "")))
     if len(vehicles) > VEHICLES_MAX:
@@ -224,7 +231,15 @@ def validate_draft(
                 if not minutes:
                     errors[f"vn_{pid}"] = "Zeit unter Atemschutz angeben, z. B. 20 (Minuten) oder 0:20."
                     continue
-            own.append(PersonTauglichkeit(member, kind, minutes))
+            vehicle = ""
+            if kind.vehicle:  # one of the vehicles ticked in this report
+                use = next((v for v in vehicles if v.id == get(f"fzg_{pid}")), None)
+                if use is None or not einweisung_vehicle(use.label):
+                    errors[f"fzg_{pid}"] = ("Fahrzeug der Einweisungsfahrt wählen: eines der "
+                                            "Fahrzeuge dieses Berichts.")
+                    continue
+                vehicle = vehicle_auflagen(use.label)
+            own.append(PersonTauglichkeit(member, kind, minutes, vehicle))
             continue
         if role == ROLE_PARTICIPANT:
             continue
@@ -235,6 +250,12 @@ def validate_draft(
         staff.append(Staff(member, role, vorbereitung))
     if len(persons) > PERSONS_MAX:
         errors["person"] = "Zu viele Personen."
+    if not persons and "person" not in errors:
+        # feueron keeps both on the person entries: without people they would be lost silently
+        if chosen_modules:
+            errors["person"] = "Ausbildungsmodule werden bei den Personen eingetragen: bitte mindestens eine wählen."
+        elif tauglichkeit is not None:
+            errors["person"] = "Für die „Tauglichkeit für alle“ bitte mindestens eine Person wählen."
     if is_youth(abteilung) and not any(s.role == ROLE_TRAINER for s in staff):
         errors["ausbilder"] = "Für Jugend- und Kinderfeuerwehr ist mindestens ein Ausbilder nötig."
 

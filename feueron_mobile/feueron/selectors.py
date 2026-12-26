@@ -96,6 +96,9 @@ DBU_MAIN = "/ea-standard-Dbu-Main.do"
 DBU_FZG = "/ea-standard-Dbu-Fzg.do"
 DBU_MANNS = "/ea-standard-Dbu-Manns.do"
 DBU_ABSCHLUSS = "/ea-standard-Dbu-Abschluss.do"
+# UNVERIFIED: how the Fahrzeuge page shows saved km ("12", "12,0", ...) when it is opened again
+# (Manns -> "fzg" -> "manns") while the report is being edited, and that DBU_ABSCHLUSS
+# shows its texts after "ea-edit-end". The wizard lists what it does not find there as missing.
 #: Popup with every allowed Dienstart/Thema pair of one Abteilung:
 #: rows like <tr onClick="select('<dienstart>','<thema>')"> (URI-encoded).
 DBU_THEMEN = "/kombimenu.do"
@@ -147,6 +150,9 @@ SEL_DBU_ENTRY_OPTIONS = "select[name='selectedAusbildungsleiterId'] option"
 #: or "wie Bericht..."), dauerVorNachbereitung}]} from DBU_MANNS with PICK_LIST_PARAMS
 #: (verified 2026-12-14). UNVERIFIED: paging with "pagenum" (all rows came at once).
 DBU_MANNS_LIST_PARAMS = PICK_LIST_PARAMS
+#: A row's "Erlangte Tauglichkeit" in that grid: its name as text, the key left out when there is
+#: none (verified 2026-12-23: "Einweisungsfahrt", "Einsatzübung unter Atemschutz")
+DBU_MANNS_TAUGLICHKEIT = "erlangteTauglichkeit"
 
 # One person entry, edited on the Personen page (verified 2026-12-14, attended):
 # GET DBU_MANNS?action=select&id=<entry> selects it, "change" opens it for editing.
@@ -183,6 +189,13 @@ BULK_SUBMIT = "doit"
 # Atemschutz page; feueron then lists it there without Tätigkeit and minutes.
 ENTRY_TAUGLICHKEIT = "selectedMenuTauglichkeitIdSingleEdit"
 ENTRY_TAUGLICHKEIT_STATUS = "tauglichkeitVoraussetzungenStatusSingleEdit"
+# The Tauglichkeit's "Auflagen Stichwort" on one entry (verified 2026-12-23, attended: a text
+# field, maxlength 80, sent with "save"); an Einweisungsfahrt's vehicle goes there (owner).
+# Its siblings: tauglichkeit{Von,Bis,Ort,Info1,Info2}SingleEdit, and ...ListEdit for the bulk
+# change. feueron fills fields left empty from the report when it is locked ("Sperren").
+# UNVERIFIED: when feueron copies the value to the person's Tauglichkeit (seen there only
+# for entries made in feueron, of reports already locked).
+ENTRY_TAUGLICHKEIT_AUFLAGEN = "tauglichkeitAuflagenStichwortSingleEdit"
 ENTRY_UNDER_AS = "unterAs"
 
 # The report's Atemschutz page (verified 2026-12-15, attended): "as" on DBU_MANNS opens it,
@@ -200,3 +213,36 @@ AS_BELASTUNG = "jährliche Belastungsübung (AS-ÜS)"  # UNVERIFIED: chosen, not
 # step that does not reach the expected page counts as failed; this text, if
 # present, is shown as the reason.
 SEL_DBU_ERRORS = ".errors, .error, .formerrors, .fehler, .meldung-fehler"
+
+# --- Reading Dienstberichte (verified 2026-12-23, attended) --------------------
+# feueron's search module opens on its general search (DBU_SEARCH); its tab "Dienstbuch"
+# (submitName DBU_SEARCH_TAB, answered on the same address) shows the Dienstbuch's search
+# form, whose action is DBU_SEARCH_DBU. "do_search" runs it with the fields below; the hits
+# come as grid JSON from DBU_SEARCH_DBU with DBU_SEARCH_LIST_PARAMS. A hit opens with
+# GET DBU_SEARCH_DBU?action=select&id=<id> (302 via ea-standard-dispatch-DBU.do to DBU_MAIN).
+# Its other pages are reached as feueron's own read-only view does: the page's form with one of
+# the tab names below as submitName (recorded: Main -> "manns"/"fzg", Fzg -> "manns",
+# Manns -> "fzg"; no ea-edit-start, so nothing is changed). A plain GET of DBU_FZG or DBU_MANNS
+# right after opening showed no vehicles and no people (owner, 2026-12-23).
+# feueron sends all hits at once, whatever the page size (235 of 235 with pagesize 10).
+# DBU_SEARCH_START goes through ea-standard-search-dispatch.do, which chooses the tab. A login that
+# may read Dienstberichte but no Einsatzberichte does not end on DBU_SEARCH; the app then uses
+# DBU_SEARCH_DBU, where feueron led there or else with a plain GET. Works with such a login (owner,
+# 2026-12-25); which of the two ways feueron takes was not recorded.
+# UNVERIFIED: DBU_SEARCH_FWK with another Feuerwehr than the login's
+# (the form has feueron's Feuerwehr chooser, like the pickers); Manns -> "abschluss" in a report
+# opened read only (used by the wizard in edit mode); whether "select" needs the search in the
+# same feueron session (the app runs it again when the report did not open).
+DBU_TAB_FZG, DBU_TAB_MANNS, DBU_TAB_ABSCHLUSS = "fzg", "manns", "abschluss"
+DBU_SEARCH_START = "/modul-switch.do?modul=ea-standard-search"
+DBU_SEARCH = "/ea-standard-search-filter.do"
+DBU_SEARCH_TAB = "tab_dienstbuch"
+DBU_SEARCH_DBU = "/ea-standard-search-dienstbuch-filter.do"
+DBU_SEARCH_SUBMIT = "do_search"
+DBU_SEARCH_ABTEILUNG = "dbuAbteilung"  # select: feueron's Abteilungen ("" = all)
+DBU_SEARCH_FROM, DBU_SEARCH_TO = "eaVDat", "eaVDatBis"  # Beginn von/bis, "dd.mm.yyyy"
+DBU_SEARCH_CLOSED = "eaClosed"  # select: "" all, "0" nicht gesperrt, "1" gesperrt
+DBU_SEARCH_KIND = "artEinsatz"  # select: "E" Dienstbuch (preset), "P" Dienstplan, "V" Vorlage
+DBU_SEARCH_KIND_REPORTS = "E"
+DBU_SEARCH_FWK = "fwk"  # hidden: the Feuerwehr searched (preset: the login's)
+DBU_SEARCH_LIST_PARAMS = PICK_LIST_PARAMS

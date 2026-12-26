@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
 from playwright.async_api import async_playwright
 
 from .fakes import GOOD_PASS, GOOD_USER
@@ -10,7 +11,7 @@ from .fakes import GOOD_PASS, GOOD_USER
 
 async def _open_form(p, url):
     browser = await p.chromium.launch()
-    page = await browser.new_page()
+    page = await (await browser.new_context()).new_page()  # a context of its own: more tabs can follow
     errors: list[str] = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     await page.goto(url + "/dienstbericht/neu")
@@ -261,6 +262,178 @@ def test_feuerwehren_opened_quickly_offer_nobody_twice_and_retry_after_a_lost_an
             await third.click()  # closed
             await third.click()  # and opened again
             await page.wait_for_selector("#personen input[name=geladen][value^='DEF0001|']", state="attached")
+            assert errors == []
+            await browser.close()
+
+    asyncio.run(run())
+
+
+def test_einweisungsfahrt_offers_the_ticked_vehicles(served):
+    url, gateway = served
+
+    async def run():
+        async with async_playwright() as p:
+            browser, page, errors = await _open_form(p, url)
+            field = page.locator("select[name=fzg_11]")
+            await page.check("input[name=person][value='11']")
+            assert not await field.is_visible()  # only with the role Einweisungsfahrt
+            await page.select_option("select[name=rolle_11]", "EINWEISUNGSFAHRT")
+            assert await field.is_visible()
+
+            async def offered():
+                return [await o.get_attribute("value") for o in await field.locator("option").all()]
+            assert await offered() == [""]  # no vehicle ticked yet
+            await page.check("input[name=fahrzeug][value='502']")
+            await page.check("input[name=fahrzeug][value='501']")
+            assert await offered() == ["", "501", "502"]
+            await field.select_option("502")
+            await page.uncheck("input[name=fahrzeug][value='501']")
+            assert await offered() == ["", "502"] and await field.input_value() == "502"
+            await page.uncheck("input[name=fahrzeug][value='502']")
+            assert await offered() == [""] and await field.input_value() == ""
+            assert errors == []
+            await browser.close()
+
+    asyncio.run(run())
+
+
+def test_einweisungsfahrt_offers_vehicles_of_a_feuerwehr_loaded_later(served):
+    url, gateway = served
+    gateway.next_feuerwehren = True
+
+    async def run():
+        async with async_playwright() as p:
+            browser, page, errors = await _open_form(p, url)
+            people = page.locator("#personen details.fire-group")
+            await people.nth(0).locator("summary").click()
+            await page.wait_for_selector("#personen input[name=person][value='61']")
+            await page.check("input[name=person][value='61']")
+            await page.select_option("select[name=rolle_61]", "EINWEISUNGSFAHRT")
+            vehicles = page.locator("details.fire-group:has(.fire-load[hx-get*='fahrzeuge'])")
+            await vehicles.nth(0).locator("summary").click()
+            await page.wait_for_selector("input[name=fahrzeug][value='601']")
+            await page.check("input[name=fahrzeug][value='601']")
+            options = page.locator("select[name=fzg_61] option")
+            assert [await o.text_content() for o in await options.all()] == [
+                "– Fahrzeug wählen –", "NH_LF - 14-42-1"]
+            assert errors == []
+            await browser.close()
+
+    asyncio.run(run())
+
+
+# --- review of 2026-12-25 ------------------------------------------------------------------
+
+@pytest.mark.parametrize("field", ["vn_11", "km_501", "verfasser", "personen-filter"])
+def test_enter_in_a_field_does_not_send_a_half_filled_report(served, field):
+    url, gateway = served
+
+    async def run():
+        async with async_playwright() as p:
+            browser, page, errors = await _open_form(p, url)
+            await _fill_valid(page)
+            await page.check("input[name=person][value='11']")
+            await page.select_option("select[name=rolle_11]", "A")
+            await page.check("input[name=fahrzeug][value='501']")
+            sent = []
+            page.on("request", lambda r: sent.append(r.url) if r.method == "POST" else None)
+            box = page.locator("#personen-filter" if field == "personen-filter" else f"[name={field}]")
+            await box.fill("1")
+            await box.press("Enter")
+            await page.wait_for_timeout(200)
+            assert sent == [] and page.url.endswith("/dienstbericht/neu")
+            area = page.locator("textarea[name=kurzbericht]")  # a new line, as ever
+            await area.fill("a")
+            await area.press("Enter")
+            assert await area.input_value() == "a\n"
+            await page.click("#bericht button[type=submit]")  # the button sends it
+            await page.wait_for_url("**/dienstbericht/fortschritt")
+            assert len(sent) == 1 and errors == []
+            await browser.close()
+
+    asyncio.run(run())
+    assert len(gateway.sessions[-1].reports) == 1
+
+
+def test_typing_while_the_report_is_sent_keeps_the_drafts_mark(served):
+    url, _ = served
+
+    async def run():
+        async with async_playwright() as p:
+            browser, page, errors = await _open_form(p, url)
+            await _fill_valid(page)
+            await page.wait_for_timeout(600)
+
+            async def slow(route):  # the answer never arrives
+                await asyncio.sleep(1.5)
+                await route.abort("aborted")  # the form stays, instead of the browser's error page
+            await page.route("**/dienstbericht", slow)
+            await page.click("#bericht button[type=submit]", no_wait_after=True)
+            # locators would wait for the answer; the keyboard types right away
+            await page.evaluate("document.querySelector('textarea[name=kurzbericht]').focus()")
+            await page.keyboard.type("noch etwas")
+            assert await page.evaluate("document.querySelector('textarea[name=kurzbericht]').value"
+                                       ".endsWith('noch etwas')")
+            await page.wait_for_timeout(700)  # longer than the draft waits before it saves
+            [draft] = await page.evaluate(DRAFT)
+            assert draft["pending"] is True and errors == []
+            await browser.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("outcome", ["not_saved", "unavailable"])
+def test_a_second_report_waits_while_the_first_ones_form_is_back(served, outcome):
+    """Its form was told "Deine Eingaben bleiben auf diesem Gerät"."""
+    url, gateway = served
+
+    async def run():
+        async with async_playwright() as p:
+            browser, first, errors = await _open_form(p, url)
+            second = await first.context.new_page()
+            second.on("pageerror", lambda e: errors.append(str(e)))
+            await second.goto(url + "/dienstbericht/neu?ohne_entwurf=1")
+            await _fill_valid(second)
+            await second.fill("textarea[name=kurzbericht]", "Bericht B")
+            await _fill_valid(first)
+            await first.fill("textarea[name=kurzbericht]", "Bericht A")
+            session = gateway.sessions[-1]
+            session.report_outcome = outcome
+            session.report_delay = True
+            await first.click("#bericht button[type=submit]")
+            await first.wait_for_selector("#fortschritt")
+            await first.close()
+            session.report_delay = False
+            session.report_release._loop.call_soon_threadsafe(session.report_release.set)
+
+            page = second
+            for _ in range(50):  # until A's outcome is there
+                await page.click("#bericht button[type=submit]")
+                await page.wait_for_load_state()
+                if await page.locator("text=Ergebnis ansehen").count():
+                    break
+                await page.go_back()
+            await page.click("text=Ergebnis ansehen")
+            await page.wait_for_selector("#bericht[data-draft-of]")
+            for _ in range(2):  # a reload changes nothing
+                assert await page.input_value("textarea[name=kurzbericht]") == "Bericht A"
+                await page.fill("textarea[name=kurzbericht]", "Bericht A, neu")
+                await page.wait_for_timeout(600)
+                texts = sorted(dict(d["entries"])["kurzbericht"] for d in await page.evaluate(DRAFT))
+                assert texts == ["Bericht A, neu", "Bericht B"]
+                await page.goto(url + "/dienstbericht/fortschritt")
+                await page.wait_for_selector("#bericht[data-draft-of]")
+
+            session.report_outcome = "ok"  # A goes through: then B is back
+            await page.click("#bericht button[type=submit]")
+            await page.wait_for_selector("text=Weiteren Bericht anlegen")
+            await page.click("text=Weiteren Bericht anlegen")
+            await page.wait_for_selector("#entwurf-verwerfen")
+            assert await page.input_value("textarea[name=kurzbericht]") == "Bericht B"
+            assert [d.kurzbericht for d in session.reports] == ["Bericht A"] * len(session.reports)
+            await page.click("#entwurf-verwerfen")
+            await page.wait_for_selector("#bericht[data-draft=fresh]:not([data-draft-loading])")
+            assert await page.input_value("textarea[name=kurzbericht]") == ""
             assert errors == []
             await browser.close()
 

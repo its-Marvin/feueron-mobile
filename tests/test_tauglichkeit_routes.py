@@ -37,7 +37,7 @@ def test_form_without_configuration_has_no_tauglichkeit(gateway):
 def test_chosen_tauglichkeit_goes_to_feueron_and_shows_in_the_result(client, gateway):
     login(client)
     _, data = _form(client)
-    page = send(client, dict(data, tauglichkeit="1035"))
+    page = send(client, dict(data, tauglichkeit="1035", person=["11"]))
     assert gateway.sessions[0].reports[0].tauglichkeit == Choice("1035", "Einweisungsfahrt")
     assert "<dt>Tauglichkeit</dt><dd>Einweisungsfahrt</dd>" in page.text
 
@@ -70,3 +70,29 @@ def test_tauglichkeit_for_all_and_of_one_person_is_refused(client, gateway):
     resp = send(client, dict(data, tauglichkeit="53", person=["11"], rolle_11="G26_3"))
     assert resp.status_code == 422 and "Nur eine Tauglichkeit pro Person" in resp.text
     assert gateway.sessions[0].reports == []
+
+
+def test_einweisungsfahrt_names_one_of_the_reports_vehicles(client, gateway):
+    login(client)
+    page, data = _form(client)
+    # every person row offers the form's vehicles for an Einweisungsfahrt
+    assert page.text.count('name="fzg_11"') == 1 and 'data-einweisung-fahrzeug' in page.text
+    assert re.search(r'<option value="501"\s*>MD_HLF - 14-44-1</option>', page.text.split('name="fzg_11"')[1])
+    assert 'name="fahrzeug" value="501"  data-einweisung' in page.text
+    # without a ticked vehicle: refused, the field says why
+    resp = send(client, dict(data, person=["11"], rolle_11="EINWEISUNGSFAHRT", fzg_11="501"))
+    assert resp.status_code == 422 and 'id="err-fzg_11"' in resp.text
+    assert re.search(r'<option value="501"\s*selected>', resp.text.split('name="fzg_11"')[1])  # kept
+    assert gateway.sessions[0].reports == []
+    page = send(client, dict(data, person=["11"], rolle_11="EINWEISUNGSFAHRT", fzg_11="501",
+                             fahrzeug=["501"]))
+    [pt] = gateway.sessions[0].reports[0].person_tauglichkeiten
+    assert (pt.member.id, pt.kind.code, pt.vehicle) == ("11", "EINWEISUNGSFAHRT", "MD_HLF - 14-44-1")
+    assert "<dt>Einweisungsfahrt</dt><dd>Max Mustermann · MD_HLF - 14-44-1</dd>" in page.text
+
+
+def test_youth_rows_have_no_vehicle_for_an_einweisungsfahrt(client):
+    login(client)
+    r = client.get("/dienstbericht/abteilung", params={"abteilung": "Jugendfeuerwehr"},
+                   headers={"HX-Request": "true"})
+    assert r.status_code == 200 and "data-einweisung-fahrzeug" not in r.text

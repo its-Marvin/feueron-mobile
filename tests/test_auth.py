@@ -1,4 +1,7 @@
+import time
+
 from feueron_mobile.config import Settings
+from feueron_mobile.security import LOGIN_CSRF_COOKIE
 
 from .conftest import SESSION_COOKIE, csrf_from, login
 from .fakes import GOOD_PASS, GOOD_USER
@@ -367,3 +370,58 @@ def test_clients_failures_have_a_loose_limit(gateway):
     codes = [attempt(ip, username=f"user{i}") for i in range(settings.login_max_attempts_per_client + 1)]
     assert codes == [401] * settings.login_max_attempts_per_client + [429]
     assert attempt(ip, password=GOOD_PASS) == 429
+
+
+# --- review of 2026-12-25 ------------------------------------------------------------------
+
+def test_a_new_login_ends_the_session_the_browser_had(client, gateway):
+    login(client)
+    old, token = client.cookies.get(SESSION_COOKIE), "t" * 32  # a login form left open in another tab
+    client.cookies.clear()
+    resp = client.post("/login", data={"username": GOOD_USER, "password": GOOD_PASS, "csrf_token": token},
+                       headers={"Cookie": f"{SESSION_COOKIE}={old}; __Host-{LOGIN_CSRF_COOKIE}={token}"})
+    assert resp.status_code == 303 and len(gateway.sessions) == 2
+    assert gateway.sessions[0].closed and not gateway.sessions[1].closed
+    assert len(client.app.state.store) == 1
+
+
+def test_a_new_login_waits_for_the_old_sessions_report(client, gateway):
+    from .test_reports import _form
+    login(client)
+    _, data = _form(client)
+    gateway.sessions[0].report_delay = True
+    client.post("/dienstbericht", data=data)
+    old, token = client.cookies.get(SESSION_COOKIE), "t" * 32
+    client.cookies.clear()
+    client.post("/login", data={"username": GOOD_USER, "password": GOOD_PASS, "csrf_token": token},
+                headers={"Cookie": f"{SESSION_COOKIE}={old}; __Host-{LOGIN_CSRF_COOKIE}={token}"})
+    assert not gateway.sessions[0].closed and not gateway.sessions[0].report_cancelled
+    client.portal.call(gateway.sessions[0].report_release.set)
+    for _ in range(300):
+        if gateway.sessions[0].closed:
+            return
+        time.sleep(0.01)
+    raise AssertionError("the old session was not closed")
+
+
+def test_a_login_feueron_does_not_finish_is_explained_and_not_counted(client, gateway, settings):
+    gateway.incomplete = True
+    for _ in range(settings.login_max_attempts + 2):
+        resp = login(client)
+        assert resp.status_code == 403 and "Passwort abgelaufen" in resp.text
+    gateway.incomplete = False
+    assert login(client).status_code == 303  # not locked out
+
+
+def test_healthz_tells_that_the_browser_is_gone_and_starts_it_again(client, gateway):
+    assert client.get("/healthz").json() == {"status": "ok"}
+    gateway.browser_runs = gateway.browser_starts = False
+    assert client.get("/healthz").status_code == 503
+    assert client.get("/healthz").status_code == 503 and gateway.recoveries >= 1
+    gateway.browser_starts = True
+    client.get("/healthz")
+    for _ in range(100):
+        if client.get("/healthz").status_code == 200:
+            return
+        time.sleep(0.01)
+    raise AssertionError("still unhealthy")

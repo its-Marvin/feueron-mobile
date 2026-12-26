@@ -33,9 +33,10 @@ def test_menu_button_on_a_phone(served):
             await page.tap(".menu summary")
             assert await panel.is_visible()
             links = panel.locator("nav a")
-            assert await links.all_text_contents() == ["Personen", "Tauglichkeiten", "Dienstbericht"]
+            assert await links.all_text_contents() == ["Personen", "Tauglichkeiten", "Dienstbericht", "Berichte"]
             assert await panel.locator("a[aria-current=page]").text_content() == "Tauglichkeiten"
             assert await panel.locator("button", has_text="Abmelden").is_visible()
+            assert await panel.locator(".menu-user").text_content() == f"Angemeldet als {GOOD_USER}"
             await page.touchscreen.tap(200, 700)  # a tap outside closes it
             assert not await panel.is_visible()
             await page.tap(".menu summary")
@@ -61,11 +62,61 @@ def test_links_in_the_bar_on_a_wide_screen(served):
             await _login(page, url, "/personen")
             assert not await page.locator(".menu").is_visible()
             nav = page.locator(".mainnav")
-            assert await nav.locator("a").all_text_contents() == ["Personen", "Tauglichkeiten", "Dienstbericht"]
+            assert await nav.locator("a").all_text_contents() == [
+                "Personen", "Tauglichkeiten", "Dienstbericht", "Berichte"]
             assert await nav.locator("a[aria-current=page]").text_content() == "Personen"
             assert await page.locator(".nav-wide button", has_text="Abmelden").is_visible()
+            user = page.locator(".nav-wide .logout-user")  # who is logged in, in the button
+            assert await user.is_visible() and await user.text_content() == GOOD_USER
             await nav.locator("a", has_text="Tauglichkeiten").click()
             await page.wait_for_url("**/tauglichkeiten")
+            await browser.close()
+
+    asyncio.run(run())
+
+
+def test_the_bar_fits_just_above_the_menu_width(served):
+    url, _ = served
+
+    async def run():
+        async with async_playwright() as p:
+            browser = await p.chromium.launch()
+            page = await browser.new_page(viewport={"width": 834, "height": 800})  # 52rem + 2px
+            await _login(page, url, "/personen")
+            assert await page.locator(".mainnav").is_visible()
+            fits = await page.evaluate(
+                "() => { const b = document.querySelector('.topbar'); return b.scrollWidth <= b.clientWidth; }")
+            assert fits
+            # the longest username (35 characters) is cut, the bar still fits and is no higher
+            height = "() => document.querySelector('.topbar').getBoundingClientRect().height"
+            assert await page.evaluate(height) == 64
+            await page.evaluate("() => { document.querySelector('.logout-user').textContent = 'M'.repeat(35); }")
+            assert await page.evaluate(height) == 64
+            # also where the system's font is wider: only the username gives way, nothing wraps
+            await page.evaluate("() => { document.body.style.letterSpacing = '.6px'; }")
+            assert await page.evaluate(
+                "() => { const b = document.querySelector('.topbar'); return b.scrollWidth <= b.clientWidth; }")
+            assert await page.evaluate(height) == 64
+            await browser.close()
+
+    asyncio.run(run())
+
+
+def test_the_menu_can_be_scrolled_on_a_low_screen(served):
+    url, _ = served
+
+    async def run():
+        async with async_playwright() as p:
+            browser = await p.chromium.launch()
+            page = await browser.new_page(viewport={"width": 600, "height": 280}, has_touch=True)
+            await _login(page, url, "/")
+            await page.tap(".menu summary")
+            panel = await page.locator(".menu-panel").bounding_box()
+            assert panel["y"] + panel["height"] <= 280
+            button = page.locator(".menu-panel .logout button")
+            await button.scroll_into_view_if_needed()
+            box = await button.bounding_box()
+            assert box["y"] + box["height"] <= 280
             await browser.close()
 
     asyncio.run(run())

@@ -8,14 +8,22 @@ from dataclasses import dataclass, fields
 from urllib.parse import urlsplit
 
 TAUGLICHKEIT_LABEL_MAX = 100
+#: FM_FUEHRUNGSZEUGNIS_JAHRE at most: a sane length, and dates stay far from year 9999
+FUEHRUNGSZEUGNIS_YEARS_MAX = 50
 _TAUGLICHKEIT = re.compile(r"\s*(\d{1,9})\s*:\s*(\S.*?)\s*")  # the label: not blank
 
 
 def _bool(name: str, default: bool) -> bool:
-    raw = os.environ.get(name)
-    if raw is None:
+    """Empty means the default. An unknown word stops the start: "ture" must not turn the Secure
+    cookies off."""
+    raw = os.environ.get(name, "").strip().lower()
+    if not raw:
         return default
-    return raw.strip().lower() in {"1", "true", "yes", "on"}
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError(f"{name}: expected true or false, got {raw!r}")
 
 
 def _int(name: str, default: int) -> int:
@@ -88,6 +96,8 @@ class Settings:
 
     #: Tauglichkeiten a report can give everyone in it: ((feueron id, label), ...).
     tauglichkeiten: tuple[tuple[str, str], ...] = ()
+    #: How long a Führungszeugnis without "Bis" counts, in years from its "Von".
+    fuehrungszeugnis_years: int = 3
 
     def __post_init__(self) -> None:
         """Nonsense values stop the start, naming the environment variable.
@@ -97,6 +107,9 @@ class Settings:
             value = getattr(self, f.name)
             if f.name in ENV_NAMES and value < 1:
                 raise ValueError(f"{ENV_NAMES[f.name]}: must be at least 1, got {value}")
+        if self.fuehrungszeugnis_years > FUEHRUNGSZEUGNIS_YEARS_MAX:
+            raise ValueError(f"FM_FUEHRUNGSZEUGNIS_JAHRE: at most {FUEHRUNGSZEUGNIS_YEARS_MAX}, "
+                             f"got {self.fuehrungszeugnis_years}")
         url = urlsplit(self.feueron_base_url)
         if url.scheme != "https" and not (url.scheme == "http" and _is_loopback(url.hostname)):
             # credentials go there: plain http only to a test server on this machine
@@ -124,6 +137,7 @@ class Settings:
             login_window_seconds=_int("FM_LOGIN_WINDOW_SECONDS", cls.login_window_seconds),
             debug_dir=os.environ.get("FM_DEBUG_DIR", "").strip(),
             tauglichkeiten=parse_tauglichkeiten(os.environ.get("FM_TAUGLICHKEITEN", "")),
+            fuehrungszeugnis_years=_int("FM_FUEHRUNGSZEUGNIS_JAHRE", cls.fuehrungszeugnis_years),
         )
 
 
@@ -140,6 +154,7 @@ ENV_NAMES = {
     "logins_per_client": "FM_LOGINS_PER_CLIENT",
     "login_max_attempts_per_user": "FM_LOGIN_MAX_ATTEMPTS_PER_USER",
     "login_window_seconds": "FM_LOGIN_WINDOW_SECONDS",
+    "fuehrungszeugnis_years": "FM_FUEHRUNGSZEUGNIS_JAHRE",
 }
 
 

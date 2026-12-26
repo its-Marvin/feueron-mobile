@@ -4,7 +4,7 @@ Eine **mobilfreundliche Oberfläche für [feueron](https://feueron.de)** – die
 Statt feueron 1:1 nachzubauen, zeigt die App nur das, was man unterwegs wirklich braucht: schnell, übersichtlich, mit dem Daumen bedienbar.
 Sie funktioniert auf dem Smartphone genauso wie auf Tablet und Desktop.
 
-> Status: **v1.3.1**. Anmeldung, Personensuche, Personenansicht mit Ausbildungsfortschritt, Tauglichkeiten und Dienstberichte funktionieren.
+> Status: **v1.4.0**. Anmeldung, Personensuche, Personenansicht mit Ausbildungsfortschritt, Tauglichkeiten mit Einweisungsfahrten je Fahrzeug, Dienstberichte anlegen und lesen funktionieren.
 > Was geplant ist, steht in [ROADMAP.md](ROADMAP.md); was sich je Version geändert hat, in den
 > [Releases](https://github.com/its-Marvin/feueron-mobile/releases).
 
@@ -48,19 +48,32 @@ Sie funktioniert auf dem Smartphone genauso wie auf Tablet und Desktop.
   bei offenen Modulen je Art (Theorie, Praxis, KatS), wie viel Zeit erbracht ist und wie viel noch fehlt.
   feueron lädt diese Liste langsam; sie wird erst auf Knopfdruck geholt. Bei Ergänzungsmodulen führt
   feueron nur Module auf, für die schon etwas eingetragen ist.
-- **Tauglichkeiten**: wer in der Einsatzabteilung was darf, alle auf einen Blick. Zwei Ansichten:
-  „Übersicht“ (Unterweisung UVV, Sonder- und Wegerechte, Motorkettensäge, Atemschutz) und „Atemschutz“
+- **Tauglichkeiten**: wer in der Einsatzabteilung was darf, alle auf einen Blick. Drei Ansichten:
+  „Übersicht“ (Unterweisung UVV, Sonder- und Wegerechte, Motorkettensäge, Atemschutz, Erste Hilfe,
+  Führungszeugnis), „Atemschutz“
   mit den vier Teilen: G26.3 bzw. Eignung Atemschutz (E ASG G3), Unterweisung, Strecke (jährliche
-  Belastungsübung) und Übung (Einsatzübung oder Einsatz unter Atemschutz). Die Ansicht „Atemschutz“ zeigt nur
+  Belastungsübung) und Übung (Einsatzübung oder Einsatz unter Atemschutz), und „Einweisungen“ mit einer
+  Spalte je Fahrzeug der Ortsfeuerwehr (ohne Fahrzeuge, deren Name „privat“, „Anhänger“ oder „Haus“ enthält). Die Ansicht „Atemschutz“ zeigt nur
   die Mitglieder der Gruppe „Atemschutz“ (gibt es die in feueron nicht: alle mit einem Atemschutz-Eintrag).
-  Atemschutz ist gültig, solange alle vier Teile es sind. Je Person und Tauglichkeit ein Zeichen: grün gültig, orange läuft in 90 Tagen ab, rot
+  Atemschutz ist gültig, solange alle vier Teile es sind. Bei Erste Hilfe zählt der neueste Eintrag, egal
+  unter welchem der vier feueron-Namen (Ausbildung in Erster Hilfe, Erste Hilfe, Erstausbildung bzw.
+  Fortbildung Erste Hilfe). Ein Führungszeugnis gilt bis zu seinem „Bis“; ist keins eingetragen, drei Jahre ab „Von“
+  (einstellbar, `FM_FUEHRUNGSZEUGNIS_JAHRE`).
+  Eine Einweisungsfahrt gilt unbefristet; die Spalte „Allgemein“ zählt jede Einweisungsfahrt, auch ohne
+  oder mit unbekanntem Fahrzeug (Antippen zeigt die Einträge); welches Fahrzeug, steht in feueron im Feld „Auflagen Stichwort“
+  der Tauglichkeit (der Dienstbericht trägt es dort ein, ältere Einträge sind in feueron von Hand zu
+  ergänzen). Mit Ortsfeuerwehren muss für „Einweisungen“ eine gewählt sein. Je Person und Tauglichkeit ein Zeichen: grün gültig, orange läuft in 90 Tagen ab, rot
   abgelaufen, grau nicht vorhanden. Antippen (oder mit der Maus darauf zeigen) zeigt die Daten.
   Ein Tipp auf eine Spaltenüberschrift sortiert danach (zuerst, was fehlt oder zuerst abläuft), ein zweiter
-  dreht die Reihenfolge um. Wer
+  dreht die Reihenfolge um. Tabellenkopf und Zeichenerklärung bleiben beim Scrollen sichtbar, die Hilfe
+  steckt hinter dem Fragezeichen im Filter. Wer
   Ortsfeuerwehren unter sich hat, kann eine auswählen. Grundlage ist feuerons Auswertung „Tauglichkeiten
   Übersicht“, die feueron in einem Rutsch liefert.
 - **Nur das Aktuelle**: beendete oder abgelaufene Einträge sind eingeklappt („frühere Einträge anzeigen“).
-  Tauglichkeiten zeigen je Art den aktuellen Stand: rot abgelaufen, orange fällig in 90 Tagen, grün gültig.
+  Tauglichkeiten zeigen je Art den aktuellen Stand: rot abgelaufen, orange fällig in 90 Tagen, grün gültig;
+  Einweisungsfahrten je Fahrzeug und unbefristet, von Erste Hilfe der neueste Eintrag, das Führungszeugnis
+  ohne „Bis“ drei Jahre, also wie auf der Seite Tauglichkeiten. Ein Eintrag, dessen Voraussetzungen in feueron
+  nicht erfüllt sind, ist rot, ein unlesbares „Bis“ gilt nie als gültig.
   Abgelaufene bleiben dort zwei Jahre sichtbar, danach stehen sie nur noch im Verlauf.
 - **Dienstbericht anlegen**: ein Formular statt fünf feueron-Seiten, für Einsatzabteilung, Jugendfeuerwehr,
   Kinderfeuerwehr und Alters-/Ehrenabteilung. Datum und Uhrzeit, Dienstart – Thema in einer Liste (nur die
@@ -84,16 +97,23 @@ Sie funktioniert auf dem Smartphone genauso wie auf Tablet und Desktop.
   „AGT Übung“ (Einsatzübung unter Atemschutz), „G26.3“ (Eignungsuntersuchung), „AGT Strecke“ (jährliche
   Belastungsübung) und „Einweisungsfahrt“. Die Person ist dann Teilnehmer und erhält diese Tauglichkeit; bei AGT Übung und AGT Strecke
   wird die Zeit unter Atemschutz (Minuten oder h:mm) eingetragen und landet in feueron auf der
-  Atemschutz-Seite des Berichts. Jede Person erhält nur eine Tauglichkeit: zusammen mit einer „Tauglichkeit
+  Atemschutz-Seite des Berichts. Bei der Einweisungsfahrt wird eines der angehakten Fahrzeuge des Berichts
+  gewählt; die App trägt es im „Auflagen Stichwort“ der Tauglichkeit ein. Jede Person erhält nur eine Tauglichkeit: zusammen mit einer „Tauglichkeit
   für alle“ geht das nicht.
   Die App füllt feueron im Hintergrund Seite für Seite aus – bei vielen Personen und Modulen dauert das
   einige Minuten; eine Fortschrittsanzeige läuft so lange – und zeigt danach die Berichtsnummer. Klappt ein
   Teil nicht, steht dort, was in feueron noch zu ergänzen ist. Doppelt absenden legt keinen zweiten Bericht an.
+  Wer die Seite vorher verlässt, sieht das Ergebnis beim nächsten Öffnen; erst danach geht ein neuer Bericht.
+  Solange die App einträgt, lassen sich „Berichte“ und „Tauglichkeiten“ nicht laden.
   Läuft die Sitzung ab, während du den Bericht ausfüllst, geht nichts verloren: das Gerät hebt die Eingaben
   auf, und nach der erneuten Anmeldung **mit demselben Benutzer** stehen sie wieder im Formular („Verwerfen“
   beginnt neu). Nach dem Absenden, beim Abmelden und nach 12 Stunden werden sie gelöscht.
   Alles Übrige (Ebene örtlich, Kategorie Dienstveranstaltung, nicht kostenpflichtig, …) bleibt auf feuerons
   Vorgaben.
+- **Berichte lesen**: Dienstberichte aus feueron suchen, nach Abteilung, Zeitraum (höchstens drei Jahre),
+  Status (gesperrt oder nicht) und Ortsfeuerwehr. Gesucht wird erst auf „Suchen“; die Liste zeigt die
+  neuesten 200 Treffer. Ein Bericht zeigt seine Angaben, Fahrzeuge, Personen und den Abschluss, nur zum
+  Lesen; geändert wird weiter in feueron.
 
 Wer einen Link direkt öffnet (z. B. auf den Dienstbericht) oder abgemeldet wurde, landet nach der
 Anmeldung wieder auf dieser Seite statt auf der Übersicht.
@@ -131,6 +151,8 @@ Die App lauscht dann auf `127.0.0.1:8000` und muss **hinter einem HTTPS-Reverse-
 (z. B. Caddy, nginx, Traefik), denn Cookies werden nur über HTTPS gesendet. Aktualisieren:
 `docker compose pull && docker compose up -d`. Mit `FEUERON_MOBILE_VERSION` in `.env` lässt sich
 eine bestimmte Version festhalten. Es werden keine Daten gespeichert; ein Neustart meldet alle ab.
+Neue Einstellungen einer Version wirken erst mit deren `docker-compose.yml`: vor dem Aktualisieren die
+Datei aus [`docker/`](docker/) neu holen (eigene Änderungen daran übernehmen).
 
 **Öffentlich erreichbar betreiben** – bitte beachten:
 
@@ -211,6 +233,8 @@ FEUERON_ORGANISATION="Musterstadt, FF" .venv/bin/python -m feueron_mobile
 | `FM_LOGIN_MAX_ATTEMPTS_PER_USER` | `10` | Fehlversuche pro Benutzername im selben Zeitfenster, über alle IPs |
 | `FM_BROWSER_TIMEOUT_MS` | `20000` | Zeitlimit für einzelne Aktionen in feueron |
 | `FM_TAUGLICHKEITEN` | – | Tauglichkeiten, die ein Dienstbericht allen Personen geben kann: `Nummer:Bezeichnung`, getrennt durch `;`, z. B. `53:Unterweisung UVV Feuerwehren;48:Unterweisung Atemschutz`. Die Nummer ist die von feueron (Liste „Erlangte Tauglichkeit“ auf der Personen-Seite eines Berichts), die Bezeichnung zeigt das Formular. Ein Fehler in der Liste verhindert den Start |
+| `FM_FUEHRUNGSZEUGNIS_JAHRE` | `3` | Wie lange ein Führungszeugnis ohne „Bis“ gilt, in Jahren ab „Von“ (1 bis 50; Tauglichkeiten-Seite und Personenansicht). Ein eingetragenes „Bis“ gilt immer |
+| `FM_HEADLESS` | `true` | Nur für die Entwicklung: `false` zeigt den Browser, der mit feueron spricht |
 | `FM_DEBUG_DIR` | – | Nur für die Entwicklung: Ordner, in dem feueron-Seiten gespeichert werden, auf denen ein Schritt schiefging. Sie enthalten personenbezogene Daten: nicht im Betrieb setzen, danach löschen |
 
 Vorlagen: [docker/.env.example](docker/.env.example) für Docker, [.env.example](.env.example) ohne Docker.
