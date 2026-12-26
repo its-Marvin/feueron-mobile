@@ -157,8 +157,9 @@ a.list-item:hover, a.action:hover { background: color-mix(in srgb, var(--text) 5
 .actions li + li { border-top: 1px solid var(--border); }
 .action-icon { flex: none; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center;
                background: var(--red); color: #fff; font-size: 1.1rem; }
-.facts { display: grid; grid-template-columns: minmax(7rem, max-content) minmax(0, 1fr); gap: .5rem 1rem; margin: 0; }
-.facts dt { color: var(--muted); }
+/* a long label wraps instead of taking the width from the values */
+.facts { display: grid; grid-template-columns: fit-content(46%) minmax(0, 1fr); gap: .5rem 1rem; margin: 0; }
+.facts dt { color: var(--muted); min-width: 7rem; overflow-wrap: break-word; hyphens: auto; }
 .facts dd { margin: 0; overflow-wrap: anywhere; hyphens: auto; }  /* a link or mail address wraps too */
 @media (max-width: 22rem) { .facts { grid-template-columns: minmax(0, 1fr); } .facts dd { margin-bottom: .4rem; } }
 
@@ -471,6 +472,8 @@ textarea { resize: vertical; line-height: 1.4; }
 .berichte-suche { padding-top: .75rem; }
 .berichte-suche .field-error { display: block; }
 .pre-line { white-space: pre-line; }
+.facts .wide { grid-column: 1 / -1; }  /* a long text below its label, over the full width */
+.facts dd.wide { margin: -.35rem 0 .4rem; }
 .plain-list { list-style: none; margin: 0; padding: 0; }
 .plain-list li { padding: .45rem 0; }
 .plain-list li + li { border-top: 1px solid var(--border); }

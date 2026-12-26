@@ -91,7 +91,7 @@ def test_a_report_reads_its_pages(client, gateway):
     r = client.get("/dienstberichte/4711", params={"nr": "2026-17", "suchen": "1", "von": "2026-01-01"})
     assert r.status_code == 200
     assert "<h1 class=\"page-title\">Übungsdienst – Technische Hilfe</h1>" in r.text
-    assert "<dt>Bemerkung</dt><dd class=\"pre-line\">Rettungsschere geübt\nzweite Zeile</dd>" in r.text
+    assert '<dt class="wide">Bemerkung</dt><dd class="pre-line wide">Rettungsschere geübt\nzweite Zeile</dd>' in r.text
     assert "<strong>MD_HLF - 14-44-1</strong>" in r.text and "Bes.: 1/8 · Gef.km: 12" in r.text
     assert "Musterfrau, Erika</strong> · Teilnehmer · unter Atemschutz" in r.text
     assert '<small class="block">Tauglichkeit: Einsatzübung unter Atemschutz</small>' in r.text
