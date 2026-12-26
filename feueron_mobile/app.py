@@ -326,6 +326,20 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
             raise NotAuthenticated()
         return session
 
+    def has_outcome(job: ReportJob) -> bool:
+        """Finished, and more to tell than the form with an error (its draft is on the phone)."""
+        return job.finished and (job.result is not None or job.expired)
+
+    async def last_outcome(request: Request, session: AppSession, job: ReportJob) -> Response:
+        """feueron's session is over: end the app session too, but show what became of the report."""
+        await store.destroy(session.id)
+        saved = job.result is not None
+        resp = render(request, "report_done.html", session=None, result=job.result,
+                      draft=job.draft if saved else None, expired=not saved, session_ended=True,
+                      sent_token=job.token if saved else None)
+        delete_cookie(resp, session_cookie)
+        return resp
+
     # --- error mapping -----------------------------------------------------------
     @app.exception_handler(RequestValidationError)
     async def _invalid(request: Request, exc: RequestValidationError) -> Response:
@@ -346,10 +360,22 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
 
     @app.exception_handler(SessionExpired)
     async def _expired(request: Request, exc: SessionExpired) -> Response:
-        # feueron session ended -> app session ends as well.
-        sid = request.cookies.get(session_cookie)
-        if sid:
-            await store.destroy(sid)
+        # feueron session ended -> app session ends as well. But first the outcome of a report
+        # its user has not seen: after the next login nothing would know about it.
+        session = await store.get(request.cookies.get(session_cookie))
+        if session is None:
+            return to_login(request, "abgelaufen")
+        job = session.report_job
+        if job is not None and not job.seen:
+            # The progress page shows the outcome and ends the session. A job still running ends
+            # by itself in a moment (stopped here, its number would be lost); htmx needs a whole page.
+            if request.headers.get("HX-Request") and (has_outcome(job) or not job.finished):
+                return Response(headers={"HX-Redirect": "/dienstbericht/fortschritt"})
+            if not job.finished:
+                return RedirectResponse("/dienstbericht/fortschritt", status_code=303)
+            if has_outcome(job):
+                return await last_outcome(request, session, job)
+        await store.destroy(session.id)
         return to_login(request, "abgelaufen")
 
     @app.exception_handler(FeueronError)
@@ -924,7 +950,7 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
                 "extra_groups": [], "staff_group": None, "roles": (), "abteilung": "",
                 "fire_people": {}, "fire_vehicles": [],
                 "values": {}, "chosen": {"fahrzeug": set(), "person": set()}, "notice": None,
-                "error": None, "restored": False, "fresh": False,
+                "error": None, "restored": False, "fresh": False, "draft_of": "",
                 "draft_owner": draft_owner(settings.feueron_organisation, session.username)}
         ctx.pop("all_members", None)
         if not ctx.get("report_token"):
@@ -1200,23 +1226,11 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
                           session=session, job=job)
         if htmx:  # done: load the whole page with the outcome
             return Response(headers={"HX-Redirect": "/dienstbericht/fortschritt"})
-        if job.expired:
-            # nothing (or nothing certain) was saved, and feueron's session is over
-            await store.destroy(session.id)
-            resp = render(request, "report_done.html", session=None, result=None, draft=None,
-                          expired=True, session_ended=True)
-            delete_cookie(resp, session_cookie)
-            return resp
+        if job.expired or (job.result is not None and job.result.session_ended):
+            return await last_outcome(request, session, job)
         if job.result is not None:
-            if job.result.session_ended:
-                # feueron's session ended on the way: end the app session too, but show the result
-                await store.destroy(session.id)
-                resp = render(request, "report_done.html", session=None, result=job.result,
-                              draft=job.draft, session_ended=True, sent_token=job.token)
-                delete_cookie(resp, session_cookie)
-                return resp
-            # the result holds names: show it only while feueron's session lives
-            # (SessionExpired ends the app session like everywhere else)
+            # When feueron's session has ended: SessionExpired shows a result not seen yet once
+            # and ends the app session; one seen before leads to the login.
             try:
                 await session.feueron.check_alive()
             except FeueronUnavailable:
@@ -1246,6 +1260,6 @@ def create_app(settings: Settings | None = None, gateway: FeueronGateway | None 
         if job.uncertain:  # its draft keeps the mark, so a restore warns again
             values["entwurf_gesendet"] = "1"
         return report_page(request, session, 502, values=values, chosen=form["chosen"],
-                           error=job.error, **ctx)
+                           error=job.error, draft_of=job.token, **ctx)
 
     return app

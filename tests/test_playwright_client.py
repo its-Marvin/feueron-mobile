@@ -7,6 +7,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import signal
+import subprocess
 import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -16,6 +18,7 @@ from playwright.async_api import Error as PlaywrightError
 
 from feueron_mobile.config import Settings
 from feueron_mobile.feueron import LoginFailed, LoginIncomplete, PlaywrightFeueronGateway, SessionExpired
+from feueron_mobile.feueron.client import _login_incomplete
 from feueron_mobile.feueron.errors import AccessDenied, FeueronUnavailable, NotFound
 from feueron_mobile.feueron.persons import PersonFilter
 
@@ -785,5 +788,62 @@ def test_a_garbled_tauglichkeiten_report_is_an_outage(fake_server, monkeypatch, 
         with pytest.raises(FeueronUnavailable):
             await session.tauglichkeiten()
         await session.close()
+
+    asyncio.run(_with_gateway(_settings(fake_server), run))
+
+
+def test_feuerons_session_id_in_an_address_never_reaches_the_log(caplog):
+    page = type("Page", (), {"url": "https://feueron.test/feueron/passwort.do;jsessionid=AB/C1?x=1"})()
+    assert isinstance(_login_incomplete(page), LoginIncomplete)
+    assert "passwort.do" in caplog.text and "jsessionid" not in caplog.text and "C1" not in caplog.text
+
+
+def _helper_pids():
+    """This test process's own Playwright helper (a node process)."""
+    out = subprocess.run(["pgrep", "-P", str(os.getpid()), "-f", "playwright/driver"],
+                         capture_output=True, text=True, check=False).stdout
+    return [int(pid) for pid in out.split()]
+
+
+def test_a_dead_playwright_helper_is_noticed_and_replaced(fake_server):
+    """Chromium still counts as connected then (is_connected() stays true)."""
+    async def run(gw):
+        old, idle = await gw.login("max", "geheim"), await gw.login("max", "geheim")
+        [helper] = _helper_pids()
+        os.kill(helper, signal.SIGKILL)
+        await asyncio.sleep(0.3)
+        with pytest.raises(SessionExpired):
+            await old.check_alive()
+        with pytest.raises(SessionExpired):
+            await idle.report_options()
+        await old.close()  # no error, no waiting
+        first, second = await asyncio.gather(gw.login("max", "geheim"), gw.login("max", "geheim"))
+        assert gw.healthy()
+        await first.check_alive()
+        await second.check_alive()
+        assert len(_helper_pids()) == 1  # the two logins started one browser
+
+    asyncio.run(_with_gateway(_settings(fake_server), run))
+
+
+def test_a_browser_that_opens_no_context_is_not_healthy(fake_server, monkeypatch):
+    async def run(gw):
+        working = gw._browser
+
+        async def broken(pw):
+            return Broken()
+        gw._browser = Broken()
+        monkeypatch.setattr(gw, "_launch", broken)
+        with pytest.raises(FeueronUnavailable):
+            await gw.login("max", "geheim")
+        assert not gw.healthy()  # /healthz says so and starts another one
+        gw._browser = working
+
+    class Broken:
+        def is_connected(self):
+            return True
+
+        async def new_context(self, **_):
+            raise PlaywrightError("closed")
 
     asyncio.run(_with_gateway(_settings(fake_server), run))

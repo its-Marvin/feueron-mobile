@@ -1284,3 +1284,44 @@ def test_a_browser_that_dies_while_entering_keeps_the_number(wizard):
         assert result.number == "2026-7" and result.session_ended and "Abschluss" in result.missing
 
     asyncio.run(_with_gateway(_settings(wizard), run))
+
+
+async def _crash(session):
+    """The page's own process dies, as when memory runs out; Chromium goes on."""
+    with contextlib.suppress(PlaywrightError):
+        await session._page.goto("chrome://crash")
+    for _ in range(100):  # Chromium reports it a moment later
+        if session._crashed:
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError("the page did not crash")
+
+
+def test_a_crashed_page_is_replaced(wizard):
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+        for use in (session.report_options, lambda: session.report_abteilung("Jugendfeuerwehr")):
+            await _crash(session)
+            await use()
+        await _crash(session)
+        assert (await session.create_report(DRAFT)).number == "2026-7"
+        assert len(session._context.pages) == 1  # the dead ones are closed
+        await _crash(session)
+        await session.close()
+
+    asyncio.run(_with_gateway(_settings(wizard), run))
+
+
+def test_a_page_that_crashes_in_use_is_an_outage_once(wizard):
+    async def run(gw):
+        session = await gw.login("max", "geheim")
+
+        async def work(pages):
+            await _crash(session)
+            await pages.content()
+        with pytest.raises(FeueronUnavailable):  # not the end of the session
+            await session._with_page(work)
+        await session.report_options()
+        await session.close()
+
+    asyncio.run(_with_gateway(_settings(wizard), run))

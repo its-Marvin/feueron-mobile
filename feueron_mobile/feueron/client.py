@@ -182,6 +182,8 @@ class PlaywrightFeueronSession:
         self._cache: dict[str, tuple[float, Any]] = {}
         self._person_cache: dict[tuple[str, str], tuple[float, Any]] = {}
         self._entering = False  # a report is being entered: the page is taken for minutes
+        self._crashed = False
+        page.on("crash", self._on_crash)
 
     async def _api(self, path: str, params: dict[str, str] | None = None) -> Any:
         return await api_get(self._context, self._settings, path, params)
@@ -382,12 +384,29 @@ class PlaywrightFeueronSession:
         self._cache[key] = (time.monotonic(), value)
         return value
 
+    def _on_crash(self, _page: Page) -> None:
+        log.warning("a session's page has crashed")
+        self._crashed = True
+
+    async def _working_page(self) -> None:
+        """Replace the page if it has crashed (out of memory, say); feueron's session is in the
+        context's cookies and goes on. Call with the lock held."""
+        if not self._crashed and not self._page.is_closed():
+            return
+        old, page = self._page, await self._context.new_page()
+        page.on("crash", self._on_crash)
+        self._page = self._pages.page = page
+        self._crashed = False
+        with contextlib.suppress(PlaywrightError):
+            await old.close()
+
     async def _with_page(self, work: Callable[[FeueronPages], Awaitable[T]]) -> T:
         """FeueronBusy while a report is being entered: waiting for the page would take minutes."""
         if self._entering:
             raise FeueronBusy()
         async with self._lock:
             try:
+                await self._working_page()
                 return await work(self._pages)
             except StepFailed:
                 raise FeueronUnavailable("unexpected page in feueron") from None
@@ -396,7 +415,7 @@ class PlaywrightFeueronSession:
             except PlaywrightTimeout:
                 raise FeueronUnavailable("feueron did not respond in time") from None
             except PlaywrightError:
-                if browser_gone(self._context):
+                if await browser_gone(self._context):
                     raise SessionExpired() from None
                 raise FeueronUnavailable("feueron page failed") from None
             finally:
@@ -630,8 +649,9 @@ class PlaywrightFeueronSession:
         try:
             async with self._lock:
                 try:
+                    await self._working_page()
                     result = await ReportWizard(self._pages, draft, progress).run()
-                    if browser_gone(self._context):  # what is saved stays; the session is over
+                    if await browser_gone(self._context):  # what is saved stays; the session is over
                         result = dataclasses.replace(result, session_ended=True)
                     return result
                 except PlaywrightTimeout:
@@ -647,6 +667,7 @@ class PlaywrightFeueronSession:
     async def close(self) -> None:
         async with self._lock:
             try:
+                await self._working_page()
                 # End the remote session too, so app logout == feueron logout.
                 await self._page.goto(
                     self._settings.feueron_base_url + S.LOGOUT_PATH,
@@ -714,18 +735,25 @@ class PlaywrightFeueronGateway:
                     raise FeueronUnavailable("browser did not start") from None
 
     async def _new_context(self) -> BrowserContext:
-        if not self.healthy():
-            await self.recover()
-        if self._browser is None:
-            raise FeueronUnavailable("browser not started")
-        try:
-            return await self._browser.new_context(
-                locale="de-DE",
-                timezone_id="Europe/Berlin",
-                service_workers="block",
-            )
-        except PlaywrightError:
-            raise FeueronUnavailable("browser failed") from None
+        for _ in range(2):
+            if not self.healthy():
+                await self.recover()
+            browser = self._browser
+            if browser is None:
+                break
+            try:
+                return await browser.new_context(
+                    locale="de-DE",
+                    timezone_id="Europe/Berlin",
+                    service_workers="block",
+                )
+            except PlaywrightError:
+                # When Playwright's own helper process dies, is_connected() stays true. So a
+                # browser that opens no context counts as gone; the next round starts a new one.
+                log.warning("the browser opens no context")
+                if self._browser is browser:  # else another login has replaced it already
+                    self._browser = None
+        raise FeueronUnavailable("browser failed")
 
     async def login(self, username: str, password: str) -> FeueronSession:
         s = self._settings
@@ -776,7 +804,7 @@ class PlaywrightFeueronGateway:
             try:
                 info = await api_get(context, s, S.API_CONTEXT_INFO)
             except (SessionExpired, AccessDenied):  # neither the login form nor a session
-                if browser_gone(context):
+                if await browser_gone(context):
                     raise FeueronUnavailable("browser failed") from None
                 raise _login_incomplete(page) from None
             org_id = str(((info or {}).get("organisation") or {}).get("id", ""))
@@ -807,6 +835,8 @@ async def _close(context: BrowserContext) -> None:
 
 
 def _login_incomplete(page: Page) -> LoginIncomplete:
-    # only the page's name: its content or query could hold what was typed
-    log.warning("login not finished: feueron led to %s", urlsplit(page.url).path.rsplit("/", 1)[-1])
+    # only the page's name: its content or query could hold what was typed, and ";jsessionid=..."
+    # behind the path would be feueron's session
+    path = urlsplit(page.url).path.split(";", 1)[0]
+    log.warning("login not finished: feueron led to %s", path.rsplit("/", 1)[-1])
     return LoginIncomplete()

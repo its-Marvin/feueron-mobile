@@ -200,6 +200,8 @@
   var DRAFT = "feueron-mobil.entwurf.";
   var DRAFT_MS = 12 * 3600 * 1000;
   var NOT_KEPT = { csrf_token: true, report_token: true };
+  // A second draft: put aside while the form of a report that was not saved is on the screen.
+  var ASIDE = ".danach";
   var saveTimer = null;
 
   function draftForm() { return document.getElementById("bericht"); }
@@ -223,6 +225,26 @@
       if (k && k.indexOf(DRAFT) === 0) keys.push(k);
     }
     return keys;
+  }
+
+  // The outcome page of a report that was not saved shows its form again (data-draft-of: the
+  // token it was sent with). The draft kept here may be another report's, promised to stay:
+  // it is put aside, and comes back once this report is sent or discarded.
+  function putAside(store, key, of) {
+    var d = readDraft(store, key);
+    if (!d || !d.entries.length || d.token === of || d.of === of) return;
+    try { store.setItem(key + ASIDE, JSON.stringify(d)); } catch (e) { /* storage full */ }
+  }
+
+  function bringBack(store) {
+    draftKeys(store).forEach(function (k) {
+      var key = k.slice(0, -ASIDE.length);
+      if (k.slice(-ASIDE.length) !== ASIDE || store.getItem(key) !== null) return;
+      try {
+        store.setItem(key, store.getItem(k));
+        store.removeItem(k);
+      } catch (e) { /* storage full: it stays where it is */ }
+    });
   }
 
   // sending: the form is on its way to feueron. Its draft is marked (pending) before the
@@ -249,7 +271,8 @@
     var token = form.elements.namedItem("report_token");
     try {
       store.setItem(key, JSON.stringify({ saved: Date.now(), entries: entries,
-                                          token: token ? token.value : "", pending: sending === true }));
+                                          token: token ? token.value : "", pending: sending === true,
+                                          of: form.getAttribute("data-draft-of") || "" }));
     } catch (e) { /* storage full or blocked: the form still works */ }
     markDrafts(store);
   }
@@ -306,6 +329,7 @@
         }
       });
     }
+    bringBack(store);
     markDrafts(store);
     var form = draftForm(), key = draftKey(form);
     var loading = !!form && form.hasAttribute("data-draft-loading");
@@ -320,6 +344,7 @@
       clearTimeout(saveTimer);
       saveDraft(true);
     });
+    if (form.hasAttribute("data-draft-of")) putAside(store, key, form.getAttribute("data-draft-of"));
     if (form.getAttribute("data-draft") !== "fresh") saveDraft(false);  // shown with values: keep them
     var draft = form.getAttribute("data-draft") === "fresh" ? readDraft(store, key) : null;
     if (!draft || !draft.entries.length) return;

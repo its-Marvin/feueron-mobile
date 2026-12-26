@@ -11,7 +11,7 @@ from .fakes import GOOD_PASS, GOOD_USER
 
 async def _open_form(p, url):
     browser = await p.chromium.launch()
-    page = await browser.new_page()
+    page = await (await browser.new_context()).new_page()  # a context of its own: more tabs can follow
     errors: list[str] = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     await page.goto(url + "/dienstbericht/neu")
@@ -377,6 +377,64 @@ def test_typing_while_the_report_is_sent_keeps_the_drafts_mark(served):
             await page.wait_for_timeout(700)  # longer than the draft waits before it saves
             [draft] = await page.evaluate(DRAFT)
             assert draft["pending"] is True and errors == []
+            await browser.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("outcome", ["not_saved", "unavailable"])
+def test_a_second_report_waits_while_the_first_ones_form_is_back(served, outcome):
+    """Its form was told "Deine Eingaben bleiben auf diesem Gerät"."""
+    url, gateway = served
+
+    async def run():
+        async with async_playwright() as p:
+            browser, first, errors = await _open_form(p, url)
+            second = await first.context.new_page()
+            second.on("pageerror", lambda e: errors.append(str(e)))
+            await second.goto(url + "/dienstbericht/neu?ohne_entwurf=1")
+            await _fill_valid(second)
+            await second.fill("textarea[name=kurzbericht]", "Bericht B")
+            await _fill_valid(first)
+            await first.fill("textarea[name=kurzbericht]", "Bericht A")
+            session = gateway.sessions[-1]
+            session.report_outcome = outcome
+            session.report_delay = True
+            await first.click("#bericht button[type=submit]")
+            await first.wait_for_selector("#fortschritt")
+            await first.close()
+            session.report_delay = False
+            session.report_release._loop.call_soon_threadsafe(session.report_release.set)
+
+            page = second
+            for _ in range(50):  # until A's outcome is there
+                await page.click("#bericht button[type=submit]")
+                await page.wait_for_load_state()
+                if await page.locator("text=Ergebnis ansehen").count():
+                    break
+                await page.go_back()
+            await page.click("text=Ergebnis ansehen")
+            await page.wait_for_selector("#bericht[data-draft-of]")
+            for _ in range(2):  # a reload changes nothing
+                assert await page.input_value("textarea[name=kurzbericht]") == "Bericht A"
+                await page.fill("textarea[name=kurzbericht]", "Bericht A, neu")
+                await page.wait_for_timeout(600)
+                texts = sorted(dict(d["entries"])["kurzbericht"] for d in await page.evaluate(DRAFT))
+                assert texts == ["Bericht A, neu", "Bericht B"]
+                await page.goto(url + "/dienstbericht/fortschritt")
+                await page.wait_for_selector("#bericht[data-draft-of]")
+
+            session.report_outcome = "ok"  # A goes through: then B is back
+            await page.click("#bericht button[type=submit]")
+            await page.wait_for_selector("text=Weiteren Bericht anlegen")
+            await page.click("text=Weiteren Bericht anlegen")
+            await page.wait_for_selector("#entwurf-verwerfen")
+            assert await page.input_value("textarea[name=kurzbericht]") == "Bericht B"
+            assert [d.kurzbericht for d in session.reports] == ["Bericht A"] * len(session.reports)
+            await page.click("#entwurf-verwerfen")
+            await page.wait_for_selector("#bericht[data-draft=fresh]:not([data-draft-loading])")
+            assert await page.input_value("textarea[name=kurzbericht]") == ""
+            assert errors == []
             await browser.close()
 
     asyncio.run(run())

@@ -155,8 +155,17 @@ The routes only talk to the `FeueronGateway`/`FeueronSession` protocols, so test
 - **Outcome of a report**: `ReportJob.seen` is set once the user has seen the finished result. Until then
   `/dienstbericht/neu` leads to it, the overview points to it, and another form gets a 409 and keeps its token.
   The same form sent again (its token is the last job's) leads to that job's progress or outcome.
-- **Chromium dies** (all sessions share one): its sessions end (`SessionExpired`), the next login or `/healthz`
-  starts it again (`gateway.recover()`, one attempt at a time).
+  When feueron's session ends first, any page shows an unseen result once (`last_outcome()`) and the app session
+  ends; while the report is still being entered, the request leads to the progress page instead of stopping it.
+- **Drafts of two reports**: when a report was not saved, the progress page shows its form again
+  (`data-draft-of`: the token it was sent with). Another report's draft on the device is put aside
+  (`<key>.danach`) and comes back once the first one is sent or discarded (`report.js`).
+- **Chromium or Playwright's helper process dies** (all sessions share them): their sessions end
+  (`SessionExpired`), the next login or `/healthz` starts them again (`gateway.recover()`, one attempt at a time).
+  With a dead helper `is_connected()` stays true: `browser_gone()` therefore asks the context, and a browser that
+  opens no context is dropped. `/healthz` notices a dead helper only after such a login.
+- **Only a session's page crashes**: that request is an outage, the next one gets a new page in the same context
+  (`_working_page()`); feueron's session goes on.
 - **A login that feueron doesn't finish** (expired password: feueron shows a change-password page) raises
   `LoginIncomplete`: a message of its own, and no failed attempt, since feueron took the password. The page itself
   is not recorded yet; anything that is neither the login form nor a session counts.

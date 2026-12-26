@@ -1,6 +1,7 @@
 """feueron's internal JSON API (``/api/...``), called with a browser context's session cookies."""
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import re
 from typing import Any
@@ -24,9 +25,20 @@ def looks_expired(html: str) -> bool:
     return 'name="zmsLoginName"' in html or "name='zmsLoginName'" in html
 
 
-def browser_gone(context: BrowserContext) -> bool:
-    """True when the browser behind a session has died, and feueron's session with it."""
-    return context.browser is not None and not context.browser.is_connected()
+async def browser_gone(context: BrowserContext) -> bool:
+    """True when the browser behind a session has died, and feueron's session with it.
+
+    Playwright's own helper process may have died instead: is_connected() stays true then, but
+    nothing answers any more. So the context is asked for something harmless."""
+    if context.browser is not None and not context.browser.is_connected():
+        return True
+    try:
+        await asyncio.wait_for(context.cookies("http://localhost"), timeout=5)
+    except PlaywrightError:
+        return True
+    except TimeoutError:  # slow, not gone
+        return False
+    return False
 
 
 async def api_get(context: BrowserContext, settings: Settings, path: str,
@@ -44,7 +56,7 @@ async def api_get(context: BrowserContext, settings: Settings, path: str,
     except PlaywrightTimeout:
         raise FeueronUnavailable("feueron did not respond in time") from None
     except PlaywrightError:
-        if browser_gone(context):
+        if await browser_gone(context):
             raise SessionExpired() from None
         raise FeueronUnavailable("request to feueron failed") from None
     # Playwright keeps response bodies (personal data) until they are disposed.

@@ -656,3 +656,56 @@ def test_the_overview_leads_to_a_report_being_entered(client, gateway):
     client.post("/dienstbericht", data=data)
     assert "Fortschritt ansehen" in client.get("/").text
     client.portal.call(gateway.sessions[0].report_release.set)
+
+
+# --- second review (2026-12-26): the outcome survives the end of feueron's session ----------
+
+@pytest.mark.parametrize("path", ["/", "/personen/2", "/dienstbericht/fortschritt"])
+def test_an_unseen_outcome_is_shown_when_feuerons_session_has_ended(client, gateway, path):
+    data = _finished(client, gateway, "missing")
+    gateway.sessions[0].mode = "expired"
+    page = client.get(path)
+    assert page.status_code == 200
+    assert "2026-42" in page.text and "<li>Personen</li>" in page.text and "Neu anmelden" in page.text
+    assert f'data-draft-sent="{data["report_token"]}"' in page.text
+    assert gateway.sessions[0].closed  # the app session is over all the same
+    assert client.get("/").headers["location"].startswith("/login")
+
+
+def test_htmx_leads_to_the_unseen_outcome_as_a_whole_page(client, gateway):
+    _finished(client, gateway, "missing")
+    gateway.sessions[0].mode = "expired"
+    resp = client.get("/personen/suche?q=muster", headers={"HX-Request": "true"})
+    assert resp.headers["HX-Redirect"] == "/dienstbericht/fortschritt" and "2026-42" not in resp.text
+    assert "<li>Personen</li>" in client.get("/dienstbericht/fortschritt").text
+    assert gateway.sessions[0].closed
+
+
+@pytest.mark.parametrize("outcome", ["ok", "not_saved"])
+def test_an_outcome_seen_before_or_without_a_report_leads_to_the_login(client, gateway, outcome):
+    _finished(client, gateway, outcome)
+    if outcome == "ok":
+        assert "2026-42" in client.get("/dienstbericht/fortschritt").text  # seen
+    gateway.sessions[0].mode = "expired"
+    assert client.get("/").headers["location"].startswith("/login?grund=abgelaufen")
+    assert gateway.sessions[0].closed
+
+
+@pytest.mark.parametrize("headers", [{}, {"HX-Request": "true"}])
+def test_a_running_report_is_not_stopped_when_feuerons_session_has_ended(client, gateway, headers):
+    login(client)
+    _, data = _form(client)
+    session = gateway.sessions[0]
+    session.report_delay, session.report_outcome = True, "ended"
+    assert client.post("/dienstbericht", data=data).status_code == 303
+    session.mode = "expired"
+    resp = client.get("/personen/suche?q=muster", headers=headers)
+    assert resp.headers["HX-Redirect" if headers else "location"] == "/dienstbericht/fortschritt"
+    assert not session.closed and not session.report_cancelled
+    client.portal.call(session.report_release.set)
+    for _ in range(300):
+        page = client.get("/dienstbericht/fortschritt")
+        if "Bericht wird eingetragen" not in page.text:
+            break
+        time.sleep(0.01)
+    assert "2026-42" in page.text and "<li>Abschluss</li>" in page.text and session.closed

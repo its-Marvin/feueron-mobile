@@ -239,6 +239,8 @@ Requirements from the owner: **no Java**, tests and README required. Security is
 - Berichtsnummern are unique only per Ortsfeuerwehr (owner): never identify a report by its number alone.
 - After a failed save the wizard goes on only in a report whose number it has not seen before.
 - The outcome of a report is shown before a new one can be started or sent.
+- A draft on the device is never overwritten by another report's form that comes back: it is put aside
+  (review of 2026-12-26).
 - An expired password leads to a change-password page in feueron (owner); a wrong one to the login form with
   an error. The app sends the user to feueron and doesn't count it as a failed attempt.
 
@@ -246,7 +248,8 @@ Requirements from the owner: **no Java**, tests and README required. Security is
 
 - Never store, log or echo feueron credentials. Never commit `.discovery/` (personal data).
 - One Playwright `BrowserContext` per app session; drive a session's page only while holding its `_lock`.
-- App session must end when the feueron session ends (`SessionExpired` → destroy + redirect). feueron
+- App session must end when the feueron session ends (`SessionExpired` → destroy + redirect). A report's outcome
+  its user has not seen is shown on the way, and a report still being entered is not stopped by it. feueron
   signals expiry with HTTP 200 + `<title>Timeout</title>` on the requested URL, not with a redirect.
 - Keep the CSP strict: no inline scripts or styles, no `unsafe-*`. New JS goes into `static/js/`.
 - All feueron URLs, selectors and API paths live in `feueron/selectors.py`.
